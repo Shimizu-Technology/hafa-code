@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Globe, RefreshCw } from 'lucide-react'
+import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import { buildHtmlPreview, type ProjectFile } from '../lib/codeRunner'
 import { coachRunnerError, type ErrorCoachContext } from '../lib/errorCoach'
 
@@ -117,6 +118,7 @@ export function WebPreview({ files, entryPath, onErrorAdviceChange }: { files: P
       </div>
       <iframe
         ref={iframeRef}
+        className={REPLAY_MASK_OUTPUT_CLASSES}
         title="Web preview"
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
@@ -129,13 +131,15 @@ export function WebPreview({ files, entryPath, onErrorAdviceChange }: { files: P
             <button className="ghost compact" type="button" onClick={() => setConsoleMessages([])}>Clear</button>
           )}
         </div>
-        {consoleMessages.length === 0 ? (
-          <p>No console messages yet.</p>
-        ) : (
-          consoleMessages.map((message, index) => (
-            <pre key={`${message.level}-${index}`} className={`preview-console-line ${message.level}`}>{message.message}</pre>
-          ))
-        )}
+        <div className={`preview-console-messages ${REPLAY_MASK_OUTPUT_CLASSES}`}>
+          {consoleMessages.length === 0 ? (
+            <p>No console messages yet.</p>
+          ) : (
+            consoleMessages.map((message, index) => (
+              <pre key={`${message.level}-${index}`} className={`preview-console-line ${message.level}`}>{message.message}</pre>
+            ))
+          )}
+        </div>
       </div>
     </section>
   )

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight, BookOpen, Bug, Check, Copy, Dumbbell, ExternalLink, GraduationCap, Lightbulb, MapPin, Play, TriangleAlert, X } from 'lucide-react'
+import { REPLAY_MASK_OUTPUT_CLASSES } from '../../lib/analytics'
 import { useModalFocus } from '../../hooks/useModalFocus'
 import { useOverlaySidecar } from '../../hooks/useOverlaySidecar'
 import { RUST_CHALLENGES, type RustChallenge } from './challenges'
@@ -281,10 +282,10 @@ export function LabCoach({ coaching, onOpenTopic }: { coaching: RustCoaching; on
         <span><Lightbulb size={16} aria-hidden="true" /> Error coach</span>
         {coaching.location && <small><MapPin size={13} aria-hidden="true" /> {coaching.location}</small>}
       </div>
-      <h3 id="lab-coach-title">
+      <h3 id="lab-coach-title" className={REPLAY_MASK_OUTPUT_CLASSES}>
         {coaching.code && <span className="lab-code-badge">{coaching.code}</span>} {coaching.title}
       </h3>
-      {coaching.detail && <p className="lab-coach-detail">rustc says: <code>{coaching.detail}</code></p>}
+      {coaching.detail && <p className={`lab-coach-detail ${REPLAY_MASK_OUTPUT_CLASSES}`}>rustc says: <code>{coaching.detail}</code></p>}
       <p>{coaching.explanation}</p>
       <ol>{coaching.steps.map((step) => <li key={step}>{step}</li>)}</ol>
       <div className="lab-coach-links">

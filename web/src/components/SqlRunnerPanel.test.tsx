@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_OUTPUT_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
 import { RUNNER_STARTUP_TIMEOUT_MS } from '../lib/codeRunner'
 import type { SqlRunnerRequest, SqlRunnerResponse } from '../workers/sqlRunnerProtocol'
 import { SqlRunnerPanel } from './SqlRunnerPanel'
@@ -220,5 +221,41 @@ describe('SqlRunnerPanel', () => {
     expect(onRunComplete).toHaveBeenCalledWith(expect.objectContaining({ status: 'error', stderr: 'Worker messaging blocked' }))
     expect(FakeSqlWorker.instances[0].terminated).toBe(true)
     expect(screen.getByRole('button', { name: 'Run SQL' })).toBeTruthy()
+  })
+
+  it('marks SQL query result and error containers for replay masking and autocapture exclusion', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<SqlRunnerPanel project={project} entryFile={project.files[0]} />)
+    const stage = container.querySelector('.sql-result-stage')
+    expect(stage).toBeTruthy()
+    expect(stage?.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+    expect(stage?.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
+    expect(stage?.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+
+    await user.click(screen.getByRole('button', { name: 'Run SQL' }))
+    const worker = FakeSqlWorker.instances[0]
+    const firstRun = worker.messages[0]
+    act(() => {
+      worker.respond({ id: firstRun.id, type: 'started', action: 'run' })
+      worker.respond({
+        id: firstRun.id,
+        type: 'result',
+        durationMs: 12,
+        result: { columns: ['name'], rows: [['Lina']], rowCount: 1, rowsTruncated: false, changeCount: 0, statementCount: 1, databaseReset: true },
+      })
+    })
+    const cell = screen.getByRole('cell', { name: 'Lina' })
+    expect(cell.closest(REPLAY_MASK_TEXT_SELECTOR)).toBe(stage)
+    expect(cell.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBe(stage)
+
+    await user.click(screen.getByRole('button', { name: 'Run SQL' }))
+    const errorRun = worker.messages.at(-1)!
+    act(() => {
+      worker.respond({ id: errorRun.id, type: 'started', action: 'run' })
+      worker.respond({ id: errorRun.id, type: 'result', durationMs: 7, error: 'no such table: missing_table' })
+    })
+    const errorText = screen.getByText(/no such table: missing_table/)
+    expect(errorText.closest(REPLAY_MASK_TEXT_SELECTOR)).toBe(stage)
+    expect(errorText.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBe(stage)
   })
 })

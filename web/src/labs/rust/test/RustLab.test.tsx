@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import fixtures from './rustcDiagnostics.fixture.json'
+import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_OUTPUT_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../../../lib/analytics'
 import type { LabReadiness } from '../capability'
 import { MAX_INPUT_BYTES, MAX_PROJECTS, MAX_SOURCE_BYTES, RUST_LAB_STORAGE_KEY } from '../storage'
 
@@ -165,7 +166,11 @@ describe('Rust Lab page', () => {
     await userEvent.click(consent)
     expect(await screen.findByText(/compiled in 0\.4 s/)).toBeTruthy()
     expect(harness.loads).toBe(1)
-    expect(screen.getByText('Hafa adai, Ana!')).toBeTruthy()
+    const programOutput = screen.getByText('Hafa adai, Ana!').closest('.lab-program-output')
+    expect(programOutput).toBeTruthy()
+    expect(programOutput?.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+    expect(programOutput?.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
+    expect(programOutput?.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
     expect(document.querySelector('.lab-status')?.textContent).toBe('Finished')
 
     await userEvent.click(runButton())
@@ -205,12 +210,35 @@ describe('Rust Lab page', () => {
     render(<RustLab />)
     await userEvent.click(runButton())
     await waitFor(() => expect(screen.getByText(/Did not compile/)).toBeTruthy())
-    expect(screen.getByLabelText('rustc output').textContent).toContain('error[E0382]: borrow of moved value: `s`')
-    expect(within(screen.getByRole('list', { name: 'Compile errors' })).getByRole('button', { name: /Line 4.*E0382/ })).toBeTruthy()
+    const errorHeadline = document.querySelector('.run-error-headline')
+    expect(errorHeadline?.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+    expect(errorHeadline?.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
+    expect(errorHeadline?.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+
+    const rustcOutput = screen.getByLabelText('rustc output')
+    expect(rustcOutput.textContent).toContain('error[E0382]: borrow of moved value: `s`')
+    expect(rustcOutput.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+    expect(rustcOutput.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
+    expect(rustcOutput.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+
+    const errorList = screen.getByRole('list', { name: 'Compile errors' })
+    expect(errorList.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+    expect(errorList.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
+    expect(errorList.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+    expect(within(errorList).getByRole('button', { name: /Line 4.*E0382/ })).toBeTruthy()
+
     await userEvent.click(screen.getByRole('button', { name: 'Fix this error' }))
     const coach = screen.getByRole('region', { name: /A value was used after it moved/ })
     expect(within(coach).getByText('E0382')).toBeTruthy()
     expect(within(coach).getByText(/line 4/)).toBeTruthy()
+    const coachTitle = coach.querySelector('#lab-coach-title')
+    expect(coachTitle?.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+    expect(coachTitle?.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
+    expect(coachTitle?.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+    const coachDetail = coach.querySelector('.lab-coach-detail')
+    expect(coachDetail?.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+    expect(coachDetail?.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
+    expect(coachDetail?.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
     await userEvent.click(within(coach).getByRole('button', { name: /Guide: Ownership and moves/ }))
     expect(screen.getByRole('heading', { name: 'Ownership and moves' })).toBeTruthy()
   })

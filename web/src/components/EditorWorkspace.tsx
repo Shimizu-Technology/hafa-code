@@ -16,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { projectKindDefinition, type ProjectFile, type SavedProject } from '../lib/codeRunner'
+import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import { editorInsertsSpaces, editorTabSize, projectKindCanRun } from '../lib/languageRegistry'
 import { defineHafaEditorThemes, type HafaEditorTheme } from '../lib/monacoThemes'
 import type { RunnerOutcome } from '../lib/runnerOutcome'
@@ -347,7 +348,7 @@ function EditorPlaceholder({ content, failed, fontSize, path, onRetry }: {
   const lines = content.split('\n').slice(0, PLACEHOLDER_LINE_LIMIT)
   return (
     <div className="editor-placeholder" style={{ fontSize }} aria-busy={!failed}>
-      <pre className="editor-placeholder-code" role="region" aria-label={`${path}, read-only while the editor loads`}>
+      <pre className={`editor-placeholder-code ${REPLAY_MASK_OUTPUT_CLASSES}`} role="region" aria-label={`${path}, read-only while the editor loads`}>
         {lines.map((line, index) => (
           <span className="editor-placeholder-line" key={index}>
             <span className="editor-placeholder-number" aria-hidden="true">{index + 1}</span>

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_OUTPUT_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
 import { practiceChallengeById } from '../lib/practiceLab'
 import { PracticeLab } from './PracticeLab'
 import { PracticeSessionPanel } from './PracticeSessionPanel'
@@ -182,5 +183,31 @@ describe('PracticeSessionPanel', () => {
     await user.click(screen.getByRole('button', { name: 'Back to Practice Lab' }))
     expect(onStartNext).toHaveBeenCalledOnce()
     expect(onOpenLab).toHaveBeenCalledOnce()
+  })
+
+  it('marks practice output comparisons for replay masking and autocapture exclusion', () => {
+    const { container } = render(
+      <PracticeSessionPanel
+        challenge={practiceChallengeById('java-variables-greeting')!}
+        checking={false}
+        completed={false}
+        nextChallenge={null}
+        result={{
+          passed: false,
+          checks: [{ label: 'Prints greeting', passed: false }],
+          expectedOutput: 'Hello, Lina',
+          actualOutput: 'Hello, StudentSecret',
+        }}
+        onCheck={vi.fn()}
+        onOpenLab={vi.fn()}
+        onStartNext={vi.fn()}
+      />,
+    )
+
+    const comparison = container.querySelector('.practice-output-comparison')
+    expect(comparison).toBeTruthy()
+    expect(comparison?.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+    expect(comparison?.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
+    expect(comparison?.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
   })
 })

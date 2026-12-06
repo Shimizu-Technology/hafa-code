@@ -76,7 +76,7 @@ describe('Håfa Code analytics', () => {
     vi.stubEnv('VITE_PUBLIC_POSTHOG_KEY', 'phc_valid_key')
     vi.stubEnv('PROD', true)
 
-    const { loadPostHog, isAnalyticsEnabled } = await import('./analytics.ts')
+    const { loadPostHog, isAnalyticsEnabled, REPLAY_MASK_TEXT_SELECTOR, REPLAY_MASK_OUTPUT_CLASS, POSTHOG_NO_CAPTURE_CLASS } = await import('./analytics.ts')
     expect(isAnalyticsEnabled).toBe(true)
 
     const p1 = loadPostHog()
@@ -91,12 +91,23 @@ describe('Håfa Code analytics', () => {
         disable_session_recording: false,
         session_recording: expect.objectContaining({
           maskAllInputs: true,
-          maskTextSelector: '.monaco-editor',
+          maskTextSelector: REPLAY_MASK_TEXT_SELECTOR,
           recordBody: false,
           recordHeaders: false,
         }),
       }),
     )
+
+    expect(REPLAY_MASK_TEXT_SELECTOR).toContain('.monaco-editor')
+    expect(REPLAY_MASK_TEXT_SELECTOR).toContain(`.${REPLAY_MASK_OUTPUT_CLASS}`)
+    expect(POSTHOG_NO_CAPTURE_CLASS).toBe('ph-no-capture')
+
+    const editorEl = document.createElement('div')
+    editorEl.className = 'monaco-editor'
+    const outputEl = document.createElement('div')
+    outputEl.className = `terminal ${REPLAY_MASK_OUTPUT_CLASS} ${POSTHOG_NO_CAPTURE_CLASS}`
+    expect(editorEl.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+    expect(outputEl.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
   })
 
   it('skips loading when key is missing, placeholder, or in dev without opt-in', async () => {
