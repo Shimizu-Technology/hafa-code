@@ -91,11 +91,25 @@ assert(!/allow-modals|allow-same-origin|allow-forms|allow-popups|allow-top-navig
 
 const applicationScripts = directiveSources(applicationPolicy, 'script-src')
 const applicationConnections = directiveSources(applicationPolicy, 'connect-src')
+const applicationFrames = directiveSources(applicationPolicy, 'frame-src')
 const applicationThirdPartyOrigins = new Set(
   [...applicationScripts, ...applicationConnections].filter((source) => source.startsWith('https://')),
 )
 assert(applicationScripts.includes("'wasm-unsafe-eval'"), 'Application CSP must permit WebAssembly compilation')
 assert(!applicationScripts.includes("'unsafe-eval'"), 'Application CSP must not permit JavaScript string evaluation')
+for (const origin of ['https://clerk.code.shimizu-technology.com', 'https://challenges.cloudflare.com']) {
+  assert(applicationScripts.includes(origin), `Application CSP script-src must allow ${origin}`)
+  assert(applicationConnections.includes(origin), `Application CSP connect-src must allow ${origin}`)
+  assert(applicationFrames.includes(origin), `Application CSP frame-src must allow ${origin}`)
+}
+assert(
+  applicationConnections.includes('https://*.shimizu-technology.com'),
+  'Application CSP connect-src must allow https://*.shimizu-technology.com',
+)
+assert(
+  !applicationPolicy.includes('shimizutechnology.com'),
+  'Application CSP must not reference the misspelled shimizutechnology.com domain',
+)
 
 const rubyRunnerScripts = directiveSources(rubyRunnerPolicy, 'script-src')
 assert(rubyRunnerScripts.includes("'wasm-unsafe-eval'"), 'Ruby runner CSP must permit WebAssembly compilation')
