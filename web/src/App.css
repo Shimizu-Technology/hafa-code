@@ -1088,10 +1088,16 @@ textarea {
   .lesson-copy,
   .lesson-get-hint { width: 100%; min-height: var(--control-lg); padding: 0 var(--space-2); }
 
-  /* Get a hint makes three actions; they share the row with the short labels. */
-  .lesson-bar.has-hint { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  /* Get a hint makes three actions; they share the row with the short labels, each as wide as its label. */
+  .lesson-bar.has-hint { grid-template-columns: repeat(3, auto); }
   .lesson-bar.has-hint .lesson-label-long { display: none; }
   .lesson-bar.has-hint .lesson-label-short { display: inline; }
+  .lesson-bar.has-hint :is(.lesson-back, .lesson-get-hint, .lesson-copy) { gap: var(--space-1); padding: 0 var(--space-1); white-space: nowrap; }
+}
+
+@media (max-width: 379px) {
+  /* The narrowest phones keep all three labels on one line by dropping the icons. */
+  .lesson-bar.has-hint :is(.lesson-back, .lesson-get-hint, .lesson-copy) svg { display: none; }
 }
 
 @media (max-width: 640px) and (max-height: 700px) {
