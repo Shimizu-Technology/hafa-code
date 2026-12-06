@@ -242,6 +242,8 @@ export default function App() {
   const pendingPracticeCheckRef = useRef<PendingPracticeCheck | null>(null)
   // The last finished run, for Get a hint. Like the output panel, it lives in memory only.
   const lastRunRef = useRef<HintRunRecord | null>(null)
+  // The files the running program was given; the learner may edit while it runs.
+  const runStartRef = useRef<{ projectId: string; filesSignature: string } | null>(null)
   const practiceCheckWatchdogRef = useRef<number | null>(null)
   const { isSignedIn, isLoading: authLoading, user, organizations, syncSession, cloudAuth } = useAuthContext()
   // A learner who arrived from a project or lesson link keeps that message (and its Start over) over the cloud-load summary.
@@ -527,6 +529,7 @@ export default function App() {
     if (savedProject.id !== projectId) {
       setRunnerInstanceKeys((current) => remapRunnerInstanceKey(current, projectId, savedProject.id))
       if (lastRunRef.current?.projectId === projectId) lastRunRef.current = { ...lastRunRef.current, projectId: savedProject.id }
+      if (runStartRef.current?.projectId === projectId) runStartRef.current = { ...runStartRef.current, projectId: savedProject.id }
     }
     const latestProject = libraryRef.current.projects.find((candidate) => candidate.id === projectId)
     const changedWhileSaving = Boolean(latestProject && latestProject.updatedAt !== projectToSave.updatedAt)
@@ -1037,10 +1040,17 @@ export default function App() {
     window.dispatchEvent(new Event('hafa-code-run-active-project'))
   }
 
+  const handleRunnerStart = (files: readonly ProjectFile[]) => {
+    const activeProjectId = libraryRef.current.activeProjectId
+    runStartRef.current = activeProjectId ? { projectId: activeProjectId, filesSignature: hintFilesSignature(files) } : null
+  }
+
   const handleRunnerComplete = (outcome: RunnerOutcome) => {
     const active = libraryRef.current.projects.find((candidate) => candidate.id === libraryRef.current.activeProjectId)
+    const started = runStartRef.current?.projectId === active?.id ? runStartRef.current : null
+    runStartRef.current = null
     if (active && !reviewProject) {
-      lastRunRef.current = { projectId: active.id, at: new Date().toISOString(), outcome, filesSignature: hintFilesSignature(active.files) }
+      lastRunRef.current = { projectId: active.id, at: new Date().toISOString(), outcome, filesSignature: started?.filesSignature ?? hintFilesSignature(active.files) }
     }
     handlePracticeRunComplete(outcome)
   }
@@ -2503,6 +2513,7 @@ export default function App() {
               onErrorAdviceChange={handleErrorAdviceChange}
               onRenameFile={openRenameFileDialog}
               onRunnerCancel={clearPendingPracticeCheck}
+              onRunnerStart={handleRunnerStart}
               onRunnerComplete={handleRunnerComplete}
               onRunFromMobileCode={runFromMobileCode}
               onRunShortcut={() => {

@@ -8,7 +8,7 @@
  * at once, so no link, attribute, or text on the page (and so nothing analytics or session
  * replay can capture) ever holds it.
  */
-import { LEARN_PRODUCTION_ORIGIN, encodeProjectPayload, isLocalLearnOrigin, parseReturnUrl, type ReturnOriginOptions } from './starterLinks'
+import { LEARN_PRODUCTION_ORIGIN, encodeProjectPayload, hasControlCharacter, isLocalLearnOrigin, parseReturnUrl, type ReturnOriginOptions } from './starterLinks'
 import type { RunnerOutcome } from './runnerOutcome'
 
 export const HINT_HANDOFF_PATH = '/hint-handoff'
@@ -58,7 +58,7 @@ export interface HintRunRecord {
   projectId: string
   at: string
   outcome: RunnerOutcome
-  /** The project's files when the run finished, to tell whether the code changed since. */
+  /** The files the run was given when it started, to tell whether the code changed since. */
   filesSignature: string
 }
 
@@ -91,12 +91,7 @@ export function hintHandoffCarriesCode(origin: string, options: ReturnOriginOpti
 }
 
 function validHintPath(path: string) {
-  if (!path || path.length > HINT_PATH_MAX_CHARS) return false
-  for (const char of path) {
-    const code = char.codePointAt(0) ?? 0
-    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return false
-  }
-  return true
+  return Boolean(path) && path.length <= HINT_PATH_MAX_CHARS && !hasControlCharacter(path)
 }
 
 /**

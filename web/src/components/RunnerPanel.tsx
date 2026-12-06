@@ -63,11 +63,13 @@ interface RunnerPanelProps {
   project: SavedProject
   entryFile: ProjectFile
   onRunCancel?: () => void
+  /** Called when a run starts, with the files it was given; editing during the run does not change them. */
+  onRunStart?: (files: SavedProject['files']) => void
   onRunComplete?: (outcome: RunnerOutcome) => void
   onErrorAdviceChange?: (context: ErrorCoachContext) => void
 }
 
-export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, onErrorAdviceChange }: RunnerPanelProps) {
+export function RunnerPanel({ project, entryFile, onRunCancel, onRunStart, onRunComplete, onErrorAdviceChange }: RunnerPanelProps) {
   const runner = projectKindDefinition(project.kind).runner
   const startupTimeoutMs = runner?.startupTimeoutMs ?? RUNNER_STARTUP_TIMEOUT_MS
   const executionTimeoutMs = runner?.executionTimeoutMs ?? RUNNER_TIMEOUT_MS
@@ -100,6 +102,7 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
   const cancelFrameRef = useRef<(() => void) | null>(null)
   const detachWorkerListenersRef = useRef<() => void>(() => {})
   const onRunCancelRef = useRef(onRunCancel)
+  const onRunStartRef = useRef(onRunStart)
   const onRunCompleteRef = useRef(onRunComplete)
   const terminalScrollRef = useRef<HTMLDivElement | null>(null)
   const terminalInputRef = useRef<HTMLInputElement | null>(null)
@@ -107,8 +110,9 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
 
   useEffect(() => {
     onRunCancelRef.current = onRunCancel
+    onRunStartRef.current = onRunStart
     onRunCompleteRef.current = onRunComplete
-  }, [onRunCancel, onRunComplete])
+  }, [onRunCancel, onRunStart, onRunComplete])
 
   const flushTerminal = useCallback(() => {
     cancelFrameRef.current?.()
@@ -205,6 +209,7 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
 
     const runId = crypto.randomUUID()
     const startedAt = performance.now()
+    onRunStartRef.current?.(project.files)
     let programStarted = false
     const worker = workerRef.current
       ?? (runner.prewarm ? takeIdleRunnerWorker(runner.language) : null)

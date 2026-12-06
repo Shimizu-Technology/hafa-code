@@ -53,6 +53,7 @@ type EditorWorkspaceProps = {
   onSetEntryPath: (file: ProjectFile) => void
   onUpdateActiveFile: (content: string) => void
   onRunnerCancel?: () => void
+  onRunnerStart?: (files: SavedProject['files']) => void
   onRunnerComplete?: (outcome: RunnerOutcome) => void
 }
 
@@ -96,6 +97,7 @@ export function EditorWorkspace({
   onSetEntryPath,
   onUpdateActiveFile,
   onRunnerCancel,
+  onRunnerStart,
   onRunnerComplete,
 }: EditorWorkspaceProps) {
   const monacoRef = useRef<Monaco | null>(null)
@@ -326,8 +328,8 @@ export function EditorWorkspace({
       {project.kind === 'web'
         ? <WebPreview key={project.id} files={project.files} entryPath={project.entryPath} onErrorAdviceChange={onErrorAdviceChange} />
         : project.kind === 'sql'
-          ? <SqlRunnerPanel key={runnerInstanceKey} project={project} entryFile={entryFile} onOpenFile={onOpenSqlFile} onRunCancel={onRunnerCancel} onRunComplete={onRunnerComplete} onErrorAdviceChange={onErrorAdviceChange} />
-          : <RunnerPanel key={`${runnerInstanceKey}:${project.entryPath}`} project={project} entryFile={entryFile} onRunCancel={onRunnerCancel} onRunComplete={onRunnerComplete} onErrorAdviceChange={onErrorAdviceChange} />}
+          ? <SqlRunnerPanel key={runnerInstanceKey} project={project} entryFile={entryFile} onOpenFile={onOpenSqlFile} onRunCancel={onRunnerCancel} onRunStart={onRunnerStart} onRunComplete={onRunnerComplete} onErrorAdviceChange={onErrorAdviceChange} />
+          : <RunnerPanel key={`${runnerInstanceKey}:${project.entryPath}`} project={project} entryFile={entryFile} onRunCancel={onRunnerCancel} onRunStart={onRunnerStart} onRunComplete={onRunnerComplete} onErrorAdviceChange={onErrorAdviceChange} />}
     </div>
   )
 }

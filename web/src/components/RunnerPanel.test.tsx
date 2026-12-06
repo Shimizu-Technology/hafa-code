@@ -84,9 +84,12 @@ describe('RunnerPanel', () => {
   it('reuses a warm worker and offers a touch-friendly input submit action', async () => {
     const user = userEvent.setup()
     const onRunComplete = vi.fn()
-    const { unmount } = render(<RunnerPanel project={project} entryFile={project.files[0]} onRunComplete={onRunComplete} />)
+    const onRunStart = vi.fn()
+    const { unmount } = render(<RunnerPanel project={project} entryFile={project.files[0]} onRunStart={onRunStart} onRunComplete={onRunComplete} />)
 
     await user.click(screen.getByRole('button', { name: 'Run Python' }))
+    expect(onRunStart).toHaveBeenCalledOnce()
+    expect(onRunStart).toHaveBeenCalledWith(project.files)
     expect(screen.getByText('Downloading Python (first time only)')).toBeTruthy()
     expect(FakeWorker.instances).toHaveLength(1)
 

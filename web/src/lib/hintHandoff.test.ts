@@ -16,18 +16,11 @@ import {
   type HintRunRecord,
   type HintTarget,
 } from './hintHandoff'
-import { COMPRESSED_PAYLOAD_PREFIX, decodeCompressedPayload } from './starterLinks'
+import { decodeHintHandoff } from '../test/hintHandoff'
 
 const PROD_TARGET: HintTarget = { origin: 'https://learn.codeschoolofguam.com', lessonId: '42', blockId: '9', cohortId: '7' }
 
-function decodeHandoff(url: string): HintHandoffPayload {
-  const fragment = new URL(url).hash
-  expect(fragment.startsWith('#handoff=')).toBe(true)
-  const encoded = fragment.slice('#handoff='.length)
-  if (encoded.startsWith(COMPRESSED_PAYLOAD_PREFIX)) return JSON.parse(decodeCompressedPayload(encoded))
-  const binary = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'))
-  return JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0))))
-}
+const decodeHandoff = decodeHintHandoff as (url: string) => HintHandoffPayload
 
 function runRecord(files: HintFile[], outcome: Partial<HintRunRecord['outcome']> = {}): HintRunRecord {
   return {
@@ -59,6 +52,20 @@ describe('hint target from the stored lesson link', () => {
     expect(parseHintTarget('https://learn.codeschoolofguam.com/lessons/42?cohort_id=abc#block-9')?.cohortId).toBeNull()
   })
 
+  test('rejects look-alike and spoofed origins', () => {
+    for (const url of [
+      'https://learn.codeschoolofguam.com./lessons/42#block-9',
+      'https://deploy-preview-12--csg-learn.netlify.app./lessons/42#block-9',
+      'https://learn.codeschoolofguam.com.evil.example/lessons/42#block-9',
+      'https://learn.codeschoolofguam.com@evil.example/lessons/42#block-9',
+      'https://user@learn.codeschoolofguam.com/lessons/42#block-9',
+      'https://learn.codeschoolofguam.com:8443/lessons/42#block-9',
+      'http://learn.codeschoolofguam.com/lessons/42#block-9',
+      'https://learn.codeschoolofguam.com\\@evil.example/lessons/42#block-9',
+    ]) expect(parseHintTarget(url)).toBeNull()
+    expect(parseHintTarget('https://LEARN.CodeSchoolOfGuam.com/lessons/42#block-9')?.origin).toBe('https://learn.codeschoolofguam.com')
+  })
+
   test('accepts a local Learn server only when development origins are allowed', () => {
     expect(parseHintTarget('http://localhost:5173/lessons/42#block-9')).toBeNull()
     expect(parseHintTarget('http://localhost:5173/lessons/42#block-9', { allowDevOrigins: true })?.origin).toBe('http://localhost:5173')
@@ -70,6 +77,12 @@ describe('where the code can go', () => {
     expect(hintHandoffCarriesCode('https://learn.codeschoolofguam.com')).toBe(true)
     expect(hintHandoffCarriesCode('https://deploy-preview-12--csg-learn.netlify.app')).toBe(false)
     expect(hintHandoffCarriesCode('http://localhost:5173')).toBe(false)
+    for (const origin of [
+      'https://learn.codeschoolofguam.com.',
+      'https://learn.codeschoolofguam.com:8443',
+      'https://learn.codeschoolofguam.com.evil.example',
+      'https://evil.example',
+    ]) expect(hintHandoffCarriesCode(origin)).toBe(false)
     expect(hintHandoffCarriesCode('http://localhost:5173', { allowDevOrigins: true })).toBe(true)
   })
 

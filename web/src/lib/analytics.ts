@@ -76,7 +76,7 @@ function sanitizeNestedReplayValue(value: unknown, key?: string): unknown {
   }
   if (value && typeof value === 'object') {
     const copy: Record<string, unknown> = {}
-    for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>)) {
+    for (const [childKey, childValue] of Object.entries(value)) {
       copy[childKey] = sanitizeNestedReplayValue(childValue, childKey)
     }
     return copy
@@ -84,12 +84,19 @@ function sanitizeNestedReplayValue(value: unknown, key?: string): unknown {
   return value
 }
 
+/** Dates, Maps and other class instances have no own data to walk; they pass through as they are. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object') return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
 function redactHintHandoff(value: unknown): unknown {
   if (typeof value === 'string') return HINT_HANDOFF_PATTERN.test(value) ? REDACTED_HINT_HANDOFF : value
   if (Array.isArray(value)) return value.map(redactHintHandoff)
-  if (value && typeof value === 'object') {
+  if (isPlainObject(value)) {
     const copy: Record<string, unknown> = {}
-    for (const [key, child] of Object.entries(value as Record<string, unknown>)) copy[key] = redactHintHandoff(child)
+    for (const [key, child] of Object.entries(value)) copy[key] = redactHintHandoff(child)
     return copy
   }
   return value
