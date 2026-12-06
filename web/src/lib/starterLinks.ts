@@ -45,6 +45,11 @@ export interface LessonReturn {
 export function isAllowedLearnOrigin(origin: string, options: ReturnOriginOptions = {}) {
   if (origin === LEARN_PRODUCTION_ORIGIN) return true
   if (LEARN_DEPLOY_PREVIEW_ORIGIN.test(origin)) return true
+  return isLocalLearnOrigin(origin, options)
+}
+
+/** A local CSG Learn development server, accepted only when development origins are allowed. */
+export function isLocalLearnOrigin(origin: string, options: ReturnOriginOptions = {}) {
   return Boolean(options.allowDevOrigins && LOCAL_DEV_ORIGIN.test(origin))
 }
 
@@ -186,6 +191,8 @@ export interface StarterLinkInput {
   entryPath?: string
   returnUrl?: string
   returnLabel?: string
+  /** Adds `helper=1`: CSG Learn allows Get a hint for this lesson block. Needs a return URL. */
+  hintHelper?: boolean
   /** Defaults to https://code.shimizu-technology.com */
   baseUrl?: string
   allowDevOrigins?: boolean
@@ -230,6 +237,7 @@ export function buildStarterLink(input: StarterLinkInput): StarterLink {
   const returnLabel = input.returnLabel ? sanitizeReturnLabel(input.returnLabel) : null
   if (input.returnLabel && returnLabel !== input.returnLabel.trim()) warnings.push(`The lesson label was shortened or cleaned to “${returnLabel ?? ''}”.`)
   if (returnLabel && !returnUrl) warnings.push('A lesson label without a return URL is ignored.')
+  if (input.hintHelper && !returnUrl) warnings.push('The hint helper flag without a return URL is ignored.')
 
   const payload = {
     title,
@@ -248,6 +256,7 @@ export function buildStarterLink(input: StarterLinkInput): StarterLink {
   if (returnUrl) {
     hash.set('return', returnUrl)
     if (returnLabel) hash.set('returnLabel', returnLabel)
+    if (input.hintHelper) hash.set('helper', '1')
   }
   const base = new URL(input.baseUrl ?? HAFA_CODE_ORIGIN)
   const url = `${base.origin}/?lang=${kind}#${hash.toString()}`

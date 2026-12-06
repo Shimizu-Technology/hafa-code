@@ -13,6 +13,8 @@ export interface LessonLinkRecord {
   returnUrl: string | null
   returnLabel: string | null
   starterKey: string | null
+  /** CSG Learn allowed Get a hint for this lesson block (`helper=1` next to `return`). */
+  hintHelper?: boolean
   updatedAt: string
 }
 
@@ -49,6 +51,7 @@ export function normalizeLessonLinks(candidate: unknown): LessonLinks {
         returnUrl,
         returnLabel: returnUrl ? sanitizeReturnLabel(raw.returnLabel) : null,
         starterKey,
+        ...(returnUrl && raw.hintHelper === true ? { hintHelper: true } : {}),
         updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date(0).toISOString(),
       }
     }
@@ -102,21 +105,30 @@ export function lessonReturnForProject(links: LessonLinks, projectId: string): L
   return record?.returnUrl ? { url: record.returnUrl, label: record.returnLabel } : null
 }
 
+/** True when the stored lesson link for this project carries the hint helper flag. */
+export function lessonAllowsHint(links: LessonLinks, projectId: string) {
+  const record = Object.hasOwn(links.projects, projectId) ? links.projects[projectId] : undefined
+  return Boolean(record?.returnUrl && record.hintHelper)
+}
+
 export function projectIdForStarter(links: LessonLinks, starterKey: string) {
   return Object.hasOwn(links.starters, starterKey) ? links.starters[starterKey] : null
 }
 
 /**
  * Records where a project came from. A newer link's return target replaces the old
- * one (the lesson URL may change); a link without one keeps what was saved.
+ * one (the lesson URL may change), along with its hint helper flag; a link without
+ * one keeps what was saved.
  */
-export function recordLessonLink(links: LessonLinks, projectId: string, launch: { returnTarget: LessonReturn | null; starterKey: string | null }): LessonLinks {
+export function recordLessonLink(links: LessonLinks, projectId: string, launch: { returnTarget: LessonReturn | null; starterKey: string | null; hintHelper?: boolean }): LessonLinks {
   if (!launch.returnTarget && !launch.starterKey) return links
   const previous = Object.hasOwn(links.projects, projectId) ? links.projects[projectId] : undefined
+  const hintHelper = launch.returnTarget ? Boolean(launch.hintHelper) : Boolean(previous?.returnUrl && previous.hintHelper)
   const record: LessonLinkRecord = {
     returnUrl: launch.returnTarget?.url ?? previous?.returnUrl ?? null,
     returnLabel: launch.returnTarget ? launch.returnTarget.label : previous?.returnLabel ?? null,
     starterKey: launch.starterKey ?? previous?.starterKey ?? null,
+    ...(hintHelper ? { hintHelper: true } : {}),
     updatedAt: new Date().toISOString(),
   }
   return {

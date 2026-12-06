@@ -5,6 +5,7 @@ import { PROJECT_KINDS } from './languageRegistry'
 import {
   LESSON_LINKS_STORAGE_KEY,
   emptyLessonLinks,
+  lessonAllowsHint,
   lessonReturnForProject,
   loadLessonLinks,
   normalizeLessonLinks,
@@ -112,9 +113,9 @@ describe('return URL allowlist', () => {
 
   test('reads an encoded return from the hash and drops a disallowed one silently', () => {
     const encoded = encodeURIComponent(LESSON_URL)
-    expect(readLessonLaunch({ search: '', hash: `#return=${encoded}&returnLabel=Lesson+2` }, false)).toEqual({ returnTarget: { url: LESSON_URL, label: 'Lesson 2' }, starterKey: null })
+    expect(readLessonLaunch({ search: '', hash: `#return=${encoded}&returnLabel=Lesson+2` }, false)).toEqual({ returnTarget: { url: LESSON_URL, label: 'Lesson 2' }, starterKey: null, hintHelper: false })
     expect(readLessonLaunch({ search: `?return=${encoded}`, hash: '' }, false).returnTarget?.url).toBe(LESSON_URL)
-    expect(readLessonLaunch({ search: '', hash: `#return=${encodeURIComponent('javascript:alert(1)')}&returnLabel=Click` }, false)).toEqual({ returnTarget: null, starterKey: null })
+    expect(readLessonLaunch({ search: '', hash: `#return=${encodeURIComponent('javascript:alert(1)')}&returnLabel=Click` }, false)).toEqual({ returnTarget: null, starterKey: null, hintHelper: false })
   })
 })
 
@@ -247,6 +248,30 @@ describe('opening a lesson link', () => {
     expect(lessonReturnForProject(loadLessonLinks(), project.id)).toEqual({ url: LESSON_URL, label: 'Independent expense-summary project' })
   })
 
+  test('stores the hint helper flag with the lesson link and cleans it from the URL', () => {
+    const lessonUrl = 'https://learn.codeschoolofguam.com/lessons/42?cohort_id=7#block-9'
+    const link = expenseLink({ returnUrl: lessonUrl, hintHelper: true }).url
+    expect(new URLSearchParams(new URL(link).hash.slice(1)).get('helper')).toBe('1')
+    const first = visit(relative(link))
+    expect(window.location.hash).toBe('')
+    expect(lessonAllowsHint(loadLessonLinks(), first.library.activeProjectId)).toBe(true)
+    saveProjectLibrary(first.library)
+
+    // A newer link from the same lesson without the flag turns Get a hint off again.
+    const again = visit(relative(expenseLink({ returnUrl: lessonUrl }).url))
+    expect(again.library.activeProjectId).toBe(first.library.activeProjectId)
+    expect(lessonAllowsHint(loadLessonLinks(), first.library.activeProjectId)).toBe(false)
+  })
+
+  test('ignores the hint helper flag without an allowed return target', () => {
+    const link = expenseLink({ returnUrl: undefined, returnLabel: undefined }).url
+    expect(readLessonLaunch({ search: '', hash: `${new URL(link).hash}&helper=1` }, false).hintHelper).toBe(false)
+    const evil = `${link}&return=${encodeURIComponent('https://evil.example/lessons/1#block-2')}&helper=1`
+    expect(readLessonLaunch({ search: '', hash: new URL(evil).hash }, false)).toMatchObject({ returnTarget: null, hintHelper: false })
+    expect(readLessonLaunch({ search: '', hash: `#return=${encodeURIComponent(LESSON_URL)}&helper=true` }, false).hintHelper).toBe(false)
+    expect(expenseLink({ returnUrl: undefined, returnLabel: undefined, hintHelper: true }).warnings).toContain('The hint helper flag without a return URL is ignored.')
+  })
+
   test('ignores a disallowed return target without a message', () => {
     const link = expenseLink({ returnUrl: undefined, returnLabel: undefined }).url
     const initial = visit(relative(`${link}&return=${encodeURIComponent('https://evil.example/phish')}&returnLabel=Back`))
@@ -352,8 +377,27 @@ describe('lesson link storage', () => {
   })
 
   test('a link without a return keeps the saved one', () => {
-    const links = recordLessonLink(emptyLessonLinks(), 'p', { returnTarget: { url: LESSON_URL, label: 'Lesson' }, starterKey: 'k' })
+    const links = recordLessonLink(emptyLessonLinks(), 'p', { returnTarget: { url: LESSON_URL, label: 'Lesson' }, starterKey: 'k', hintHelper: true })
     const again = recordLessonLink(links, 'p', { returnTarget: null, starterKey: 'k' })
     expect(lessonReturnForProject(again, 'p')).toEqual({ url: LESSON_URL, label: 'Lesson' })
+    expect(lessonAllowsHint(again, 'p')).toBe(true)
+    expect(lessonAllowsHint(recordLessonLink(again, 'p', { returnTarget: { url: LESSON_URL, label: 'Lesson' }, starterKey: 'k' }), 'p')).toBe(false)
+  })
+
+  test('keeps the hint helper flag only as a stored true beside a valid return target', () => {
+    localStorage.setItem(LESSON_LINKS_STORAGE_KEY, JSON.stringify({
+      projects: {
+        on: { returnUrl: LESSON_URL, starterKey: 'a', hintHelper: true, updatedAt: '2026-12-06T00:00:00Z' },
+        truthy: { returnUrl: LESSON_URL, starterKey: 'b', hintHelper: 'yes', updatedAt: '2026-12-06T00:00:00Z' },
+        noReturn: { returnUrl: 'https://evil.example/', starterKey: 'c', hintHelper: true, updatedAt: '2026-12-06T00:00:00Z' },
+      },
+      starters: {},
+    }))
+    const links = loadLessonLinks()
+    expect(lessonAllowsHint(links, 'on')).toBe(true)
+    expect(lessonAllowsHint(links, 'truthy')).toBe(false)
+    expect(lessonAllowsHint(links, 'noReturn')).toBe(false)
+    expect(links.projects.noReturn.hintHelper).toBeUndefined()
+    expect(lessonAllowsHint(links, 'missing')).toBe(false)
   })
 })

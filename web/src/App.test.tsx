@@ -14,7 +14,7 @@ import type { RunnerOutcome } from './lib/runnerOutcome'
 import { api } from './lib/api'
 import type { useAuthContext } from './contexts/AuthContext'
 import { createWorkspaceBackup, serializeWorkspaceBackup } from './lib/workspaceBackup'
-import { buildStarterLink } from './lib/starterLinks'
+import { COMPRESSED_PAYLOAD_PREFIX, buildStarterLink, decodeCompressedPayload } from './lib/starterLinks'
 import { resetLessonLinksCache } from './lib/lessonLinks'
 
 vi.mock('@monaco-editor/react', () => ({
@@ -956,14 +956,15 @@ describe('App language guide practice projects', () => {
   describe('lesson handoff', () => {
     const LESSON_URL = 'https://learn.codeschoolofguam.com/lessons/42'
     const starterCode = 'def total(items):\n    pass\n'
-    const lessonLink = (files = [{ path: 'expense_summary.py', content: starterCode }]) => {
+    const lessonLink = (files = [{ path: 'expense_summary.py', content: starterCode }], options: { returnUrl?: string; hintHelper?: boolean } = {}) => {
       const url = new URL(buildStarterLink({
         title: 'Expense summary project',
         kind: 'python',
         files,
         starterKey: 'csg-python-pilot:project',
-        returnUrl: LESSON_URL,
+        returnUrl: options.returnUrl ?? LESSON_URL,
         returnLabel: 'Independent expense-summary project',
+        hintHelper: options.hintHelper,
       }).url)
       return `${url.pathname}${url.search}${url.hash}`
     }
@@ -1082,6 +1083,106 @@ describe('App language guide practice projects', () => {
       expect(storedLibrary().projects.find((project) => project.title === 'Expense summary project')?.files[0].content).toBe('print("my work")\n')
       expect(screen.getByText(/Your earlier work is still in Projects/)).toBeTruthy()
       expect(screen.getByRole('region', { name: 'Lesson' })).toBeTruthy()
+    })
+
+    describe('Get a hint', () => {
+      const BLOCK_RETURN = 'https://learn.codeschoolofguam.com/lessons/42?cohort_id=7#block-9'
+      const CANARY_CODE = 'print(total)  # CANARY-CODE-7f3a'
+      const CANARY_OUTPUT = 'NameError: CANARY-OUTPUT-91c2'
+      const helperLink = () => lessonLink([{ path: 'expense_summary.py', content: starterCode }], { returnUrl: BLOCK_RETURN, hintHelper: true })
+      const decode = (url: string) => {
+        const encoded = new URL(url).hash.replace(/^#handoff=/, '')
+        if (encoded.startsWith(COMPRESSED_PAYLOAD_PREFIX)) return JSON.parse(decodeCompressedPayload(encoded))
+        const binary = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'))
+        return JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0))))
+      }
+
+      it('shows only when the stored lesson link carries the helper flag', () => {
+        window.history.replaceState(null, '', lessonLink([{ path: 'expense_summary.py', content: starterCode }], { returnUrl: BLOCK_RETURN }))
+        const first = render(<App />)
+        expect(within(screen.getByRole('region', { name: 'Lesson' })).queryByRole('button', { name: 'Get a hint' })).toBeNull()
+        first.unmount()
+
+        window.history.replaceState(null, '', helperLink())
+        const second = render(<App />)
+        expect(within(screen.getByRole('region', { name: 'Lesson' })).getByRole('button', { name: 'Get a hint' })).toBeTruthy()
+        second.unmount()
+
+        // After a reload the stored link still shows it, without the flag in the address.
+        window.history.replaceState(null, '', '/')
+        render(<App />)
+        expect(screen.getByRole('button', { name: 'Get a hint' })).toBeTruthy()
+      })
+
+      it('needs a return to an exercise block', () => {
+        window.history.replaceState(null, '', lessonLink([{ path: 'expense_summary.py', content: starterCode }], { hintHelper: true }))
+        render(<App />)
+        expect(screen.getByRole('region', { name: 'Lesson' })).toBeTruthy()
+        expect(screen.queryByRole('button', { name: 'Get a hint' })).toBeNull()
+      })
+
+      it('builds the hand-off at the tap for a signed-out learner and never puts it on the page', async () => {
+        const user = userEvent.setup()
+        authHarness.value = { ...authHarness.value, isSignedIn: false, isLoading: false, user: null }
+        const open = vi.spyOn(window, 'open').mockReturnValue(null)
+        window.history.replaceState(null, '', helperLink())
+        render(<App />)
+        fireEvent.change(screen.getByLabelText('Code editor'), { target: { value: CANARY_CODE } })
+        act(() => runnerHarness.onRunComplete?.({ status: 'error', stdout: '', stderr: CANARY_OUTPUT, durationMs: 9 }))
+
+        const button = screen.getByRole('button', { name: 'Get a hint' })
+        expect(button.tagName).toBe('BUTTON')
+        const pageBefore = document.documentElement.outerHTML
+        expect(pageBefore).not.toMatch(/hint-handoff|handoff=/i)
+        expect(pageBefore).not.toContain(CANARY_OUTPUT)
+
+        // Session replay records DOM mutations; nothing the tap changes may carry the hand-off.
+        const recorded: string[] = []
+        const observer = new MutationObserver((records) => {
+          for (const record of records) {
+            if (record.type === 'attributes' && record.attributeName) recorded.push((record.target as Element).getAttribute(record.attributeName) ?? '')
+            if (record.type === 'characterData') recorded.push(record.target.textContent ?? '')
+            record.addedNodes.forEach((node) => recorded.push(node instanceof Element ? node.outerHTML : node.textContent ?? ''))
+          }
+        })
+        observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true })
+        await user.click(button)
+        await act(async () => {})
+        observer.disconnect()
+
+        expect(open).toHaveBeenCalledOnce()
+        const [url, target, features] = open.mock.calls[0]
+        expect([target, features]).toEqual(['_blank', 'noopener'])
+        const parsed = new URL(String(url))
+        expect(`${parsed.origin}${parsed.pathname}${parsed.search}`).toBe('https://learn.codeschoolofguam.com/hint-handoff?lesson=42&block=9&cohort_id=7')
+        expect(decode(String(url))).toMatchObject({
+          v: 1,
+          files: [{ path: 'expense_summary.py', content: CANARY_CODE }],
+          run: { status: 'error', output: CANARY_OUTPUT, outputTrimmed: false },
+          changedSinceRun: false,
+        })
+
+        const fragment = parsed.hash
+        for (const text of [...recorded, document.documentElement.outerHTML]) {
+          expect(text).not.toMatch(/hint-handoff|handoff=/i)
+          expect(text).not.toContain(fragment.slice(1, 40))
+          expect(text).not.toContain(CANARY_OUTPUT)
+        }
+        expect(window.location.href).not.toMatch(/handoff/i)
+        open.mockRestore()
+      })
+
+      it('says when the code changed since the last run', async () => {
+        const user = userEvent.setup()
+        const open = vi.spyOn(window, 'open').mockReturnValue(null)
+        window.history.replaceState(null, '', helperLink())
+        render(<App />)
+        act(() => runnerHarness.onRunComplete?.({ status: 'success', stdout: 'ok\n', stderr: '', durationMs: 9 }))
+        fireEvent.change(screen.getByLabelText('Code editor'), { target: { value: CANARY_CODE } })
+        await user.click(screen.getByRole('button', { name: 'Get a hint' }))
+        expect(decode(String(open.mock.calls[0][0]))).toMatchObject({ run: { status: 'ok', output: 'ok\n' }, changedSinceRun: true })
+        open.mockRestore()
+      })
     })
   })
 

@@ -1058,7 +1058,8 @@ textarea {
   white-space: nowrap;
 }
 
-.lesson-copy { min-width: 0; }
+.lesson-copy,
+.lesson-get-hint { min-width: 0; }
 
 @media (hover: hover) and (pointer: fine) {
   .lesson-back:hover { background: var(--surface-sunken); }
@@ -1084,7 +1085,13 @@ textarea {
   .lesson-context { grid-column: 1 / -1; order: -1; padding: 0 var(--space-1); font-size: var(--text-xs); }
   .lesson-submit { display: contents; }
   .lesson-back,
-  .lesson-copy { width: 100%; min-height: var(--control-lg); padding: 0 var(--space-2); }
+  .lesson-copy,
+  .lesson-get-hint { width: 100%; min-height: var(--control-lg); padding: 0 var(--space-2); }
+
+  /* Get a hint makes three actions; they share the row with the short labels. */
+  .lesson-bar.has-hint { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .lesson-bar.has-hint .lesson-label-long { display: none; }
+  .lesson-bar.has-hint .lesson-label-short { display: inline; }
 }
 
 @media (max-width: 640px) and (max-height: 700px) {
@@ -5137,10 +5144,14 @@ textarea {
   .lesson-context { grid-column: auto; order: 0; padding: 0 var(--space-1); }
   .lesson-context .school-badge { display: none; }
   .lesson-back,
-  .lesson-copy { width: auto; min-height: var(--control-lg); padding: 0 var(--space-3); }
+  .lesson-copy,
+  .lesson-get-hint { width: auto; min-height: var(--control-lg); padding: 0 var(--space-3); }
   .lesson-bar .lesson-label-long { display: none; }
   .lesson-bar .lesson-label-short { display: inline; }
   .lesson-bar .lesson-copy { grid-column: 3; justify-self: end; }
+  .lesson-bar.has-hint { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .lesson-bar.has-hint .lesson-get-hint { grid-column: 3; justify-self: end; }
+  .lesson-bar.has-hint .lesson-copy { grid-column: 4; }
 
   /* Editor header: file tabs, Files, Practice, and Run in one 52px row. */
   .editor-header {

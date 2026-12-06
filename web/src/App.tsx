@@ -142,8 +142,9 @@ import {
   type MobileTab,
 } from './lib/workspace'
 import { isLegacySiteHost, PUBLIC_SITE_URL } from './lib/siteConfig'
-import { LESSON_LINKS_STORAGE_KEY, lessonReturnForProject, loadLessonLinks, mergeLessonLinks, recordLessonLink, replaceLessonProjectId, saveLessonLinks, type LessonLinks } from './lib/lessonLinks'
+import { LESSON_LINKS_STORAGE_KEY, allowDevReturnOrigins, lessonAllowsHint, lessonReturnForProject, loadLessonLinks, mergeLessonLinks, recordLessonLink, replaceLessonProjectId, saveLessonLinks, type LessonLinks } from './lib/lessonLinks'
 import { projectKindCanRun } from './lib/languageRegistry'
+import { buildHintHandoffUrl, hintFilesSignature, openHintHandoff, parseHintTarget, type HintRunRecord } from './lib/hintHandoff'
 import { e2eAuthEnabled } from './lib/e2eAuth'
 import {
   createWorkspaceBackup,
@@ -239,6 +240,8 @@ export default function App() {
   const libraryRef = useRef(library)
   const checkpointRequestIdRef = useRef(0)
   const pendingPracticeCheckRef = useRef<PendingPracticeCheck | null>(null)
+  // The last finished run, for Get a hint. Like the output panel, it lives in memory only.
+  const lastRunRef = useRef<HintRunRecord | null>(null)
   const practiceCheckWatchdogRef = useRef<number | null>(null)
   const { isSignedIn, isLoading: authLoading, user, organizations, syncSession, cloudAuth } = useAuthContext()
   // A learner who arrived from a project or lesson link keeps that message (and its Start over) over the cloud-load summary.
@@ -523,6 +526,7 @@ export default function App() {
     const savedProject = res.data
     if (savedProject.id !== projectId) {
       setRunnerInstanceKeys((current) => remapRunnerInstanceKey(current, projectId, savedProject.id))
+      if (lastRunRef.current?.projectId === projectId) lastRunRef.current = { ...lastRunRef.current, projectId: savedProject.id }
     }
     const latestProject = libraryRef.current.projects.find((candidate) => candidate.id === projectId)
     const changedWhileSaving = Boolean(latestProject && latestProject.updatedAt !== projectToSave.updatedAt)
@@ -1031,6 +1035,14 @@ export default function App() {
     setPracticeChecking(true)
     changeMobileTab('output')
     window.dispatchEvent(new Event('hafa-code-run-active-project'))
+  }
+
+  const handleRunnerComplete = (outcome: RunnerOutcome) => {
+    const active = libraryRef.current.projects.find((candidate) => candidate.id === libraryRef.current.activeProjectId)
+    if (active && !reviewProject) {
+      lastRunRef.current = { projectId: active.id, at: new Date().toISOString(), outcome, filesSignature: hintFilesSignature(active.files) }
+    }
+    handlePracticeRunComplete(outcome)
   }
 
   const handlePracticeRunComplete = (outcome: RunnerOutcome) => {
@@ -1774,6 +1786,17 @@ export default function App() {
 
   // The lesson link stays with this browser's copy of the project; it is never part of Share or cloud saves.
   const lessonReturn = reviewProject ? null : lessonReturnForProject(lessonLinks, project.id)
+  const hintTarget = lessonReturn && lessonAllowsHint(lessonLinks, project.id)
+    ? parseHintTarget(lessonReturn.url, { allowDevOrigins: allowDevReturnOrigins })
+    : null
+
+  // Built at the tap and opened at once, so no link or text on the page ever holds the code.
+  const getHint = () => {
+    if (!hintTarget) return
+    const run = lastRunRef.current?.projectId === project.id ? lastRunRef.current : null
+    const { url } = buildHintHandoffUrl({ target: hintTarget, files: project.files, entryPath: project.entryPath, run, allowDevOrigins: allowDevReturnOrigins })
+    openHintHandoff(url)
+  }
 
   const [manualCopy, setManualCopy] = useState<{ text: string; opener: HTMLButtonElement } | null>(null)
 
@@ -1812,6 +1835,7 @@ export default function App() {
       return recordLessonLink(current, fresh.id, {
         returnTarget: previous?.returnUrl ? { url: previous.returnUrl, label: previous.returnLabel } : null,
         starterKey: previous?.starterKey ?? null,
+        hintHelper: previous?.hintHelper,
       })
     })
     setLessonReopen(null)
@@ -2416,7 +2440,7 @@ export default function App() {
               onRestore={() => { void restoreProject() }}
             />
 
-            {lessonReturn && <LessonBar key={`lesson:${project.id}`} lesson={lessonReturn} onCopyForLearn={copyCodeForLearn} />}
+            {lessonReturn && <LessonBar key={`lesson:${project.id}`} lesson={lessonReturn} onCopyForLearn={copyCodeForLearn} onGetHint={hintTarget ? getHint : undefined} />}
 
             {mobileTab === 'history' && (
               <CheckpointPage
@@ -2479,7 +2503,7 @@ export default function App() {
               onErrorAdviceChange={handleErrorAdviceChange}
               onRenameFile={openRenameFileDialog}
               onRunnerCancel={clearPendingPracticeCheck}
-              onRunnerComplete={handlePracticeRunComplete}
+              onRunnerComplete={handleRunnerComplete}
               onRunFromMobileCode={runFromMobileCode}
               onRunShortcut={() => {
                 // Match the Run button: a blank entry file cannot run.

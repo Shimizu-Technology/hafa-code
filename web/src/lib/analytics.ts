@@ -26,6 +26,9 @@ const SENSITIVE_PARAMS = new Set([
   'secret',
 ])
 const NESTED_URL_KEYS = new Set(['href', 'url', 'name'])
+/** A Get a hint hand-off URL or fragment. The page never holds one; this is a backstop. */
+const HINT_HANDOFF_PATTERN = /handoff=|\/hint-handoff/i
+export const REDACTED_HINT_HANDOFF = '[REDACTED]'
 
 /**
  * Shared privacy markers for containers that display learner run output, errors,
@@ -81,6 +84,17 @@ function sanitizeNestedReplayValue(value: unknown, key?: string): unknown {
   return value
 }
 
+function redactHintHandoff(value: unknown): unknown {
+  if (typeof value === 'string') return HINT_HANDOFF_PATTERN.test(value) ? REDACTED_HINT_HANDOFF : value
+  if (Array.isArray(value)) return value.map(redactHintHandoff)
+  if (value && typeof value === 'object') {
+    const copy: Record<string, unknown> = {}
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) copy[key] = redactHintHandoff(child)
+    return copy
+  }
+  return value
+}
+
 export function sanitizeAnalyticsEvent(event: CaptureResult | null): CaptureResult | null {
   if (!event?.properties) return event
   const props = { ...event.properties }
@@ -99,7 +113,7 @@ export function sanitizeAnalyticsEvent(event: CaptureResult | null): CaptureResu
   if ('$snapshot_data' in props && props.$snapshot_data) {
     props.$snapshot_data = sanitizeNestedReplayValue(props.$snapshot_data)
   }
-  return { ...event, properties: props }
+  return { ...event, properties: redactHintHandoff(props) as CaptureResult['properties'] }
 }
 
 export function maskReplayNetworkRequest<T extends { name?: string }>(request: T): T {
