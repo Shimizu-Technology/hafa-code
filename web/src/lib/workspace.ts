@@ -185,6 +185,8 @@ export interface InitialWorkspace {
 export interface LessonLaunch {
   returnTarget: LessonReturn | null
   starterKey: string | null
+  /** `helper=1`: CSG Learn allows Get a hint for this lesson block. Only kept with a return target. */
+  hintHelper: boolean
 }
 
 function launchParam(location: Pick<Location, 'search' | 'hash'>, name: string) {
@@ -193,14 +195,15 @@ function launchParam(location: Pick<Location, 'search' | 'hash'>, name: string) 
 }
 
 /**
- * Reads `return`, `returnLabel`, and `starter` from a lesson link (hash or query).
- * A return URL outside the CSG Learn allowlist is dropped silently.
+ * Reads `return`, `returnLabel`, `starter`, and `helper` from a lesson link (hash or query).
+ * A return URL outside the CSG Learn allowlist is dropped silently, and `helper` with it.
  */
 export function readLessonLaunch(location: Pick<Location, 'search' | 'hash'> = window.location, allowDevOrigins = allowDevReturnOrigins): LessonLaunch {
   const url = parseReturnUrl(launchParam(location, 'return'), { allowDevOrigins })
   return {
     returnTarget: url ? { url, label: sanitizeReturnLabel(launchParam(location, 'returnLabel')) } : null,
     starterKey: parseStarterKey(launchParam(location, 'starter')),
+    hintHelper: Boolean(url) && launchParam(location, 'helper') === '1',
   }
 }
 
@@ -215,7 +218,7 @@ export function requestedStarterKind(location: Pick<Location, 'search' | 'hash'>
 function cleanLaunchParams() {
   const query = new URLSearchParams(window.location.search)
   const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''))
-  for (const name of ['lang', 'return', 'returnLabel', 'starter']) {
+  for (const name of ['lang', 'return', 'returnLabel', 'starter', 'helper']) {
     query.delete(name)
     hash.delete(name)
   }

@@ -71,9 +71,12 @@ describe('SqlRunnerPanel', () => {
   it('renders query rows as an accessible table and reuses the project worker for reset', async () => {
     const user = userEvent.setup()
     const onRunComplete = vi.fn()
-    const view = render(<SqlRunnerPanel project={project} entryFile={project.files[0]} onRunComplete={onRunComplete} />)
+    const onRunStart = vi.fn()
+    const view = render(<SqlRunnerPanel project={project} entryFile={project.files[0]} onRunStart={onRunStart} onRunComplete={onRunComplete} />)
 
     await user.click(screen.getByRole('button', { name: 'Run SQL' }))
+    expect(onRunStart).toHaveBeenCalledOnce()
+    expect(onRunStart).toHaveBeenCalledWith(project.files)
     const worker = FakeSqlWorker.instances[0]
     const run = worker.messages[0]
     expect(run.type).toBe('run')

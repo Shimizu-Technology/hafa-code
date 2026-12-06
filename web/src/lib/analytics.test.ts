@@ -72,6 +72,26 @@ describe('Håfa Code analytics', () => {
     })
   })
 
+  it('redacts hand-off addresses in captured events and keeps Dates and other non-plain objects as they are', async () => {
+    const { REDACTED_HINT_HANDOFF, sanitizeAnalyticsEvent } = await import('./analytics.ts')
+    const when = new Date('2026-12-06T10:15:00.000Z')
+    const tags = new Set(['a'])
+    const sanitized = sanitizeAnalyticsEvent({
+      uuid: 'u',
+      event: 'custom',
+      properties: {
+        when,
+        tags,
+        nested: { when, links: ['https://learn.codeschoolofguam.com/hint-handoff?lesson=1&block=2#handoff=abc', 'fine'] },
+      },
+      timestamp: when,
+    } as unknown as Parameters<typeof sanitizeAnalyticsEvent>[0])
+    expect(sanitized?.properties.when).toBe(when)
+    expect(sanitized?.properties.tags).toBe(tags)
+    expect(sanitized?.properties.nested.when).toBe(when)
+    expect(sanitized?.properties.nested.links).toEqual([REDACTED_HINT_HANDOFF, 'fine'])
+  })
+
   it('initializes PostHog once in production with a valid key and reuses the promise', async () => {
     vi.stubEnv('VITE_PUBLIC_POSTHOG_KEY', 'phc_valid_key')
     vi.stubEnv('PROD', true)

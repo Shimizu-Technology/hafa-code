@@ -15,6 +15,8 @@ interface SqlRunnerPanelProps {
   entryFile: ProjectFile
   onOpenFile?: (path: string) => void
   onRunCancel?: () => void
+  /** Called when a run starts, with the files it was given; editing during the run does not change them. */
+  onRunStart?: (files: SavedProject['files']) => void
   onRunComplete?: (outcome: RunnerOutcome) => void
   onErrorAdviceChange?: (context: ErrorCoachContext) => void
 }
@@ -28,7 +30,7 @@ function resultAsText(result: SqlQueryResult) {
   return [result.columns.join(' | '), ...result.rows.map((row) => row.map(displayCell).join(' | '))].join('\n')
 }
 
-export function SqlRunnerPanel({ project, entryFile, onOpenFile, onRunCancel, onRunComplete, onErrorAdviceChange }: SqlRunnerPanelProps) {
+export function SqlRunnerPanel({ project, entryFile, onOpenFile, onRunCancel, onRunStart, onRunComplete, onErrorAdviceChange }: SqlRunnerPanelProps) {
   const [status, setStatus] = useState<SqlStatus>('idle')
   const [result, setResult] = useState<SqlQueryResult | null>(null)
   const [error, setError] = useState('')
@@ -45,12 +47,14 @@ export function SqlRunnerPanel({ project, entryFile, onOpenFile, onRunCancel, on
   const detachWorkerListenersRef = useRef<() => void>(() => {})
   const runRef = useRef<() => void>(() => {})
   const onRunCancelRef = useRef(onRunCancel)
+  const onRunStartRef = useRef(onRunStart)
   const onRunCompleteRef = useRef(onRunComplete)
 
   useEffect(() => {
     onRunCancelRef.current = onRunCancel
+    onRunStartRef.current = onRunStart
     onRunCompleteRef.current = onRunComplete
-  }, [onRunCancel, onRunComplete])
+  }, [onRunCancel, onRunStart, onRunComplete])
 
   const clearTimer = useCallback(() => {
     if (timerRef.current) window.clearTimeout(timerRef.current)
@@ -153,6 +157,7 @@ export function SqlRunnerPanel({ project, entryFile, onOpenFile, onRunCancel, on
     const requestId = crypto.randomUUID()
     requestIdRef.current = requestId
     actionRef.current = action
+    if (action === 'run') onRunStartRef.current?.(project.files)
     setAction(action)
     startedAtRef.current = performance.now()
     setStatus('loading')

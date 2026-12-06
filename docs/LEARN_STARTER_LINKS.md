@@ -41,8 +41,9 @@ https://code.shimizu-technology.com/?lang=python#project=<payload>&starter=<key>
 | `starter` | A stable key for this lesson's starter, such as `csg-python-pilot:project`. 1–80 letters, digits, `.`, `_`, `:`, or `-`, starting with a letter or digit. Keep it the same when you fix a typo in the starter. |
 | `return` | The lesson URL for "Back to your lesson". Must be on an allowed origin (below). |
 | `returnLabel` | The lesson title shown next to the button. Optional. |
+| `helper` | `1` when CSG Learn allows **Get a hint** for this exercise. Optional; only kept with an allowed `return`. See [Get a hint](#get-a-hint). |
 
-`starter`, `return`, and `returnLabel` may also be in the query string; the builder puts them in the hash so the lesson URL is not sent to the server or logged. Hafa Code removes all of these parameters from the address bar after reading them.
+`starter`, `return`, `returnLabel`, and `helper` may also be in the query string; the builder puts them in the hash so the lesson URL is not sent to the server or logged. Hafa Code removes all of these parameters from the address bar after reading them.
 
 Links without `starter` or `return` still work. They behave like a Share link from before this feature.
 
@@ -60,6 +61,33 @@ Links without `starter` or `return` still work. They behave like a Share link fr
   - A newer link replaces the saved lesson URL, so a moved lesson still gets the right Back link.
 - **Damaged link** (for example cut off when copied): "Could not import the shared project link. It may have been cut off when it was copied; go back and open the full link again." With `?lang=python`, a Python project still opens.
 - **Oversized link** (payload over 3,000,000 characters): "This project link is too large to open…" and nothing is imported.
+
+## Get a hint
+
+CSG Learn adds `helper=1` next to `return` when its hint helper is available for this learner on this exercise right now. Hafa Code stores the flag with the lesson link and shows **Get a hint** in the lesson bar only when the stored link has it and `return` is `/lessons/<id>` with `#block-<id>` on an allowed origin. No flag, no button. A newer link for the same project replaces the flag along with the return target, so a link without it turns the button off.
+
+Tapping it opens the exercise on CSG Learn with the learner's code and last run attached:
+
+```
+https://learn.codeschoolofguam.com/hint-handoff?lesson=<id>&block=<id>[&cohort_id=<id>]#handoff=<payload>
+```
+
+- **Query:** only the lesson, the block, and `cohort_id` when the return link has one. None of them holds code.
+- **Fragment:** `handoff=` followed by the same encoding as `project` (URL-safe base64 JSON, or `z.` and compressed, whichever is shorter). Browsers never send the fragment to a server. The JSON is `{"v": 1, "files": [{"path", "content"}], "omitted": [paths], "run": {"at", "status": "ok" | "error", "output", "outputTrimmed"} | null, "changedSinceRun"}`. `run` is `null` when the project hasn't run since the page loaded, because run output is kept in memory only.
+- **Built at the tap.** Get a hint is a button, not a link. The click handler builds the URL and opens it at once: in the same tab on phones and tablets, in a new tab (without an opener) on desktops. No `href`, attribute, or text on the page holds it, so analytics autocapture and session replay never see it. As a backstop, the analytics cleaner drops any captured value that names a hand-off.
+- Signing in to Hafa Code isn't needed.
+
+| Bound | Limit |
+|---|---|
+| Whole hand-off URL | 32,000 characters; over it, the hand-off has no fragment |
+| Code | 8,000 characters in total, at most 8 files; one file may use the whole total |
+| File order | The entry file first, then project order. A file that would pass the total is left out and listed in `omitted`. If the entry file alone is over, no code is sent. |
+| File paths | 100 characters, no control characters; other files are left out |
+| Run output | The last 3,000 characters, starting at a line boundary, or at the last Python traceback when all of it fits |
+
+When no code is sent, CSG Learn opens the exercise and asks the learner to paste it.
+
+**Where code can go.** Production builds attach code only for `https://learn.codeschoolofguam.com`. A CSG Learn deploy preview gets the hand-off without the fragment, because a preview runs code that hasn't been reviewed for production. Production builds don't accept a local server as a return target at all, so it gets neither; development builds also attach code for a local Learn server.
 
 ## Allowed return origins
 
