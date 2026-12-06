@@ -103,8 +103,8 @@ for (const origin of ['https://clerk.code.shimizu-technology.com', 'https://chal
   assert(applicationFrames.includes(origin), `Application CSP frame-src must allow ${origin}`)
 }
 assert(
-  applicationConnections.includes('https://*.shimizu-technology.com'),
-  'Application CSP connect-src must allow https://*.shimizu-technology.com',
+  !applicationConnections.includes('https://*.shimizu-technology.com'),
+  'Application CSP connect-src must use exact Shimizu origins instead of a broad *.shimizu-technology.com wildcard',
 )
 assert(
   !applicationPolicy.includes('shimizutechnology.com'),
