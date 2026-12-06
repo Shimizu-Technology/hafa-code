@@ -41,7 +41,7 @@
     "typescript": "~6.0.2"
   },
   "overrides": {
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "zod": "^4.6.6"
   },
   "devDependencies": {
