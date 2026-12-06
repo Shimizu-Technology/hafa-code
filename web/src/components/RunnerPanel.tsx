@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Check, CircleAlert, CircleCheck, Copy, CornerDownLeft, Loader2, Play, Square, Terminal, TriangleAlert } from 'lucide-react'
+import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import { RUNNER_STARTUP_TIMEOUT_MS, RUNNER_TIMEOUT_MS, projectKindDefinition, type ProjectFile, type SavedProject } from '../lib/codeRunner'
 import type { RunnerOutcome, RunnerStatus } from '../lib/runnerOutcome'
 import { runAfterStartup } from '../lib/startupScheduler'
@@ -574,12 +575,12 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
         <p className="run-empty-hint" id={emptyHintId}>{emptyEntryHint(entryFile.path)}</p>
       )}
       {/* One polite announcement per run step; the visible status, timer, and output stay silent. */}
-      <p className="sr-only" aria-live="polite" aria-atomic="true" data-testid="run-announcement">{announcement}</p>
+      <p className={`sr-only ${REPLAY_MASK_OUTPUT_CLASSES}`} aria-live="polite" aria-atomic="true" data-testid="run-announcement">{announcement}</p>
       <p className="sr-only" aria-live="polite">{copyStatus === 'copied' ? 'Output copied to the clipboard.' : ''}</p>
       {copyStatus === 'failed' && (
         <p className="runner-copy-error" role="alert">Copy was blocked by this browser. Select the output below and copy it manually.</p>
       )}
-      <div className="terminal" ref={terminalScrollRef} tabIndex={0} role="region" aria-label="Program output">
+      <div className={`terminal ${REPLAY_MASK_OUTPUT_CLASSES}`} ref={terminalScrollRef} tabIndex={0} role="region" aria-label="Program output">
         {headline && (
           <div className="run-error-headline">
             <TriangleAlert size={17} aria-hidden="true" />

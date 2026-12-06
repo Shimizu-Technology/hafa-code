@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_OUTPUT_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
 import { PYTHON_STARTUP_TIMEOUT_MS, RUNNER_STARTUP_TIMEOUT_MS, RUNNER_TIMEOUT_MS, projectKindDefinition } from '../lib/codeRunner'
 import { resetRunnerWorkerPool } from '../lib/runnerWorkerPool'
 import type { RunnerRequest, RunnerResponse } from '../workers/runnerProtocol'
@@ -598,5 +599,42 @@ describe('RunnerPanel', () => {
       runOnce({ stdout: '5\n', durationMs: 8 })
       expect(status().textContent).toBe('Ran in 8 ms')
     })
+  })
+
+  it('marks run output, error tracebacks, and run announcements for replay masking and autocapture exclusion', async () => {
+    const user = userEvent.setup()
+    render(<RunnerPanel project={project} entryFile={project.files[0]} />)
+
+    await user.click(screen.getByRole('button', { name: 'Run Python' }))
+    const worker = FakeWorker.instances.at(-1)!
+    const runMessage = worker.messages.find((message) => message.type === 'run')
+    if (!runMessage || runMessage.type !== 'run') throw new Error('Expected a run request')
+
+    act(() => worker.respond({
+      id: runMessage.id,
+      type: 'result',
+      stdout: 'secret student output\n',
+      stderr: 'Traceback (most recent call last):\n  File "main.py", line 2, in <module>\n    print(secret_var)\nNameError: name \'secret_var\' is not defined\n',
+      fullTraceback: 'Traceback (most recent call last):\n  File "/home/pyodide/project/main.py", line 2, in <module>\n    print(secret_var)\nNameError: name \'secret_var\' is not defined\n',
+      durationMs: 12,
+    }))
+
+    const terminal = screen.getByRole('region', { name: 'Program output' })
+    expect(terminal.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+    expect(terminal.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
+    expect(terminal.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+
+    const outputLine = screen.getByText('secret student output')
+    expect(outputLine.closest(REPLAY_MASK_TEXT_SELECTOR)).toBe(terminal)
+    expect(outputLine.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBe(terminal)
+
+    const fullTracebackPre = terminal.querySelector('details.terminal-full-traceback pre')
+    expect(fullTracebackPre?.textContent).toContain('print(secret_var)')
+    expect(fullTracebackPre?.closest(REPLAY_MASK_TEXT_SELECTOR)).toBe(terminal)
+    expect(fullTracebackPre?.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBe(terminal)
+
+    const announcement = screen.getByTestId('run-announcement')
+    expect(announcement.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+    expect(announcement.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
   })
 })

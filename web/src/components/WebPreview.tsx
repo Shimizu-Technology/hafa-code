@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Globe, RefreshCw } from 'lucide-react'
+import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import { buildHtmlPreview, type ProjectFile } from '../lib/codeRunner'
 import { coachRunnerError, type ErrorCoachContext } from '../lib/errorCoach'
 
@@ -117,12 +118,13 @@ export function WebPreview({ files, entryPath, onErrorAdviceChange }: { files: P
       </div>
       <iframe
         ref={iframeRef}
+        className={REPLAY_MASK_OUTPUT_CLASSES}
         title="Web preview"
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
         src={previewFrameUrl}
       />
-      <div className="preview-console" aria-live="polite">
+      <div className={`preview-console ${REPLAY_MASK_OUTPUT_CLASSES}`} aria-live="polite">
         <div className="preview-console-header">
           <span>Browser console</span>
           {consoleMessages.length > 0 && (

@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_OUTPUT_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
 import { RUNNER_STARTUP_TIMEOUT_MS } from '../lib/codeRunner'
 import type { SqlRunnerRequest, SqlRunnerResponse } from '../workers/sqlRunnerProtocol'
 import { SqlRunnerPanel } from './SqlRunnerPanel'
@@ -220,5 +221,14 @@ describe('SqlRunnerPanel', () => {
     expect(onRunComplete).toHaveBeenCalledWith(expect.objectContaining({ status: 'error', stderr: 'Worker messaging blocked' }))
     expect(FakeSqlWorker.instances[0].terminated).toBe(true)
     expect(screen.getByRole('button', { name: 'Run SQL' })).toBeTruthy()
+  })
+
+  it('marks SQL query result and error containers for replay masking and autocapture exclusion', () => {
+    const { container } = render(<SqlRunnerPanel project={project} entryFile={project.files[0]} />)
+    const stage = container.querySelector('.sql-result-stage')
+    expect(stage).toBeTruthy()
+    expect(stage?.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+    expect(stage?.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
+    expect(stage?.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
   })
 })

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Database, Loader2, Play, RotateCcw, Square } from 'lucide-react'
+import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import { RUNNER_STARTUP_TIMEOUT_MS, RUNNER_TIMEOUT_MS, type ProjectFile, type SavedProject } from '../lib/codeRunner'
 import { coachRunnerError, type ErrorCoachContext } from '../lib/errorCoach'
 import type { RunnerOutcome } from '../lib/runnerOutcome'
@@ -256,7 +257,7 @@ export function SqlRunnerPanel({ project, entryFile, onOpenFile, onRunCancel, on
         </div>
       </div>
 
-      <div className="sql-result-stage" aria-live="polite">
+      <div className={`sql-result-stage ${REPLAY_MASK_OUTPUT_CLASSES}`} aria-live="polite">
         {busy && (
           <div className="runner-progress" role="status">
             <Loader2 className="spin" size={18} />

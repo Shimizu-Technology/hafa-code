@@ -1,5 +1,6 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_OUTPUT_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
 import { WebPreview } from './WebPreview'
 
 afterEach(cleanup)
@@ -123,4 +124,21 @@ it('validates source metadata against the latest files after the port connects',
   expect(onErrorAdviceChange).toHaveBeenLastCalledWith(expect.objectContaining({
     advice: expect.objectContaining({ location: 'index.html' }),
   }))
+})
+
+it('marks the sandboxed preview frame and browser console for replay masking and autocapture exclusion', () => {
+  const { container } = render(<WebPreview
+    entryPath="index.html"
+    files={[{ path: 'index.html', language: 'html', content: '<h1>Hello</h1>' }]}
+  />)
+
+  const frame = screen.getByTitle('Web preview')
+  expect(frame.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+  expect(frame.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
+
+  const consolePanel = container.querySelector('.preview-console')
+  expect(consolePanel).toBeTruthy()
+  expect(consolePanel?.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+  expect(consolePanel?.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
+  expect(consolePanel?.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
 })

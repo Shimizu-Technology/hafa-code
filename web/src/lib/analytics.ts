@@ -27,6 +27,18 @@ const SENSITIVE_PARAMS = new Set([
 ])
 const NESTED_URL_KEYS = new Set(['href', 'url', 'name'])
 
+/**
+ * Shared privacy markers for containers that display learner run output, errors,
+ * tracebacks, query results, or fallback code previews.
+ * `ph-mask-output` is matched by `session_recording.maskTextSelector`;
+ * `ph-no-capture` is PostHog's built-in class that excludes elements from autocapture
+ * (`$elements_chain`) and blocks them in session replay.
+ */
+export const REPLAY_MASK_OUTPUT_CLASS = 'ph-mask-output'
+export const POSTHOG_NO_CAPTURE_CLASS = 'ph-no-capture'
+export const REPLAY_MASK_OUTPUT_CLASSES = `${REPLAY_MASK_OUTPUT_CLASS} ${POSTHOG_NO_CAPTURE_CLASS}`
+export const REPLAY_MASK_TEXT_SELECTOR = `.monaco-editor, .${REPLAY_MASK_OUTPUT_CLASS}`
+
 export function sanitizeAnalyticsUrl(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl, 'https://app.invalid')
@@ -117,7 +129,7 @@ export function loadPostHog(): Promise<PostHogClient | null> {
           disable_session_recording: false,
           session_recording: {
             maskAllInputs: true,
-            maskTextSelector: '.monaco-editor',
+            maskTextSelector: REPLAY_MASK_TEXT_SELECTOR,
             recordHeaders: false,
             recordBody: false,
             maskCapturedNetworkRequestFn: maskReplayNetworkRequest,
