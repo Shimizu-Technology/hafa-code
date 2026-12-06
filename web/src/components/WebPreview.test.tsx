@@ -126,19 +126,45 @@ it('validates source metadata against the latest files after the port connects',
   }))
 })
 
-it('marks the sandboxed preview frame and browser console for replay masking and autocapture exclusion', () => {
+it('marks the sandboxed preview frame and console messages for replay masking while keeping Clear outside', () => {
+  let receiveMessage: ((event: MessageEvent) => void) | null = null
+  const port = {
+    close: vi.fn(),
+    postMessage: vi.fn(),
+    start: vi.fn(),
+    get onmessage() { return receiveMessage },
+    set onmessage(listener) { receiveMessage = listener },
+  } as unknown as MessagePort
+
   const { container } = render(<WebPreview
     entryPath="index.html"
     files={[{ path: 'index.html', language: 'html', content: '<h1>Hello</h1>' }]}
   />)
 
-  const frame = screen.getByTitle('Web preview')
+  const frame = screen.getByTitle('Web preview') as HTMLIFrameElement
   expect(frame.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
   expect(frame.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
 
-  const consolePanel = container.querySelector('.preview-console')
-  expect(consolePanel).toBeTruthy()
-  expect(consolePanel?.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
-  expect(consolePanel?.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
-  expect(consolePanel?.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+  act(() => window.dispatchEvent(new MessageEvent('message', {
+    data: { source: 'hafa-code-preview-connect' },
+    source: frame.contentWindow,
+    ports: [port],
+  })))
+  act(() => receiveMessage?.({
+    data: { source: 'hafa-code-preview-console', level: 'log', message: 'Hello from preview' },
+  } as MessageEvent))
+
+  const messages = container.querySelector('.preview-console-messages')
+  expect(messages).toBeTruthy()
+  expect(messages?.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+  expect(messages?.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
+  expect(messages?.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+
+  const logLine = screen.getByText('Hello from preview')
+  expect(logLine.closest(REPLAY_MASK_TEXT_SELECTOR)).toBe(messages)
+  expect(logLine.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBe(messages)
+
+  const clearButton = screen.getByRole('button', { name: 'Clear' })
+  expect(clearButton.closest(`.${REPLAY_MASK_OUTPUT_CLASS}`)).toBeNull()
+  expect(clearButton.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBeNull()
 })

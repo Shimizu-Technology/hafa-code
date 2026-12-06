@@ -124,20 +124,22 @@ export function WebPreview({ files, entryPath, onErrorAdviceChange }: { files: P
         referrerPolicy="no-referrer"
         src={previewFrameUrl}
       />
-      <div className={`preview-console ${REPLAY_MASK_OUTPUT_CLASSES}`} aria-live="polite">
+      <div className="preview-console" aria-live="polite">
         <div className="preview-console-header">
           <span>Browser console</span>
           {consoleMessages.length > 0 && (
             <button className="ghost compact" type="button" onClick={() => setConsoleMessages([])}>Clear</button>
           )}
         </div>
-        {consoleMessages.length === 0 ? (
-          <p>No console messages yet.</p>
-        ) : (
-          consoleMessages.map((message, index) => (
-            <pre key={`${message.level}-${index}`} className={`preview-console-line ${message.level}`}>{message.message}</pre>
-          ))
-        )}
+        <div className={`preview-console-messages ${REPLAY_MASK_OUTPUT_CLASSES}`}>
+          {consoleMessages.length === 0 ? (
+            <p>No console messages yet.</p>
+          ) : (
+            consoleMessages.map((message, index) => (
+              <pre key={`${message.level}-${index}`} className={`preview-console-line ${message.level}`}>{message.message}</pre>
+            ))
+          )}
+        </div>
       </div>
     </section>
   )

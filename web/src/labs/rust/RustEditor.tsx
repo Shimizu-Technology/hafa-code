@@ -2,6 +2,7 @@ import { Component, lazy, Suspense, useEffect, useRef, type ReactNode } from 're
 import { flushSync } from 'react-dom'
 import type { OnMount } from '@monaco-editor/react'
 import type * as MonacoApi from 'monaco-editor'
+import { REPLAY_MASK_OUTPUT_CLASSES } from '../../lib/analytics'
 import { focusOutside, isApplePlatform } from '../../lib/focusNavigation'
 import type { RustDiagnostic } from './diagnostics'
 
@@ -28,7 +29,7 @@ class EditorBoundary extends Component<{ children: ReactNode; value: string }, {
       <div className="lab-editor-fallback" role="alert">
         <p>The editor could not load. Your code is saved in this browser.</p>
         <button className="secondary sm" type="button" onClick={() => window.location.reload()}>Reload the page</button>
-        <pre aria-label="Code (read-only)">{this.props.value}</pre>
+        <pre className={REPLAY_MASK_OUTPUT_CLASSES} aria-label="Code (read-only)">{this.props.value}</pre>
       </div>
     )
   }
@@ -75,7 +76,7 @@ function Fallback({ value }: { value: string }) {
   return (
     <div className="lab-editor-fallback" aria-busy="true">
       <p className="lab-muted">Loading the editor…</p>
-      <pre aria-label="Code (read-only while the editor loads)">{value}</pre>
+      <pre className={REPLAY_MASK_OUTPUT_CLASSES} aria-label="Code (read-only while the editor loads)">{value}</pre>
     </div>
   )
 }
