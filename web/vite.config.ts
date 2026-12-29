@@ -18,17 +18,13 @@ interface BundleEntry {
 const STATIC_APP_SHELL = [
   '/',
   '/manifest.json',
-  '/favicon.svg',
   '/og.png',
-  '/icons/icon.svg',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
-  '/icons/maskable-icon.svg',
   '/icons/maskable-icon-512.png',
   '/icons/apple-touch-icon.png',
-  '/fonts/outfit-latin-wght-5.3.0.woff2',
+  '/fonts/schibsted-grotesk-latin-wght-6.0.1.woff2',
   '/fonts/jetbrains-mono-latin-wght-5.3.0.woff2',
-  '/fonts/space-grotesk-latin-700-5.3.0.woff2',
 ]
 
 /** Lazy chunks that must still work offline once the service worker is installed. */

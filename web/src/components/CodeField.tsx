@@ -1,0 +1,85 @@
+import { useMemo, useRef, type KeyboardEvent, type MouseEvent } from 'react'
+import { tintCode } from '../lib/codeTint'
+import type { ProjectFileLanguage } from '../lib/projectTypes'
+
+/** Colored read-only code for samples outside the Monaco editor. */
+export function TintedCode({ source, language }: { source: string; language: ProjectFileLanguage }) {
+  const tokens = useMemo(() => tintCode(source, language), [source, language])
+  return <>{tokens.map((token, index) => (token.kind === 'plain' ? token.text : <span key={index} className={`tint-${token.kind}`}>{token.text}</span>))}</>
+}
+
+/** A number in the source that can be picked with a tap instead of typed. */
+export interface FieldNumber { start: number; end: number; label: string }
+
+type CodeFieldProps = {
+  id: string
+  label: string
+  value: string
+  language: ProjectFileLanguage
+  onChange: (value: string) => void
+  onRun: () => void
+  numbers?: readonly FieldNumber[]
+  pickedNumber?: number | null
+  /** `typing` is true for a mouse, which also puts the caret on the number. */
+  onPickNumber?: (index: number, typing: boolean) => void
+}
+
+/** Phones replace straight quotes with curly ones, which no programming language accepts. */
+function straightenQuotes(value: string) {
+  return value.replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
+}
+
+/**
+ * A few lines of editable, colored code that work before Monaco has loaded. The text the
+ * learner edits is a plain textarea laid exactly over its colored copy.
+ */
+export function CodeField({ id, label, value, language, onChange, onRun, numbers = [], pickedNumber = null, onPickNumber }: CodeFieldProps) {
+  const fieldRef = useRef<HTMLTextAreaElement>(null)
+  const lines = value.split('\n').length
+  const runFromKeyboard = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return
+    event.preventDefault()
+    onRun()
+  }
+  const pickNumber = (event: MouseEvent, index: number) => {
+    const typing = event.detail > 0 && (event.nativeEvent as PointerEvent).pointerType === 'mouse'
+    onPickNumber?.(index, typing)
+    if (!typing) return
+    fieldRef.current?.focus()
+    fieldRef.current?.setSelectionRange(numbers[index].start, numbers[index].end)
+  }
+  return (
+    <div className="code-field">
+      <div className="code-field-lines" aria-hidden="true">{Array.from({ length: lines }, (_, index) => <span key={index}>{index + 1}</span>)}</div>
+      <div className="code-field-scroll">
+        <div className="code-field-body">
+          <pre aria-hidden="true"><TintedCode source={value} language={language} />{'\n'}</pre>
+          <textarea
+            ref={fieldRef}
+            id={id}
+            aria-label={label}
+            value={value}
+            rows={lines}
+            wrap="off"
+            autoCapitalize="off"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            onChange={(event) => onChange(straightenQuotes(event.target.value))}
+            onKeyDown={runFromKeyboard}
+          />
+          {numbers.length > 0 && (
+            <div className="code-field-numbers">
+              {numbers.map(({ start, end, label: name }, index) => (
+                <span key={index}>
+                  {value.slice(index ? numbers[index - 1].end : 0, start)}
+                  <button type="button" aria-label={name} aria-pressed={pickedNumber === index} onClick={(event) => pickNumber(event, index)}>{value.slice(start, end)}</button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -33,6 +33,7 @@ import jsonWorker from 'monaco-editor/esm/vs/language/json/json.worker.js?worker
 import cssWorker from 'monaco-editor/esm/vs/language/css/css.worker.js?worker'
 import htmlWorker from 'monaco-editor/esm/vs/language/html/html.worker.js?worker'
 import tsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker.js?worker'
+import './monacoCallColors'
 import { e2eAuthEnabled } from './e2eAuth'
 import { runE2EEditorAction, setE2EEditorValue } from './e2eEditorBridge'
 import { HAFA_TYPESCRIPT_DECLARATIONS } from './typescriptEnvironment'
