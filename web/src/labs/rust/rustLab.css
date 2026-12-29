@@ -463,13 +463,17 @@
   .lab-app-bar .app-bar-project { padding-left: var(--space-2); border-left: 1px solid var(--border-subtle); }
 }
 
+/* On a phone held upright the Experimental cue sits under the lab name, clear of the buttons. */
+@media (max-width: 480px) {
+  .lab-heading { flex-direction: column; align-items: flex-start; gap: 1px; line-height: 1.1; }
+}
+
 /* Narrow phones: tighter spacing so the wordmark, lab name, and Experimental cue all fit. */
 @media (max-width: 380px) {
   .lab-app-bar { gap: var(--space-1); padding-left: var(--space-2); }
   .lab-app-bar .wordmark { gap: var(--space-1); font-size: var(--text-sm); }
   .lab-app-bar .app-bar-project { padding-left: var(--space-1); }
   .lab-app-bar .app-bar-actions { gap: 0; padding-left: 0; }
-  .lab-heading { flex-direction: column; align-items: flex-start; gap: 1px; line-height: 1.1; }
 }
 
 @media (prefers-reduced-motion: reduce) {

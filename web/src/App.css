@@ -2405,6 +2405,13 @@ textarea {
 }
 
 .oss-footer a { font-weight: 600; text-decoration: none; }
+
+/* The links wrap on a phone, where the dots would end up hanging at the ends of lines. */
+@media (max-width: 640px) {
+  .oss-footer { column-gap: var(--space-5); }
+  .oss-footer > span { display: none; }
+}
+
 .oss-footer a:focus-visible { color: var(--action-primary-hover); text-decoration: underline; }
 
 @media (hover: hover) and (pointer: fine) {
