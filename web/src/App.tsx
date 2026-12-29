@@ -2428,6 +2428,7 @@ export default function App() {
       )}
 
       <MobileHome
+        active={mobileTab === 'home'}
         file={activeFile}
         project={project}
         onContinue={() => changeMobileTab('code')}

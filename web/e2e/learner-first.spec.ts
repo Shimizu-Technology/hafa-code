@@ -45,7 +45,7 @@ test('the editor starts high and Run is the only visible primary action', async 
   }
 })
 
-test('a first visit gets a light welcome that leads to a Python project', async ({ page }) => {
+test('a first visit gets the front page, which leads to a Python project and then stays out of the way', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   // An anonymous first visit: no saved projects, no sign-in, no project or language link.
   await page.goto('/')
@@ -54,6 +54,26 @@ test('a first visit gets a light welcome that leads to a Python project', async 
   await welcome.getByRole('button', { name: 'New Python project' }).click()
   await expect(welcome).toHaveCount(0)
   await expect(page.getByLabel('Project name')).toHaveValue(/^Python Playground/)
+  // From now on the bare address opens the saved work.
+  await page.goto('/')
+  await expect(page.getByLabel('Project name')).toHaveValue(/^Python Playground/)
+  await expect(welcome).toHaveCount(0)
+})
+
+test('the front page runs the code, sails the boat, and hands the program to the editor', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 664 })
+  await page.goto('/')
+  const boat = page.locator('.guam-chart svg > g').last()
+  const start = await boat.getAttribute('transform')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.getByText('Aground near Hågat.')).toBeVisible()
+  expect(await boat.getAttribute('transform')).not.toBe(start)
+  await page.getByRole('button', { name: 'Change 8 to 15' }).click()
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.getByText('You made it to Malesso’.')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+  await page.getByRole('button', { name: 'Keep going in the editor' }).click()
+  await expect(page.locator('.monaco-editor .view-lines').first()).toContainText('15')
 })
 
 test('keyboard focus is visible with the focus-ring token', async ({ page }) => {

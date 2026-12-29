@@ -136,7 +136,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
       <header className="door-bar">
         <span className="door-brand"><img src="/icons/mark.png" alt="" width="36" height="36" />Hafa Code</span>
         <div className="door-bar-actions">
-          <button className="door-quiet" type="button" onClick={onLeave}>{returning ? 'Back to my code' : 'Open the editor'}</button>
+          <button className="door-quiet" type="button" onClick={onLeave}>{returning ? 'Back to my code' : 'Open editor'}</button>
           {!returning && account}
         </div>
       </header>

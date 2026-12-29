@@ -67,7 +67,7 @@ describe('FrontDoor', () => {
   it('is one tap from the editor, from a Python project, and from every language', async () => {
     const user = userEvent.setup()
     const { onLeave, onNewProject } = open()
-    await user.click(screen.getByRole('button', { name: 'Open the editor' }))
+    await user.click(screen.getByRole('button', { name: 'Open editor' }))
     expect(onLeave).toHaveBeenCalledOnce()
     await user.click(screen.getByRole('button', { name: 'New Python project' }))
     expect(onNewProject).toHaveBeenLastCalledWith('python')

@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { openWorkspaceFromFrontPage } from './workspace'
 
 // Runs against a production build whose Clerk key points at a host that does not exist.
 // The spec serves a small stand-in for Clerk's script there, so the app's real lazy loading,
@@ -73,7 +74,7 @@ test.describe('editor-first sign-in', () => {
   test('anonymous service-worker precaching excludes Clerk and includes offline learning tools', async ({ context, page }) => {
     const trace = await trackClerk(context)
     await page.setViewportSize({ width: 1280, height: 800 })
-    await page.goto('/')
+    await openWorkspaceFromFrontPage(page)
     await editorAndRunReady(page)
 
     // Give idle-time work (Python prefetch, service worker precache) a chance to run.
@@ -102,7 +103,7 @@ test.describe('editor-first sign-in', () => {
     test('an anonymous visit never downloads Clerk until Sign in is pressed', async ({ context, page }) => {
       const trace = await trackClerk(context)
       await page.setViewportSize({ width: 1280, height: 800 })
-      await page.goto('/')
+      await openWorkspaceFromFrontPage(page)
       await editorAndRunReady(page)
       expect(trace.clerkScript).toHaveLength(0)
       expect(trace.clerkChunk).toHaveLength(0)
