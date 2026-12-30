@@ -94,6 +94,18 @@ test.describe('editor-first sign-in', () => {
     expect(cached.some((path) => path.includes('/assets/practiceLab-'))).toBe(true)
   })
 
+  test('a picture that fails to load does not stop the app from working offline', async ({ browserName, context, page }) => {
+    test.skip(browserName === 'webkit', 'Playwright cannot answer for a service worker in WebKit')
+    await trackClerk(context)
+    await context.route('**/images/guam-paper-1860.webp', (route) => route.fulfill({ status: 503 }))
+    await page.goto('/?lang=python')
+    await expect.poll(() => page.evaluate(async () => Boolean((await navigator.serviceWorker.getRegistration())?.active)), { timeout: 15_000 }).toBe(true)
+    await context.setOffline(true)
+    await page.goto('/?about')
+    await expect(page.locator('.front-door')).toBeVisible()
+    await expect.poll(() => page.locator('.door-bar .door-brand img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0)
+  })
+
   test('an app installed from a language link shows the front page and its map offline', async ({ context, page }) => {
     await trackClerk(context)
     await page.goto('/?lang=python')

@@ -19,9 +19,6 @@ const STATIC_APP_SHELL = [
   '/',
   '/manifest.json',
   '/og.png',
-  '/icons/mark.png',
-  '/images/guam-paper-1116.webp',
-  '/images/guam-paper-1860.webp',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/maskable-icon-512.png',
@@ -29,6 +26,9 @@ const STATIC_APP_SHELL = [
   '/fonts/schibsted-grotesk-latin-wght-6.0.1.woff2',
   '/fonts/jetbrains-mono-latin-wght-5.3.0.woff2',
 ]
+
+/** Saved for offline use too, but the app installs and updates without one that fails to load. */
+const OFFLINE_PICTURES = ['/icons/mark.png', '/images/guam-paper-1116.webp', '/images/guam-paper-1860.webp']
 
 /** Lazy chunks that must still work offline once the service worker is installed. */
 const OFFLINE_LAZY_MODULES = [
@@ -159,10 +159,11 @@ function buildServiceWorker(): Plugin {
       })
 
       const appShellPaths = Array.from(appShell).sort()
-      const version = createHash('sha256').update(appShellPaths.join('\n')).digest('hex').slice(0, 12)
+      const version = createHash('sha256').update([...appShellPaths, ...OFFLINE_PICTURES].join('\n')).digest('hex').slice(0, 12)
       const source = readFileSync(new URL('./src/sw.js', import.meta.url), 'utf8')
         .replace('__HAFA_CODE_SW_VERSION__', version)
         .replace('__HAFA_CODE_APP_SHELL__', JSON.stringify(appShellPaths, null, 2))
+        .replace('__HAFA_CODE_OFFLINE_PICTURES__', JSON.stringify(OFFLINE_PICTURES))
 
       this.emitFile({ type: 'asset', fileName: 'sw.js', source })
     },

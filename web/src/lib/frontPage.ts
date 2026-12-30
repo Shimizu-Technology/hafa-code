@@ -34,10 +34,8 @@ export function forgetFrontPage() {
   }
 }
 
-export const ABOUT_ADDRESS = '/?about'
-
 /** Whether the address asks for the front page itself. */
-export const addressIsAbout = () => new URLSearchParams(window.location.search).has('about')
+const addressIsAbout = () => new URLSearchParams(window.location.search).has('about')
 
 /** `/?about` opens the front page for anyone, but a link to work wins, now and after a reload. */
 export function aboutOnArrival({ arrivedByLink }: InitialWorkspace): boolean {

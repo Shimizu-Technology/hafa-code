@@ -137,7 +137,7 @@ import {
   type FileDialogState,
   type MobileTab,
 } from './lib/workspace'
-import { ABOUT_ADDRESS, aboutOnArrival, addressIsAbout, clearAboutAddress, forgetFrontPage, frontPageOnArrival } from './lib/frontPage'
+import { aboutOnArrival, clearAboutAddress, forgetFrontPage, frontPageOnArrival } from './lib/frontPage'
 import { isLegacySiteHost, PUBLIC_SITE_URL } from './lib/siteConfig'
 import { LESSON_LINKS_STORAGE_KEY, allowDevReturnOrigins, lessonAllowsHint, lessonReturnForProject, loadLessonLinks, mergeLessonLinks, recordLessonLink, replaceLessonProjectId, saveLessonLinks, type LessonLinks } from './lib/lessonLinks'
 import { projectKindCanRun } from './lib/languageRegistry'
@@ -244,6 +244,8 @@ export default function App() {
   const suppressNextCloudLoadNoticeRef = useRef(false)
   const acceptingInvitationTokenRef = useRef<string | null>(null)
   const libraryRef = useRef(library)
+  // The library as this tab last read it from storage or wrote it there.
+  const savedLibraryRef = useRef(library)
   // The last cloud restore, and how many of them the page shows. Letters typed before it was shown are not kept.
   const restoreRef = useRef({ projectId: '', count: 0 })
   const [textRevision, setTextRevision] = useState(0)
@@ -638,8 +640,32 @@ export default function App() {
       skipRestorePersistenceRef.current.library = false
       return
     }
-    setLocalBackupAvailable(saveProjectLibrary(library))
+    const saved = saveProjectLibrary(library)
+    if (saved) savedLibraryRef.current = library
+    setLocalBackupAvailable(saved)
   }, [library])
+
+  /** Brings in what other tabs have saved since this one last looked. For signed-out work; the cloud settles the rest. */
+  const takeStoredProjects = useCallback(() => {
+    const { library: next, copies } = withStoredProjects(libraryRef.current, savedLibraryRef.current)
+    if (next === libraryRef.current) return
+    if (copies.has(libraryRef.current.activeProjectId)) clearPendingPracticeCheck()
+    libraryRef.current = next
+    setLibrary(next)
+    if (copies.size === 0) return
+    copies.forEach((copyId, projectId) => { preservePracticeConflictLinks(projectId, copyId, projectId) })
+    // The copy takes over the open editor and its running program.
+    setRunnerInstanceKeys((current) => [...copies].reduce((keys, [projectId, copyId]) => remapRunnerInstanceKey(keys, projectId, copyId), current))
+    setNotice('Another tab changed the same project. Your version is safe in a new Conflict Copy.')
+  }, [clearPendingPracticeCheck])
+
+  // Browser Back can bring this page back from memory exactly as it was, with a library that is out of date.
+  useEffect(() => {
+    if (isSignedIn) return undefined
+    const refresh = (event: PageTransitionEvent) => { if (event.persisted) takeStoredProjects() }
+    window.addEventListener('pageshow', refresh)
+    return () => window.removeEventListener('pageshow', refresh)
+  }, [isSignedIn, takeStoredProjects])
 
   useEffect(() => () => {
     clearPracticeCheckWatchdog()
@@ -966,12 +992,9 @@ export default function App() {
     setNotice(`${next.title} created.`)
   }
 
-  /** The page may have been open for a while, so signed-out work that another tab saved since then comes in first. */
   const leaveFrontDoor = () => {
-    if (!isSignedIn) {
-      libraryRef.current = withStoredProjects(libraryRef.current)
-      setLibrary(withStoredProjects)
-    }
+    // The page may have been open for a while.
+    if (!isSignedIn) takeStoredProjects()
     forgetFrontPage()
     setWelcomeVisible(false)
     setAboutOpen(false)
@@ -979,19 +1002,10 @@ export default function App() {
     window.scrollTo(0, 0)
   }
 
-  /** Opens the front page over the workspace. Loading its address would lose work that storage could not keep. */
-  const openAbout = (event: MouseEvent) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-    event.preventDefault()
-    window.history.pushState(null, '', ABOUT_ADDRESS)
-    setAboutOpen(true)
-    window.scrollTo(0, 0)
+  /** Loading another page here would drop work that storage could not take, so its link opens a new tab then. */
+  const keepUnsavedWork = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.currentTarget.target = savedLibraryRef.current === libraryRef.current ? '' : '_blank'
   }
-  useEffect(() => {
-    const followAddress = () => setAboutOpen(addressIsAbout())
-    window.addEventListener('popstate', followAddress)
-    return () => window.removeEventListener('popstate', followAddress)
-  }, [])
 
   /** Opens a program from the front page as the learner's own project, like a guide example. */
   const openDoorProject = ({ title, kind, files, entryPath, openPath }: DoorProject) => {
@@ -2015,6 +2029,7 @@ export default function App() {
         theme: backup.data.preferences.theme,
         colorMode: backup.data.preferences.colorMode,
       })
+      if (localRestoreAvailable) savedLibraryRef.current = nextLibrary
       setLocalBackupAvailable(localRestoreAvailable)
       skipRestorePersistenceRef.current.library = true
       skipRestorePersistenceRef.current.theme = themePreference !== backup.data.preferences.theme
@@ -2737,7 +2752,7 @@ export default function App() {
       />
 
       <footer className="oss-footer" aria-label="About and support" data-dock-avoid>
-        <a href={ABOUT_ADDRESS} onClick={openAbout}>About Hafa Code</a>
+        <a href="/?about" rel="noopener" onClick={keepUnsavedWork}>About Hafa Code</a>
         <span aria-hidden="true">·</span>
         <a href="https://github.com/Shimizu-Technology/hafa-code" target="_blank" rel="noreferrer">
           Open source on GitHub

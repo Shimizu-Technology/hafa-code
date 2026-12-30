@@ -160,18 +160,36 @@ export function loadProjectLibraryWithStatus(starterKind: ProjectKind = DEFAULT_
   return { library, isNew: true }
 }
 
-/** This tab's library plus what other tabs have saved since it was loaded. The newer copy of a project wins. */
-export function withStoredProjects(library: ProjectLibrary): ProjectLibrary {
+/**
+ * This tab's library plus what other tabs have saved since it was loaded. The newer copy of a project
+ * wins, unless this tab's changes never reached storage and another tab changed the project too: then
+ * both stay, this tab's as a conflict copy. `saved` is what this tab last read or wrote; `copies` says
+ * which project became which copy.
+ */
+export function withStoredProjects(library: ProjectLibrary, saved: ProjectLibrary): { library: ProjectLibrary; copies: ReadonlyMap<string, string> } {
+  const copies = new Map<string, string>()
   const read = safeStorageValue(PROJECT_LIBRARY_STORAGE_KEY)
   const stored = read.ok ? normalizeProjectLibrary(safeParse<ProjectLibrary>(read.value)) : null
-  if (!stored) return library
-  const storedById = new Map(stored.projects.map((project) => [project.id, project]))
-  const projects = library.projects.map((project) => {
-    const other = storedById.get(project.id)
-    storedById.delete(project.id)
-    return other && Date.parse(other.updatedAt) > Date.parse(project.updatedAt) ? other : project
+  const others = new Map(stored?.projects.map((project) => [project.id, project]))
+  let changed = false
+  const projects = library.projects.flatMap((project) => {
+    const other = others.get(project.id)
+    others.delete(project.id)
+    const savedAt = saved.projects.find(({ id }) => id === project.id)?.updatedAt
+    if (!other || other.updatedAt === project.updatedAt || other.updatedAt === savedAt) return project
+    const same = other.title === project.title && sameProjectContent(other, project)
+    if (project.updatedAt === savedAt || same) {
+      if (Date.parse(other.updatedAt) <= Date.parse(project.updatedAt)) return project
+      changed = true
+      return other
+    }
+    changed = true
+    const copy = createConflictCopy(project)
+    copies.set(project.id, copy.id)
+    return [copy, other]
   })
-  return { ...library, projects: [...storedById.values(), ...projects] }
+  if (!changed && others.size === 0) return { library, copies }
+  return { library: { activeProjectId: copies.get(library.activeProjectId) ?? library.activeProjectId, projects: [...others.values(), ...projects] }, copies }
 }
 
 function starterProjectLibrary(kind: ProjectKind = DEFAULT_STARTER_KIND): ProjectLibrary {

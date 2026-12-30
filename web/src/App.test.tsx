@@ -208,36 +208,75 @@ describe('App language guide practice projects', () => {
       expect(new Set(projects.map(({ id }) => id)).size).toBe(projects.length)
     })
 
-    it('opens About over the workspace and comes back to the same text with storage blocked', async () => {
+    it('opens About in this tab only while this tab’s work is in storage', async () => {
       const user = userEvent.setup()
-      const blocked = () => { throw new DOMException('Storage access denied', 'SecurityError') }
-      vi.spyOn(Storage.prototype, 'getItem').mockImplementation(blocked)
-      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(blocked)
-      vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
       window.history.replaceState(null, '', '/?lang=python')
       render(<App />)
-      const editor = await screen.findByLabelText('Code editor')
-      act(() => editorHarness.onChange?.('print("only in this page")'))
-      const about = screen.getByRole('link', { name: 'About Hafa Code' })
+      const about = screen.getByRole<HTMLAnchorElement>('link', { name: 'About Hafa Code' })
       expect(about.getAttribute('href')).toBe('/?about')
-
+      const stay = (event: Event) => event.preventDefault()
+      window.addEventListener('click', stay)
       await user.click(about)
-      expect(screen.getByRole('heading', { name: /Watch it go/ })).toBeTruthy()
-      expect(window.location.search).toBe('?about')
-      act(() => window.history.back())
-      await waitFor(() => expect(screen.queryByRole('heading', { name: /Watch it go/ })).toBeNull())
-      expect(window.location.search).toBe('')
+      expect(about.target).toBe('')
 
+      const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+      act(() => editorHarness.onChange?.('print("only here")'))
+      // A small checkpoint that still fits does not mean the project was saved.
+      full.mockRestore()
+      act(() => document.querySelector<HTMLButtonElement>('.checkpoint-popover-header button')!.click())
+      expect(screen.getByText('Checkpoint saved locally.')).toBeTruthy()
       await user.click(about)
-      await user.click(screen.getByRole('button', { name: 'Back to my code' }))
-      expect(screen.queryByRole('heading', { name: /Watch it go/ })).toBeNull()
-      await waitFor(() => expect(window.location.search).toBe(''))
-      expect(screen.getByLabelText('Code editor')).toBe(editor)
+      expect(about.target).toBe('_blank')
+      expect(about.rel).toContain('noopener')
 
-      const writeText = vi.fn().mockResolvedValue(undefined)
-      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
-      await user.click(screen.getByRole('button', { name: 'Copy code' }))
-      expect(writeText).toHaveBeenCalledWith('print("only in this page")')
+      act(() => editorHarness.onChange?.('print("saved again")'))
+      await user.click(about)
+      expect(about.target).toBe('')
+      window.removeEventListener('click', stay)
+    })
+
+    describe('when browser Back brings the page back from memory', () => {
+      const comeBack = () => act(() => { window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })) })
+      const editElsewhere = (change: (library: ProjectLibrary) => ProjectLibrary) => localStorage.setItem(STORAGE_KEY, JSON.stringify(change(storedLibrary())))
+
+      it('takes in what other tabs saved, before the next edit', () => {
+        window.history.replaceState(null, '', '/?lang=python')
+        render(<App />)
+        const other = createProject('javascript', 'Made in the other tab')
+        editElsewhere(({ projects }) => ({ activeProjectId: other.id, projects: [other, ...projects] }))
+        comeBack()
+        act(() => editorHarness.onChange?.('# after Back'))
+        expect(storedLibrary().projects.map(({ title }) => title)).toEqual(['Made in the other tab', 'Python Playground'])
+        expect(storedLibrary().projects[1].files[0].content).toBe('# after Back')
+      })
+
+      it('keeps text it could not save in a Conflict Copy, open in the same editor', () => {
+        window.history.replaceState(null, '', '/?lang=python')
+        render(<App />)
+        const editor = screen.getByLabelText('Code editor').dataset.document
+        const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+        act(() => editorHarness.onChange?.('# never saved'))
+        full.mockRestore()
+        editElsewhere(({ activeProjectId, projects: [project] }) => ({ activeProjectId, projects: [{ ...project, files: [{ ...project.files[0], content: '# theirs' }], updatedAt: new Date(Date.now() + 60_000).toISOString() }] }))
+        comeBack()
+        expect(storedLibrary().projects.map(({ title, files }) => [title, files[0].content])).toEqual([
+          ['Python Playground Conflict Copy', '# never saved'], ['Python Playground', '# theirs'],
+        ])
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Python Playground Conflict Copy')
+        expect(screen.getByLabelText('Code editor').dataset.document).toBe(editor)
+        expect(screen.getByText(/Your version is safe in a new Conflict Copy/)).toBeTruthy()
+      })
+
+      it('leaves a signed-in library to the cloud', () => {
+        authHarness.value = { ...authHarness.value, isSignedIn: true, isLoading: false }
+        window.history.replaceState(null, '', '/?lang=python')
+        render(<App />)
+        const other = createProject('javascript', 'Not uploaded yet by the other tab')
+        editElsewhere(({ projects }) => ({ activeProjectId: other.id, projects: [other, ...projects] }))
+        comeBack()
+        act(() => editorHarness.onChange?.('# after Back'))
+        expect(storedLibrary().projects.map(({ title }) => title)).toEqual(['Python Playground'])
+      })
     })
 
     it('lets a link to work win over About', async () => {

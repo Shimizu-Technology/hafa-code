@@ -11,6 +11,7 @@ import {
   saveCheckpointLibrary,
   saveProjectLibrary,
   withStoredProjects,
+  type ProjectLibrary,
 } from './projectStorage'
 
 function storageThatThrows() {
@@ -90,21 +91,42 @@ describe('work saved by another tab', () => {
     return { ...made, id, updatedAt: new Date(seconds * 1_000).toISOString(), files: [{ ...made.files[0], content }] }
   }
 
+  const contents = ({ projects }: ProjectLibrary) => projects.map(({ id, files }) => [id, files[0].content])
+
   test('adds its new projects and keeps the newer copy of each one', () => {
     saveProjectLibrary({ activeProjectId: 'theirs', projects: [project('theirs', 9, 'new'), project('a', 5, 'a, theirs'), project('b', 1, 'b, theirs')] })
     const mine = { activeProjectId: 'b', projects: [project('a', 2, 'a, mine'), project('b', 3, 'b, mine'), project('only-mine', 1, 'kept')] }
-    const merged = withStoredProjects(mine)
-    expect(merged.activeProjectId).toBe('b')
-    expect(merged.projects.map(({ id, files }) => [id, files[0].content])).toEqual([
-      ['theirs', 'new'], ['a', 'a, theirs'], ['b', 'b, mine'], ['only-mine', 'kept'],
-    ])
+    const { library, copies } = withStoredProjects(mine, mine)
+    expect(library.activeProjectId).toBe('b')
+    expect(contents(library)).toEqual([['theirs', 'new'], ['a', 'a, theirs'], ['b', 'b, mine'], ['only-mine', 'kept']])
+    expect(copies.size).toBe(0)
+  })
+
+  test.each([['older', 7], ['newer', 3]])('keeps both when this tab could not save its own, %s copy', (_name, theirs) => {
+    const saved = { activeProjectId: 'a', projects: [project('a', 1, 'as loaded')] }
+    const mine = { activeProjectId: 'a', projects: [project('a', 5, 'mine, never saved')] }
+    saveProjectLibrary({ activeProjectId: 'a', projects: [project('a', theirs, 'theirs')] })
+    const { library, copies } = withStoredProjects(mine, saved)
+    const copyId = copies.get('a')
+    expect(contents(library)).toEqual([[copyId, 'mine, never saved'], ['a', 'theirs']])
+    expect(library.projects[0].title).toBe('a Conflict Copy')
+    expect(library.activeProjectId).toBe(copyId)
+  })
+
+  test('makes no copy when no other tab changed the project, or both tabs hold the same text', () => {
+    const saved = { activeProjectId: 'a', projects: [project('a', 1, 'as loaded')] }
+    const mine = { activeProjectId: 'a', projects: [project('a', 5, 'mine, never saved')] }
+    saveProjectLibrary(saved)
+    expect(withStoredProjects(mine, saved).library).toBe(mine)
+    saveProjectLibrary({ activeProjectId: 'a', projects: [project('a', 4, 'mine, never saved')] })
+    expect(withStoredProjects(mine, saved).library).toBe(mine)
   })
 
   test('changes nothing when storage is empty or broken', () => {
     const mine = { activeProjectId: 'a', projects: [project('a', 2, 'mine')] }
-    expect(withStoredProjects(mine)).toBe(mine)
+    expect(withStoredProjects(mine, mine).library).toBe(mine)
     localStorage.setItem(PROJECT_LIBRARY_STORAGE_KEY, '{cut')
-    expect(withStoredProjects(mine)).toBe(mine)
+    expect(withStoredProjects(mine, mine).library).toBe(mine)
   })
 })
 

@@ -99,7 +99,7 @@ test('a front page left open in a second tab keeps what the first tab saved', as
   expect(await saved()).toContain('# work in the first tab')
 })
 
-test('About opens over the workspace, so work that storage cannot keep is still there after it', async ({ page }) => {
+test('About opens in a new tab while storage cannot keep the work', async ({ page, context }) => {
   await page.addInitScript(() => {
     const blocked = () => { throw new DOMException('Storage access denied', 'SecurityError') }
     Object.assign(Storage.prototype, { getItem: blocked, setItem: blocked, removeItem: blocked })
@@ -111,17 +111,11 @@ test('About opens over the workspace, so work that storage cannot keep is still 
   await page.keyboard.press('ControlOrMeta+a')
   await page.keyboard.press('Backspace')
   await page.keyboard.type('# only in this page')
-  const about = page.getByRole('link', { name: 'About Hafa Code' })
 
-  await about.click()
-  await expect(page.locator('.front-door')).toBeVisible()
-  await expect(page).toHaveURL(/\?about$/)
-  expect(await page.evaluate(() => window.scrollY)).toBe(0)
-  await page.goBack()
-  await expect(code).toHaveText(/^#\sonly\sin\sthis\spage$/)
-
-  await about.click()
-  await page.getByRole('button', { name: 'Back to my code' }).click()
+  const opened = context.waitForEvent('page')
+  await page.getByRole('link', { name: 'About Hafa Code' }).click()
+  await expect((await opened).locator('.front-door')).toBeVisible()
+  await (await opened).close()
   await expect(page.locator('.front-door')).toHaveCount(0)
   await expect(code).toHaveText(/^#\sonly\sin\sthis\spage$/)
 })
