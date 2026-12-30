@@ -14,9 +14,9 @@ import { WorkspaceDialogs } from './WorkspaceDialogs'
 const monacoHarness = vi.hoisted(() => ({ props: null as null | { theme?: string; options?: { tabSize?: number; fontSize?: number; fontFamily?: string } } }))
 
 vi.mock('@monaco-editor/react', () => ({
-  default: (props: { value?: string; onChange?: (value: string) => void; theme?: string; options?: { tabSize?: number } }) => {
+  default: (props: { defaultValue?: string; onChange?: (value: string) => void; theme?: string; options?: { tabSize?: number } }) => {
     monacoHarness.props = props
-    return <textarea aria-label="Code editor" value={props.value ?? ''} onChange={(event) => props.onChange?.(event.target.value)} />
+    return <textarea aria-label="Code editor" value={props.defaultValue ?? ''} onChange={(event) => props.onChange?.(event.target.value)} />
   },
 }))
 
@@ -213,7 +213,7 @@ describe('workspace presentation components', () => {
     fireEvent.change(screen.getByLabelText('Code editor'), { target: { value: 'console.log("changed")' } })
 
     expect(onOpenGuide).toHaveBeenCalledOnce()
-    expect(onUpdateActiveFile).toHaveBeenCalledWith('console.log("changed")')
+    expect(onUpdateActiveFile).toHaveBeenCalledWith('console.log("changed")', project.files[0].content)
     expect(screen.getByRole('region', { name: 'Runner panel' })).toBeDefined()
   })
 

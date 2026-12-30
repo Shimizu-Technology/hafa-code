@@ -7,7 +7,8 @@ import { openWorkspaceFromFrontPage } from './workspace'
  */
 const PROJECTS = '**/api/v1/projects'
 
-async function holdFirstSave(page: Page) {
+/** Holds the first save of the project under test. Other projects, such as the starter, save as usual. */
+async function holdFirstSave(page: Page, kind = 'javascript', title = 'JavaScript Playground') {
   let release = () => {}
   let fail = () => {}
   let arrived = () => {}
@@ -16,15 +17,18 @@ async function holdFirstSave(page: Page) {
     release = () => resolve('save')
     fail = () => resolve('fail')
   })
-  let first = true
+  const titles: string[] = []
   await page.route(PROJECTS, async (route: Route) => {
-    if (route.request().method() !== 'POST' || !first) return route.fallback()
-    first = false
+    if (route.request().method() !== 'POST') return route.fallback()
+    const project = route.request().postDataJSON() as { kind: string; title: string }
+    if (project.kind !== kind || !project.title.startsWith(title)) return route.fallback()
+    titles.push(project.title)
+    if (titles.length > 1) return route.fallback()
     arrived()
     if (await answer === 'fail') return route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"Try later"}' })
     return route.fallback()
   })
-  return { waiting, release: () => release(), fail: () => fail() }
+  return { waiting, release: () => release(), fail: () => fail(), titles }
 }
 
 async function signIn(page: Page) {
@@ -133,7 +137,7 @@ test('the first cloud save leaves the selection, the scroll position and an open
 })
 
 test('a second open file keeps every letter typed during a slow first save', async ({ page }) => {
-  const save = await holdFirstSave(page)
+  const save = await holdFirstSave(page, 'typescript', 'TypeScript Playground')
   await signIn(page)
   await newProject(page, 'TS')
   await page.getByRole('button', { name: 'Create file', exact: true }).click()
@@ -203,6 +207,9 @@ test('a first save that fails and is retried does not move the cursor', async ({
   await expect(page.getByText(/Cloud save failed/).first()).toBeVisible()
   await write(page, ' between,')
   await expectCloudId(page)
+  // The same project was sent again, not another one.
+  expect(save.titles).toHaveLength(2)
+  expect(save.titles[1]).toBe(save.titles[0])
   await write(page, ' after')
   await expect.poll(async () => (await activeProject(page)).files['main.js']).toBe(`${starter}\n// before, between, after`)
 })

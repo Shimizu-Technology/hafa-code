@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { runE2EEditorAction, setE2EEditorValue, type E2EEditor } from './e2eEditorBridge'
+import { getE2EEditorValue, runE2EEditorAction, setE2EEditorValue, type E2EEditor } from './e2eEditorBridge'
 
 function editorWith(action: { run: () => Promise<void> | void } | null, focused = false): E2EEditor {
   return {
     getAction: vi.fn(() => action),
+    getValue: vi.fn(() => (focused ? 'focused text' : 'other text')),
     hasTextFocus: vi.fn(() => focused),
     setValue: vi.fn(),
   }
@@ -60,5 +61,12 @@ describe('setE2EEditorValue', () => {
 
   it('returns false when no editor exists', () => {
     expect(setE2EEditorValue([], 'anything')).toBe(false)
+  })
+})
+
+describe('getE2EEditorValue', () => {
+  it('reads the focused editor, or nothing when there is none', () => {
+    expect(getE2EEditorValue([editorWith(null, true), editorWith(null)])).toBe('focused text')
+    expect(getE2EEditorValue([])).toBeNull()
   })
 })

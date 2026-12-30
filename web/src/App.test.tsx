@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { LEARNING_SIDECAR_OVERLAY_QUERY } from './hooks/useOverlaySidecar'
-import { RUNNER_STARTUP_TIMEOUT_MS, RUNNER_TIMEOUT_MS, type ProjectFile } from './lib/codeRunner'
+import { RUNNER_STARTUP_TIMEOUT_MS, RUNNER_TIMEOUT_MS, type ProjectCheckpoint, type ProjectFile, type SavedProject } from './lib/codeRunner'
 import type { ErrorCoachContext } from './lib/errorCoach'
 import { languageGuideFor } from './lib/languageGuides'
 import { practiceChallengeById, practiceChallengesFor } from './lib/practiceLab'
@@ -21,9 +21,9 @@ import { resetLessonLinksCache } from './lib/lessonLinks'
 const editorHarness = vi.hoisted(() => ({ onChange: undefined as undefined | ((value: string) => void) }))
 
 vi.mock('@monaco-editor/react', () => ({
-  default: ({ path, value, onChange }: { path?: string; value?: string; onChange?: (value: string) => void }) => {
+  default: ({ path, defaultValue, onChange }: { path?: string; defaultValue?: string; onChange?: (value: string) => void }) => {
     editorHarness.onChange = onChange
-    return <textarea aria-label="Code editor" data-document={path} value={value ?? ''} onChange={(event) => onChange?.(event.target.value)} />
+    return <textarea aria-label="Code editor" data-document={path} value={defaultValue ?? ''} onChange={(event) => onChange?.(event.target.value)} />
   },
 }))
 
@@ -362,6 +362,169 @@ describe('App language guide practice projects', () => {
       await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
       expect(editor().value).toBe('typed right after')
       await waitFor(() => expect(api.updateProject).toHaveBeenCalledWith(expect.objectContaining({ id: '42', files: [expect.objectContaining({ content: 'typed right after' })] })), { timeout: 2_000 })
+    })
+
+    it('saves a letter typed after the answer when another project opens in the same moment', async () => {
+      const save = await renderUntilFirstSave()
+      vi.mocked(api.createProject).mockReturnValue(new Promise(() => {}))
+      await act(async () => {
+        const typeInOldRender = editorHarness.onChange!
+        save.answer()
+        for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+        typeInOldRender('typed right after')
+        screen.getAllByRole('button', { name: 'JS' })[0].click()
+      })
+      await waitFor(() => expect(storedLibrary().activeProjectId).not.toBe('42'))
+      await waitFor(() => expect(api.updateProject).toHaveBeenCalledWith(expect.objectContaining({ id: '42', files: [expect.objectContaining({ content: 'typed right after' })] })), { timeout: 2_000 })
+    })
+
+    /** Two quick edits: the first is on its way, the second still waits for the next browser task. */
+    const deleteTwice = () => { editorHarness.onChange!('ab'); editorHarness.onChange!('a') }
+
+    for (const [name, leave] of [
+      ['the page closes or goes back', () => window.dispatchEvent(new Event('pagehide'))],
+      ['the page is hidden', () => {
+        vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+        document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+      }],
+    ] as const) {
+      it(`keeps the last edit when ${name} before it is sent`, async () => {
+        const save = await renderUntilFirstSave()
+        await act(async () => save.answer())
+        await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
+        await act(async () => editorHarness.onChange!('abc'))
+        let kept = { content: '', pending: '' }
+        act(() => {
+          deleteTwice()
+          leave()
+          // Read before any timer can run, as when the page is gone.
+          kept = {
+            content: storedLibrary().projects.find(({ id }) => id === '42')!.files[0].content,
+            pending: localStorage.getItem('hafa-code-pending-cloud-sync-v1') ?? '',
+          }
+        })
+        expect(kept.content).toBe('a')
+        expect(kept.pending).toContain('42')
+        if (name.startsWith('the page closes')) {
+          expect(api.updateProject).toHaveBeenLastCalledWith(expect.objectContaining({ id: '42', files: [expect.objectContaining({ content: 'a' })] }))
+        }
+      })
+    }
+
+    it('drops a waiting edit when a checkpoint restores the text the app already had', async () => {
+      const user = userEvent.setup()
+      const save = await renderUntilFirstSave()
+      const checkpoint = { id: '7', projectId: '42', title: 'Before lunch', createdAt: new Date().toISOString() }
+      vi.mocked(api.getCheckpoints).mockResolvedValue({ data: [checkpoint as unknown as ProjectCheckpoint], error: null })
+      let restore!: (result: Awaited<ReturnType<typeof api.restoreCheckpoint>>) => void
+      vi.spyOn(api, 'restoreCheckpoint').mockReturnValue(new Promise((resolve) => { restore = resolve }))
+      await act(async () => save.answer())
+      await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
+      await act(async () => editorHarness.onChange!('abc'))
+      await user.click(await screen.findByTitle('Restore Before lunch'))
+      await user.click(screen.getByRole('button', { name: 'Restore checkpoint' }))
+
+      const current = storedLibrary().projects.find(({ id }) => id === '42')!
+      await act(async () => {
+        deleteTwice()
+        restore({ data: { ...current, files: [{ ...current.files[0], content: 'ab' }] }, error: null } as Awaited<ReturnType<typeof api.restoreCheckpoint>>)
+      })
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+      expect(editor().value).toBe('ab')
+      expect(storedLibrary().projects.find(({ id }) => id === '42')!.files[0].content).toBe('ab')
+    })
+
+    describe('a checkpoint restore and a cloud save', () => {
+      type SaveResult = Awaited<ReturnType<typeof api.updateProject>>
+      type RestoreResult = Awaited<ReturnType<typeof api.restoreCheckpoint>>
+
+      /** A cloud project whose server refuses a save made on an older version, as Rails does. Replies wait for the test. */
+      async function renderWithServer() {
+        const user = userEvent.setup()
+        const save = await renderUntilFirstSave()
+        const checkpoint = { id: '7', projectId: '42', title: 'Before lunch', createdAt: new Date().toISOString() }
+        vi.mocked(api.getCheckpoints).mockResolvedValue({ data: [checkpoint as unknown as ProjectCheckpoint], error: null })
+        await act(async () => save.answer())
+        await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
+        let stored: SavedProject = { ...storedLibrary().projects.find(({ id }) => id === '42')!, lockVersion: 0 }
+        const saves: Array<{ sent: SavedProject; reply: () => void }> = []
+        const restores: Array<{ reply: (fails?: boolean) => void }> = []
+        const store = (next: Partial<SavedProject>) => {
+          stored = { ...stored, ...next, lockVersion: stored.lockVersion! + 1, updatedAt: new Date(Date.now() + 1_000 * (stored.lockVersion! + 1)).toISOString() }
+          return stored
+        }
+        vi.mocked(api.updateProject).mockImplementation((sent) => new Promise<SaveResult>((resolve) => {
+          saves.push({ sent, reply: () => resolve(sent.lockVersion === stored.lockVersion
+            ? { data: store({ files: sent.files }), error: null, status: 200, code: null, conflictProject: null }
+            : { data: null, error: 'Conflict', status: 409, code: 'project_conflict', conflictProject: stored }) })
+        }))
+        vi.spyOn(api, 'restoreCheckpoint').mockImplementation(() => new Promise<RestoreResult>((resolve) => {
+          restores.push({ reply: (fails) => resolve((fails
+            ? { data: null, error: 'Try later' }
+            : { data: store({ files: [{ ...stored.files[0], content: 'from the checkpoint' }] }), error: null }) as RestoreResult) })
+        }))
+        const type = (text: string) => act(async () => editorHarness.onChange!(text))
+        const restore = async () => {
+          await user.click(await screen.findByTitle('Restore Before lunch'))
+          await user.click(screen.getByRole('button', { name: 'Restore checkpoint' }))
+        }
+        return { saves, restores, type, restore, server: () => stored }
+      }
+
+      const expectRestored = (text = 'from the checkpoint') => {
+        expect(editor().value).toBe(text)
+        expect(storedLibrary().activeProjectId).toBe('42')
+        expect(storedLibrary().projects.map(({ title }) => title).filter((title) => title.includes('Conflict Copy'))).toEqual([])
+      }
+      const wait = (time: number) => act(async () => { await new Promise((resolve) => setTimeout(resolve, time)) })
+
+      it('sends no save while the restore is on its way, and saves what is typed after it', async () => {
+        const { saves, restores, type, restore, server } = await renderWithServer()
+        await restore()
+        await waitFor(() => expect(restores).toHaveLength(1))
+        await type('typed while waiting')
+        // Longer than autosave waits.
+        await wait(1_300)
+        const early = saves.length
+        await act(async () => restores[0].reply())
+        for (const save of saves) await act(async () => save.reply())
+        await wait(50)
+        expectRestored()
+        expect(early).toBe(0)
+
+        await type('from the checkpoint, and more')
+        await waitFor(() => expect(saves.at(-1)?.sent.files[0].content).toBe('from the checkpoint, and more'), { timeout: 2_000 })
+        await act(async () => saves.forEach((save) => save.reply()))
+        await waitFor(() => expect(server().files[0].content).toBe('from the checkpoint, and more'))
+        expectRestored('from the checkpoint, and more')
+      })
+
+      it('lets a save already on its way finish first, so its answer cannot replace the restored text', async () => {
+        const { saves, restores, type, restore } = await renderWithServer()
+        await type('saved just before')
+        await waitFor(() => expect(saves).toHaveLength(1), { timeout: 2_000 })
+        await restore()
+        await wait(50)
+        // The order that went wrong: save sent, restore answered, then the 409.
+        if (restores.length) await act(async () => restores[0].reply())
+        await act(async () => saves[0].reply())
+        await waitFor(() => expect(restores).toHaveLength(1))
+        await act(async () => restores[0].reply())
+        await wait(50)
+        expectRestored()
+      })
+
+      it('sends the held save when the restore fails', async () => {
+        const { saves, restores, type, restore } = await renderWithServer()
+        await restore()
+        await waitFor(() => expect(restores).toHaveLength(1))
+        await type('typed while waiting')
+        await wait(1_300)
+        await act(async () => restores[0].reply(true))
+        await waitFor(() => expect(saves.at(-1)?.sent.files[0].content).toBe('typed while waiting'), { timeout: 2_000 })
+        expect(saves).toHaveLength(1)
+        expectRestored('typed while waiting')
+      })
     })
 
     it('gives a project restored under its old local ID a document of its own', async () => {

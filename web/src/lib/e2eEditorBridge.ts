@@ -4,6 +4,7 @@ export type E2EEditorAction = {
 
 export type E2EEditor = {
   getAction: (actionId: string) => E2EEditorAction | null
+  getValue: () => string
   hasTextFocus: () => boolean
   setValue: (value: string) => void
 }
@@ -26,4 +27,8 @@ export function setE2EEditorValue(editors: readonly E2EEditor[], value: string):
   if (!editor) return false
   editor.setValue(value)
   return true
+}
+
+export function getE2EEditorValue(editors: readonly E2EEditor[]): string | null {
+  return selectedEditor(editors)?.getValue() ?? null
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import {
   Bug,
   Copy,
@@ -227,7 +228,9 @@ export default function App() {
   const skipRestorePersistenceRef = useRef({ library: false, theme: false, colorMode: false })
   const checkpointMenuRef = useRef<HTMLDetailsElement | null>(null)
   const syncTimersRef = useRef<Map<string, number>>(new Map())
-  const syncingProjectIdsRef = useRef<Set<string>>(new Set())
+  // The save or restore each project is waiting on. One at a time: a save that crosses a restore is
+  // refused by the server and would open a conflict copy over the restored text.
+  const projectRequestsRef = useRef<Map<string, Promise<unknown>>>(new Map())
   const syncRetryCountsRef = useRef<Map<string, number>>(new Map())
   const syncedProjectVersionsRef = useRef<Map<string, string>>(new Map())
   const syncCloudProjectRef = useRef<(projectId: string) => Promise<void>>(async () => {})
@@ -237,6 +240,9 @@ export default function App() {
   const suppressNextCloudLoadNoticeRef = useRef(false)
   const acceptingInvitationTokenRef = useRef<string | null>(null)
   const libraryRef = useRef(library)
+  // The last cloud restore, and how many of them the page shows. Letters typed before it was shown are not kept.
+  const restoreRef = useRef({ projectId: '', count: 0 })
+  const [textRevision, setTextRevision] = useState(0)
   const checkpointRequestIdRef = useRef(0)
   const pendingPracticeCheckRef = useRef<PendingPracticeCheck | null>(null)
   // The last finished run, for Get a hint. Like the output panel, it lives in memory only.
@@ -455,7 +461,7 @@ export default function App() {
       window.clearTimeout(pendingTimer)
       syncTimersRef.current.delete(projectId)
     }
-    if (syncingProjectIdsRef.current.has(projectId)) {
+    if (projectRequestsRef.current.has(projectId)) {
       scheduleCloudSave(projectId, 150)
       return
     }
@@ -463,14 +469,14 @@ export default function App() {
     const projectToSave = libraryRef.current.projects.find((candidate) => candidate.id === projectId)
     if (!projectToSave || (projectToSave.owner && projectToSave.owner.id !== user?.id)) return
 
-    syncingProjectIdsRef.current.add(projectId)
     updateCloudSaveStatus(projectId, 'saving')
 
-    const res = isCloudProjectId(projectId)
-      ? await api.updateProject(projectToSave)
-      : await api.createProject(projectToSave)
-
-    syncingProjectIdsRef.current.delete(projectId)
+    const request = isCloudProjectId(projectId)
+      ? api.updateProject(projectToSave)
+      : api.createProject(projectToSave)
+    projectRequestsRef.current.set(projectId, request)
+    const res = await request
+    projectRequestsRef.current.delete(projectId)
 
     if (res.error || !res.data) {
       if (res.code === 'project_conflict') {
@@ -1547,13 +1553,18 @@ export default function App() {
     if (normalized !== project.title) renameProject(normalized)
   }
 
-  const updateActiveFile = (content: string) => {
+  const updateActiveFile = (content: string, basedOn: string) => {
     if (!canEditProject) return
+    if (restoreRef.current.projectId === project.id && restoreRef.current.count !== textRevision) return
     const updatedAt = new Date().toISOString()
     setLibrary((current) => {
       const projectId = current.projects.some((candidate) => candidate.id === project.id)
         ? project.id
         : replacedProjectIdsRef.current.get(project.id)
+      // Text from elsewhere (a restored checkpoint, for one) that the editor had not shown yet wins
+      // over a letter typed on the text it replaced.
+      const file = current.projects.find((candidate) => candidate.id === projectId)?.files.find((candidate) => candidate.path === activeFile.path)
+      if (file?.content !== basedOn) return current
       return {
         ...current,
         projects: current.projects.map((candidate) => candidate.id === projectId
@@ -1756,14 +1767,27 @@ export default function App() {
   const restoreCheckpoint = async (checkpoint: ProjectCheckpoint) => {
     if (!canEditProject) return
     if (isSignedIn && isCloudProjectId(project.id) && isCloudProjectId(checkpoint.id)) {
-      const res = await api.restoreCheckpoint(project.id, checkpoint.id)
+      const projectId = project.id
+      while (projectRequestsRef.current.has(projectId)) await projectRequestsRef.current.get(projectId)
+      const request = api.restoreCheckpoint(projectId, checkpoint.id)
+      projectRequestsRef.current.set(projectId, request)
+      const res = await request
       if (res.data) {
+        const restored = res.data
         clearPendingPracticeCheck()
-        setLibrary((current) => ({
-          activeProjectId: res.data!.id,
-          projects: current.projects.map((candidate) => candidate.id === res.data!.id ? res.data! : candidate),
-        }))
-        setActivePath(res.data.files[0].path)
+        restoreRef.current = { projectId: restored.id, count: restoreRef.current.count + 1 }
+        // Drawn before the next save may go out; otherwise that save could still send the older text.
+        flushSync(() => {
+          setTextRevision(restoreRef.current.count)
+          setLibrary((current) => ({
+            activeProjectId: restored.id,
+            projects: current.projects.map((candidate) => candidate.id === restored.id ? restored : candidate),
+          }))
+          setActivePath(restored.files[0].path)
+        })
+      }
+      projectRequestsRef.current.delete(projectId)
+      if (res.data) {
         setShowArchived(isArchived(res.data))
         changeMobileTab('code')
         setNotice(`Restored ${checkpoint.title}.`)
@@ -2534,6 +2558,7 @@ export default function App() {
               entryFile={entryFile}
               project={project}
               runnerInstanceKey={instanceKey}
+              textRevision={textRevision}
               onCreateFile={openCreateFileDialog}
               onDeleteFile={deleteFile}
               onDuplicateFile={openDuplicateFileDialog}
