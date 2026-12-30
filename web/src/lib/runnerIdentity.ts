@@ -6,11 +6,12 @@ export function projectInstanceKey(keys: ReadonlyMap<string, string>, projectId:
   const known = keys.get(projectId)
   if (known) return known
   // A restored backup can bring back the old local ID of a project that has moved on to its cloud
-  // ID. That is a second project, so it gets a name of its own.
+  // ID. That is a second project, so it gets the next number. The number comes before the ID, which
+  // may be any text, so no two IDs can ever make the same name.
   const taken = new Set(keys.values())
-  let key = projectId
-  while (taken.has(key)) key += '~'
-  return key
+  let copy = 1
+  while (taken.has(`${copy}:${projectId}`)) copy += 1
+  return `${copy}:${projectId}`
 }
 
 export function remapRunnerInstanceKey(keys: ReadonlyMap<string, string>, previousProjectId: string, nextProjectId: string) {

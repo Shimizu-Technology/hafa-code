@@ -5,9 +5,8 @@ describe('projectInstanceKey', () => {
   it('stays the same when a project gets its cloud ID', () => {
     const keys = remapRunnerInstanceKey(new Map(), 'local-project', '42')
 
-    expect(projectInstanceKey(new Map(), 'local-project')).toBe('local-project')
-    expect(projectInstanceKey(keys, '42')).toBe('local-project')
-    expect(projectInstanceKey(keys, '43')).toBe('43')
+    expect(projectInstanceKey(keys, '42')).toBe(projectInstanceKey(new Map(), 'local-project'))
+    expect(projectInstanceKey(keys, '43')).not.toBe(projectInstanceKey(keys, '42'))
   })
 
   it('never gives two projects one name, however often a backup brings the old local ID back', () => {
@@ -19,6 +18,12 @@ describe('projectInstanceKey', () => {
     expect(projectInstanceKey(keys, '43')).toBe(restored)
     const names = ['42', '43', 'local-project'].map((id) => projectInstanceKey(keys, id))
     expect(new Set(names).size).toBe(3)
+  })
+
+  it('never lets an ID from an edited backup equal another project\'s name', () => {
+    const keys = remapRunnerInstanceKey(new Map(), 'x', '42')
+    const names = ['42', 'x', 'x~', '1:x', '2:x'].map((id) => projectInstanceKey(keys, id))
+    expect(new Set(names).size).toBe(5)
   })
 })
 
@@ -38,6 +43,6 @@ describe('remapRunnerInstanceKey', () => {
 
     const remapped = remapRunnerInstanceKey(keys, 'local-project', '42')
 
-    expect(remapped.get('42')).toBe('local-project')
+    expect(remapped.get('42')).toBe(projectInstanceKey(keys, 'local-project'))
   })
 })

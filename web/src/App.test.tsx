@@ -364,6 +364,20 @@ describe('App language guide practice projects', () => {
       await waitFor(() => expect(api.updateProject).toHaveBeenCalledWith(expect.objectContaining({ id: '42', files: [expect.objectContaining({ content: 'typed right after' })] })), { timeout: 2_000 })
     })
 
+    it('saves a letter typed after the answer when another project opens in the same moment', async () => {
+      const save = await renderUntilFirstSave()
+      vi.mocked(api.createProject).mockReturnValue(new Promise(() => {}))
+      await act(async () => {
+        const typeInOldRender = editorHarness.onChange!
+        save.answer()
+        for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+        typeInOldRender('typed right after')
+        screen.getAllByRole('button', { name: 'JS' })[0].click()
+      })
+      await waitFor(() => expect(storedLibrary().activeProjectId).not.toBe('42'))
+      await waitFor(() => expect(api.updateProject).toHaveBeenCalledWith(expect.objectContaining({ id: '42', files: [expect.objectContaining({ content: 'typed right after' })] })), { timeout: 2_000 })
+    })
+
     it('gives a project restored under its old local ID a document of its own', async () => {
       const user = userEvent.setup()
       const save = await renderUntilFirstSave()
