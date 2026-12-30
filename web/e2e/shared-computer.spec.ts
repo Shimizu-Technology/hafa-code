@@ -315,7 +315,8 @@ async function leftAfterSignOut(context: BrowserContext, title: string, edit: (p
 }
 
 test('a letter deleted in one signed-out tab and typed again in another stays, and then nothing more is saved', async ({ context }) => {
-  const { a, b } = await leftAfterSignOut(context, `First student ${Date.now()}`, (page) => page.keyboard.press('Backspace'))
+  const title = `First student ${Date.now()}`
+  const { a, b } = await leftAfterSignOut(context, title, (page) => page.keyboard.press('Backspace'))
   await expect(editor(b)).toHaveText('// private to the first studen')
   await editor(b).click()
   await b.keyboard.press('ControlOrMeta+End')
@@ -324,8 +325,9 @@ test('a letter deleted in one signed-out tab and typed again in another stays, a
   const settled = await stored(b)
   await b.waitForTimeout(3_000)
   expect(await stored(b)).toBe(settled)
-  const contents = (JSON.parse(settled) as { projects: Array<{ files: Array<{ content: string }> }> }).projects.map(({ files }) => files[0].content)
-  expect(contents.filter((text) => text.startsWith('// private')).sort()).toEqual(['// private to the first studen', '// private to the first student'])
+  // The account also holds projects from the other tests in this run.
+  const saved = (JSON.parse(settled) as { projects: Array<{ title: string; files: Array<{ content: string }> }> }).projects.filter((project) => project.title.startsWith(title))
+  expect(saved.map(({ files }) => files[0].content).sort()).toEqual(['// private to the first studen', '// private to the first student'])
   await b.close()
   await a.waitForTimeout(1_500)
   expect(await stored(a)).toBe(settled)
