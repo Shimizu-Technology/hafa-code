@@ -272,6 +272,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
         <nav aria-label="About and support">
           <a href="https://github.com/Shimizu-Technology/hafa-code" target="_blank" rel="noreferrer">Open source on GitHub</a>
           <a href="https://cheerpj.com/" target="_blank" rel="noreferrer">Java powered by CheerpJ</a>
+          <a href="/licenses/java/" target="_blank" rel="noreferrer">Java licenses</a>
           <a href="mailto:support@shimizu-technology.com">support@shimizu-technology.com</a>
         </nav>
       </footer>
