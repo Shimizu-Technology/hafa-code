@@ -10,6 +10,7 @@ import {
   loadProjectLibrary,
   saveCheckpointLibrary,
   saveProjectLibrary,
+  withStoredProjects,
 } from './projectStorage'
 
 function storageThatThrows() {
@@ -79,6 +80,31 @@ describe('project storage failures', () => {
     })
 
     expect(createLocalCheckpoint(createProject('javascript'))).toBeNull()
+  })
+})
+
+describe('work saved by another tab', () => {
+  afterEach(() => localStorage.clear())
+  const project = (id: string, seconds: number, content: string) => {
+    const made = createProject('python', id)
+    return { ...made, id, updatedAt: new Date(seconds * 1_000).toISOString(), files: [{ ...made.files[0], content }] }
+  }
+
+  test('adds its new projects and keeps the newer copy of each one', () => {
+    saveProjectLibrary({ activeProjectId: 'theirs', projects: [project('theirs', 9, 'new'), project('a', 5, 'a, theirs'), project('b', 1, 'b, theirs')] })
+    const mine = { activeProjectId: 'b', projects: [project('a', 2, 'a, mine'), project('b', 3, 'b, mine'), project('only-mine', 1, 'kept')] }
+    const merged = withStoredProjects(mine)
+    expect(merged.activeProjectId).toBe('b')
+    expect(merged.projects.map(({ id, files }) => [id, files[0].content])).toEqual([
+      ['theirs', 'new'], ['a', 'a, theirs'], ['b', 'b, mine'], ['only-mine', 'kept'],
+    ])
+  })
+
+  test('changes nothing when storage is empty or broken', () => {
+    const mine = { activeProjectId: 'a', projects: [project('a', 2, 'mine')] }
+    expect(withStoredProjects(mine)).toBe(mine)
+    localStorage.setItem(PROJECT_LIBRARY_STORAGE_KEY, '{cut')
+    expect(withStoredProjects(mine)).toBe(mine)
   })
 })
 

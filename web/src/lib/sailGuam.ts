@@ -316,10 +316,13 @@ export function explainSailError(stderr: string): string {
   let message = stderr.trim()
   let stack = ''
   try {
-    const parsed = JSON.parse(stderr) as { name?: string; message?: string; stack?: string }
-    name = parsed.name ?? ''
-    message = parsed.message ?? message
-    stack = parsed.stack ?? ''
+    // Usually the runner's error, but console.error can print any value at all.
+    const parsed = JSON.parse(stderr) as { name?: unknown; message?: unknown; stack?: unknown }
+    if (typeof parsed.message === 'string') {
+      message = parsed.message
+      if (typeof parsed.name === 'string') name = parsed.name
+      if (typeof parsed.stack === 'string') stack = parsed.stack
+    }
   } catch {
     // Not JSON: show what the runner said.
   }

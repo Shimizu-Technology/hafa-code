@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
 import { PROJECT_KINDS, projectKindDefinition } from '../lib/codeRunner'
 import { FrontDoor } from './FrontDoor'
 
@@ -62,6 +63,58 @@ describe('FrontDoor', () => {
     finish(calls(['west', 10], ['south', 8], ['east', 4]))
     await screen.findByText('Aground near Hågat.')
     expect(screen.queryByRole('button', { name: 'Change 8 to 15' })).toBeNull()
+  })
+
+  it('offers the finished program only while it is the one that ran', async () => {
+    const user = userEvent.setup()
+    open()
+    const field = screen.getByLabelText<HTMLTextAreaElement>('Your first program')
+    const route = 'sail("west", 10)\nsail("south", 15)\nsail("east", 4)'
+    const arrived = calls(['west', 10], ['south', 15], ['east', 4])
+    const keepGoing = () => screen.queryByRole('button', { name: /Keep going in the editor/ })
+    const type = (value: string) => fireEvent.change(field, { target: { value } })
+    type(route)
+    run.mockResolvedValueOnce(arrived)
+    await user.click(screen.getByRole('button', { name: 'Run' }))
+    await waitFor(() => expect(keepGoing()).toBeTruthy())
+
+    // Changed after it arrived, then changed back.
+    type('sale(')
+    expect(keepGoing()).toBeNull()
+    type(route)
+    expect(keepGoing()).toBeTruthy()
+
+    // Changed while the next run is under way.
+    let finish: (result: typeof arrived) => void = () => {}
+    run.mockReturnValueOnce(new Promise<typeof arrived>((resolve) => { finish = resolve }))
+    await user.click(screen.getByRole('button', { name: 'Run' }))
+    expect(keepGoing()).toBeNull()
+    type('sale(')
+    finish(arrived)
+    await screen.findByText(/You made it/)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Run' }).getAttribute('aria-busy')).toBeNull())
+    expect(keepGoing()).toBeNull()
+  })
+
+  it('hides the program and its messages from session replay, like the editor and output', async () => {
+    const user = userEvent.setup()
+    open()
+    const secret = 'my secret note'
+    fireEvent.change(screen.getByLabelText('Your first program'), { target: { value: `// ${secret}` } })
+    run.mockResolvedValueOnce({ stdout: '', stderr: `Error: ${secret}` })
+    await user.click(screen.getByRole('button', { name: 'Run' }))
+    await screen.findByText(/The code stopped/)
+    const shown = [...document.querySelectorAll('*')].filter(({ childNodes }) => [...childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.includes(secret)))
+    expect(shown.length).toBeGreaterThanOrEqual(3)
+    for (const element of shown) {
+      expect(element.closest(REPLAY_MASK_TEXT_SELECTOR), element.outerHTML).toBeTruthy()
+      expect(element.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`), element.outerHTML).toBeTruthy()
+    }
+  })
+
+  it('names the starting point on the map, not a boat that may have sailed', () => {
+    open()
+    expect(screen.getByRole('img', { name: /Map of Guam/ }).getAttribute('aria-label')).toMatch(/starts at Hagåtña/)
   })
 
   it('keeps the program when the page closes and opens again', () => {

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowRight, FlaskConical, Minus, Play, Plus } from 'lucide-react'
 import { PROJECT_KINDS, projectKindDefinition, type ProjectFile, type ProjectKind } from '../lib/codeRunner'
 import { coachRunnerError } from '../lib/errorCoach'
+import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import { LAB_DESTINATIONS, LAB_LINK_SUFFIX } from '../lib/labDestinations'
 import {
   FIRST_PROGRAM,
@@ -79,7 +80,7 @@ const BUG_ERROR = "NameError: name 'totl' is not defined. Did you mean: 'total'?
 export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPractice, onOpenProject }: FrontDoorProps) {
   const [source, setSource] = useState(savedProgram)
   const [report, setReport] = useState<VoyageReport>(START)
-  /** The program a report is about. Its fix points at places in that text only. */
+  /** The program a report is about. Its fix and "Keep going" are for that text only. */
   const [reported, setReported] = useState('')
   const [busy, setBusy] = useState(false)
   const [picked, setPicked] = useState<number | null>(null)
@@ -128,6 +129,8 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
   }
 
   const fix = reported === source ? report.fix : null
+  // Only a program that ran to the end as it stands now is worth taking along.
+  const arrived = report.tone === 'arrived' && !busy && reported === source
   const applyFix = () => {
     if (!fix) return
     setSource(`${source.slice(0, fix.start)}${fix.to}${source.slice(fix.end)}`)
@@ -159,7 +162,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
       <section className="welcome-hero" aria-labelledby="welcome-title">
         <div className="door-chart"><GuamChart ref={chartRef} /></div>
         <h1 id="welcome-title">Write code.<br />Watch it go.</h1>
-        <div className="door-program">
+        <div className={`door-program ${REPLAY_MASK_OUTPUT_CLASSES}`}>
           <CodeField
             id="door-code"
             label="Your first program"
@@ -193,7 +196,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
             <p aria-live="polite"><strong>{report.title}</strong> {report.detail}</p>
             {fix && <button className="door-fix" type="button" onClick={applyFix}>Change {fix.from} to {fix.to}</button>}
             {report.restart && <button className="door-fix" type="button" onClick={startAgain}>Start again</button>}
-            {report.tone === 'arrived' && (
+            {arrived && (
               <button className="door-fix" type="button" onClick={() => onOpenProject({ title: 'Sail Guam', kind: 'web', files: sailProjectFiles(`${source.trimEnd()}\n`), entryPath: 'index.html', openPath: 'route.js' })}>
                 Keep going in the editor <ArrowRight size={17} aria-hidden="true" />
               </button>

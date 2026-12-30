@@ -146,6 +146,10 @@ describe('reading the program', () => {
     expect(explainSailError(JSON.stringify({ message: 'interrupted' }))).toContain('3 seconds')
   })
 
+  test.each(['{"message":42}', '{"message":{"a":1},"stack":[],"name":7}', '{"stack":5}', 'null', '42', '[1]', '"text"', '{'])('shows what console.error printed when it is not an error: %s', (stderr) => {
+    expect(explainSailError(`${stderr}\n`)).toBe(stderr)
+  })
+
   test('opens in the editor as a complete web project with the learner’s own route', () => {
     const files = sailProjectFiles('sail("west", 3)\n')
     expect(files.map(({ path }) => path)).toEqual(['route.js', 'index.html', 'boat.js', 'style.css'])

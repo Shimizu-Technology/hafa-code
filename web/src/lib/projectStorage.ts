@@ -160,6 +160,20 @@ export function loadProjectLibraryWithStatus(starterKind: ProjectKind = DEFAULT_
   return { library, isNew: true }
 }
 
+/** This tab's library plus what other tabs have saved since it was loaded. The newer copy of a project wins. */
+export function withStoredProjects(library: ProjectLibrary): ProjectLibrary {
+  const read = safeStorageValue(PROJECT_LIBRARY_STORAGE_KEY)
+  const stored = read.ok ? normalizeProjectLibrary(safeParse<ProjectLibrary>(read.value)) : null
+  if (!stored) return library
+  const storedById = new Map(stored.projects.map((project) => [project.id, project]))
+  const projects = library.projects.map((project) => {
+    const other = storedById.get(project.id)
+    storedById.delete(project.id)
+    return other && Date.parse(other.updatedAt) > Date.parse(project.updatedAt) ? other : project
+  })
+  return { ...library, projects: [...storedById.values(), ...projects] }
+}
+
 function starterProjectLibrary(kind: ProjectKind = DEFAULT_STARTER_KIND): ProjectLibrary {
   const firstProject = starterProject(kind)
   return { activeProjectId: firstProject.id, projects: [firstProject] }

@@ -160,7 +160,7 @@
 .code-field-body { display: grid; min-width: max-content; }
 
 /* The numbers a finger can pick sit over the text; everything between them is only there for spacing. */
-.code-field-numbers { grid-area: 1 / 1; pointer-events: none; color: transparent; white-space: pre; user-select: none; }
+.code-field-numbers { grid-area: 1 / 1; pointer-events: none; color: transparent; tab-size: 2; white-space: pre; user-select: none; }
 
 .front-door .code-field-numbers button {
   position: relative;

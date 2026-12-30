@@ -76,6 +76,66 @@ test('the front page runs the code, sails the boat, and hands the program to the
   await expect(page.locator('.monaco-editor .view-lines').first()).toContainText('15')
 })
 
+test('a front page left open in a second tab keeps what the first tab saved', async ({ page: first, context }) => {
+  await first.setViewportSize({ width: 1280, height: 800 })
+  await first.goto('/')
+  const second = await context.newPage()
+  await second.goto('/')
+  await expect(second.locator('.front-door')).toBeVisible()
+
+  await first.bringToFront()
+  await first.getByRole('button', { name: 'New Python project', exact: true }).click()
+  await first.locator('.monaco-editor .view-lines').click()
+  await first.keyboard.press('ControlOrMeta+a')
+  await first.keyboard.press('Backspace')
+  await first.keyboard.type('# work in the first tab')
+  const saved = () => first.evaluate(() => localStorage.getItem('hafa-code-projects-v2'))
+  await expect.poll(saved).toContain('# work in the first tab')
+
+  await second.bringToFront()
+  await second.getByRole('button', { name: 'Fix this one yourself' }).click()
+  await expect(second.getByLabel('Project name')).toHaveValue('Fix the total')
+  await expect.poll(saved).toContain('Fix the total')
+  expect(await saved()).toContain('# work in the first tab')
+})
+
+test('About opens over the workspace, so work that storage cannot keep is still there after it', async ({ page }) => {
+  await page.addInitScript(() => {
+    const blocked = () => { throw new DOMException('Storage access denied', 'SecurityError') }
+    Object.assign(Storage.prototype, { getItem: blocked, setItem: blocked, removeItem: blocked })
+  })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/?lang=python')
+  const code = page.locator('.monaco-editor .view-lines')
+  await code.click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.type('# only in this page')
+  const about = page.getByRole('link', { name: 'About Hafa Code' })
+
+  await about.click()
+  await expect(page.locator('.front-door')).toBeVisible()
+  await expect(page).toHaveURL(/\?about$/)
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  await page.goBack()
+  await expect(code).toHaveText(/^#\sonly\sin\sthis\spage$/)
+
+  await about.click()
+  await page.getByRole('button', { name: 'Back to my code' }).click()
+  await expect(page.locator('.front-door')).toHaveCount(0)
+  await expect(code).toHaveText(/^#\sonly\sin\sthis\spage$/)
+})
+
+test('the numbers to tap sit on the numbers in the code, tabs and all', async ({ page }) => {
+  await page.goto('/?about')
+  await page.getByLabel('Your first program').fill('if (true) {\n\tsail("west", 10)\n\t\tsail("south", 8)\n}')
+  for (const [index, name] of ['Change 10 miles west', 'Change 8 miles south'].entries()) {
+    const target = await page.getByRole('button', { name }).boundingBox()
+    const drawn = await page.locator('.code-field pre .tint-number').nth(index).boundingBox()
+    expect(Math.abs(target!.x - drawn!.x), name).toBeLessThan(1)
+  }
+})
+
 test('keyboard focus is visible with the focus-ring token', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await openPython(page)

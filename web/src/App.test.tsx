@@ -183,6 +183,73 @@ describe('App language guide practice projects', () => {
     expect(screen.getByRole('status').textContent).toMatch(/previous project is unchanged/i)
   })
 
+  describe('the front page and the workspace behind it', () => {
+    afterEach(() => window.history.replaceState(null, '', '/'))
+
+    it.each(['New Python project', 'Open a new Ruby project', 'Fix this one yourself', 'Open editor', 'Open practice'])('keeps work saved by another tab when "%s" is pressed', async (button) => {
+      const user = userEvent.setup()
+      render(<App />)
+      await screen.findByRole('heading', { name: /Watch it go/ })
+
+      // Another tab, meanwhile: the starter was edited, and a new project was made and edited.
+      const [starter] = storedLibrary().projects
+      vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+      const later = new Date(Date.now() + 1_000).toISOString()
+      const mine = { ...createProject('python', 'Made in the other tab'), files: [{ path: 'main.py', language: 'python' as const, content: 'print("mine")' }] }
+      const edited = { ...starter, files: [{ ...starter.files[0], content: '# edited there' }], updatedAt: later }
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: mine.id, projects: [mine, edited] }))
+
+      await user.click(screen.getByRole('button', { name: button }))
+      act(() => editorHarness.onChange?.('# typed here afterwards'))
+      const { activeProjectId, projects } = storedLibrary()
+      expect(projects.find(({ id }) => id === mine.id)?.files[0].content).toBe('print("mine")')
+      expect(projects.find(({ id }) => id === activeProjectId)?.files[0].content).toBe('# typed here afterwards')
+      if (activeProjectId !== starter.id) expect(projects.find(({ id }) => id === starter.id)?.files[0].content).toBe('# edited there')
+      expect(new Set(projects.map(({ id }) => id)).size).toBe(projects.length)
+    })
+
+    it('opens About over the workspace and comes back to the same text with storage blocked', async () => {
+      const user = userEvent.setup()
+      const blocked = () => { throw new DOMException('Storage access denied', 'SecurityError') }
+      vi.spyOn(Storage.prototype, 'getItem').mockImplementation(blocked)
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(blocked)
+      vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+      window.history.replaceState(null, '', '/?lang=python')
+      render(<App />)
+      const editor = await screen.findByLabelText('Code editor')
+      act(() => editorHarness.onChange?.('print("only in this page")'))
+      const about = screen.getByRole('link', { name: 'About Hafa Code' })
+      expect(about.getAttribute('href')).toBe('/?about')
+
+      await user.click(about)
+      expect(screen.getByRole('heading', { name: /Watch it go/ })).toBeTruthy()
+      expect(window.location.search).toBe('?about')
+      act(() => window.history.back())
+      await waitFor(() => expect(screen.queryByRole('heading', { name: /Watch it go/ })).toBeNull())
+      expect(window.location.search).toBe('')
+
+      await user.click(about)
+      await user.click(screen.getByRole('button', { name: 'Back to my code' }))
+      expect(screen.queryByRole('heading', { name: /Watch it go/ })).toBeNull()
+      await waitFor(() => expect(window.location.search).toBe(''))
+      expect(screen.getByLabelText('Code editor')).toBe(editor)
+
+      const writeText = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+      await user.click(screen.getByRole('button', { name: 'Copy code' }))
+      expect(writeText).toHaveBeenCalledWith('print("only in this page")')
+    })
+
+    it('lets a link to work win over About', async () => {
+      window.history.replaceState(null, '', '/?about&lang=python')
+      render(<App />)
+      expect(screen.queryByRole('heading', { name: /Watch it go/ })).toBeNull()
+      expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toMatch(/^Python/)
+      // A reload goes to the work as well.
+      await waitFor(() => expect(window.location.search).toBe(''))
+    })
+  })
+
   it('shows storage recovery guidance and clears it after a successful workspace restore', async () => {
     const user = userEvent.setup()
     const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {

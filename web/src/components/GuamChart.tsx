@@ -85,7 +85,7 @@ export function GuamChart({ ref }: { ref: Ref<GuamChartHandle> }) {
           height: `${(height / VIEW.height) * 100}%`,
         }}
       />
-      <svg viewBox={`${VIEW.left} ${VIEW.top} ${VIEW.width} ${VIEW.height}`} role="img" aria-label={`Map of Guam with a sailboat at Hagåtña. ${GOAL_NAME} is at the south end of the island.`}>
+      <svg viewBox={`${VIEW.left} ${VIEW.top} ${VIEW.width} ${VIEW.height}`} role="img" aria-label={`Map of Guam. The boat starts at Hagåtña, and ${GOAL_NAME} is at the south end of the island.`}>
         <polyline ref={wakeRef} className="chart-wake" />
         <g className="chart-place"><circle cx="15.5" cy="15.5" r=".2" /><text x="16.1" y="16.35">Hagåtña</text></g>
         <g className="chart-place"><circle cx="9.5" cy="21.7" r=".2" /><text x="10.1" y="22.1">Hågat</text></g>

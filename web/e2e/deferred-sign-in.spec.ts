@@ -94,6 +94,18 @@ test.describe('editor-first sign-in', () => {
     expect(cached.some((path) => path.includes('/assets/practiceLab-'))).toBe(true)
   })
 
+  test('an app installed from a language link shows the front page and its map offline', async ({ context, page }) => {
+    await trackClerk(context)
+    await page.goto('/?lang=python')
+    await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined))
+    await context.setOffline(true)
+    await page.goto('/?about')
+    await expect(page.locator('.front-door')).toBeVisible()
+    for (const picture of ['.chart-paper', '.door-bar .door-brand img']) {
+      await expect.poll(() => page.locator(picture).evaluate((image: HTMLImageElement) => image.naturalWidth), picture).toBeGreaterThan(0)
+    }
+  })
+
   test.describe('with the Clerk transport stub', () => {
     // Playwright cannot route requests controlled by service workers in WebKit.
     // Keep the real precache checks above; isolate provider transport here so

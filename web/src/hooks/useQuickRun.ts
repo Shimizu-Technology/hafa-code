@@ -29,6 +29,7 @@ export function useQuickRun() {
     const id = crypto.randomUUID()
     let stdout = ''
     let stderr = ''
+    let started = false
     let timer = 0
     const settle = (result: QuickRunResult) => {
       window.clearTimeout(timer)
@@ -45,6 +46,7 @@ export function useQuickRun() {
     const receive = ({ data }: MessageEvent<RunnerResponse>) => {
       if (data.id !== id) return
       if (data.type === 'started') {
+        started = true
         window.clearTimeout(timer)
         timer = window.setTimeout(() => giveUp(JSON.stringify({ message: 'interrupted' })), RUNNER_TIMEOUT_MS + 250)
       } else if (data.type === 'output') {
@@ -52,6 +54,9 @@ export function useQuickRun() {
         else stdout += data.text ?? ''
       } else if (data.type === 'output_limit') {
         giveUp('The program printed too much, so it was stopped. Check for a loop that never ends.')
+      } else if (data.type === 'result' && !started) {
+        // JavaScript itself never loaded, and this worker would keep giving the same answer.
+        fail()
       } else if (data.type === 'result') {
         settle({ stdout: stdout || data.stdout || '', stderr: stderr || data.stderr || '' })
       }

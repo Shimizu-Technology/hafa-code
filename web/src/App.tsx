@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { flushSync } from 'react-dom'
 import {
   Bug,
@@ -43,6 +43,7 @@ import {
   parseImportedProject,
   saveProjectLibrary,
   snapshotToProject,
+  withStoredProjects,
   type ProjectLibrary,
 } from './lib/projectStorage'
 import { useAuthContext } from './contexts/AuthContext'
@@ -136,7 +137,7 @@ import {
   type FileDialogState,
   type MobileTab,
 } from './lib/workspace'
-import { forgetFrontPage, frontPageOnArrival } from './lib/frontPage'
+import { ABOUT_ADDRESS, aboutOnArrival, addressIsAbout, clearAboutAddress, forgetFrontPage, frontPageOnArrival } from './lib/frontPage'
 import { isLegacySiteHost, PUBLIC_SITE_URL } from './lib/siteConfig'
 import { LESSON_LINKS_STORAGE_KEY, allowDevReturnOrigins, lessonAllowsHint, lessonReturnForProject, loadLessonLinks, mergeLessonLinks, recordLessonLink, replaceLessonProjectId, saveLessonLinks, type LessonLinks } from './lib/lessonLinks'
 import { projectKindCanRun } from './lib/languageRegistry'
@@ -169,7 +170,7 @@ export default function App() {
   const [lessonReopen, setLessonReopen] = useState(initial.lessonReopen ?? null)
   const [welcomeVisible, setWelcomeVisible] = useState(() => frontPageOnArrival(initial))
   // The front page can also be opened on purpose, from its link or the footer.
-  const [aboutOpen, setAboutOpen] = useState(() => new URLSearchParams(window.location.search).has('about'))
+  const [aboutOpen, setAboutOpen] = useState(() => aboutOnArrival(initial))
   const [localBackupAvailable, setLocalBackupAvailable] = useState<boolean | null>(null)
   const [showArchived, setShowArchived] = useState(isArchived(initialProject))
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -965,20 +966,36 @@ export default function App() {
     setNotice(`${next.title} created.`)
   }
 
+  /** The page may have been open for a while, so signed-out work that another tab saved since then comes in first. */
   const leaveFrontDoor = () => {
+    if (!isSignedIn) {
+      libraryRef.current = withStoredProjects(libraryRef.current)
+      setLibrary(withStoredProjects)
+    }
     forgetFrontPage()
     setWelcomeVisible(false)
     setAboutOpen(false)
-    const url = new URL(window.location.href)
-    if (url.searchParams.has('about')) {
-      url.searchParams.delete('about')
-      window.history.replaceState(null, '', url)
-    }
+    clearAboutAddress()
     window.scrollTo(0, 0)
   }
 
+  /** Opens the front page over the workspace. Loading its address would lose work that storage could not keep. */
+  const openAbout = (event: MouseEvent) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    window.history.pushState(null, '', ABOUT_ADDRESS)
+    setAboutOpen(true)
+    window.scrollTo(0, 0)
+  }
+  useEffect(() => {
+    const followAddress = () => setAboutOpen(addressIsAbout())
+    window.addEventListener('popstate', followAddress)
+    return () => window.removeEventListener('popstate', followAddress)
+  }, [])
+
   /** Opens a program from the front page as the learner's own project, like a guide example. */
   const openDoorProject = ({ title, kind, files, entryPath, openPath }: DoorProject) => {
+    leaveFrontDoor()
     const next: SavedProject = {
       ...createProject(kind, uniqueProjectTitle(title, libraryRef.current.projects)),
       visibility: 'private',
@@ -993,7 +1010,6 @@ export default function App() {
     setShowArchived(false)
     changeMobileTab('code')
     setNotice(`${next.title} created.`)
-    leaveFrontDoor()
   }
 
   const tryGuideExample = (topic: LanguageGuideTopic, kind: ProjectKind) => {
@@ -2721,7 +2737,7 @@ export default function App() {
       />
 
       <footer className="oss-footer" aria-label="About and support" data-dock-avoid>
-        <a href="/?about">About Hafa Code</a>
+        <a href={ABOUT_ADDRESS} onClick={openAbout}>About Hafa Code</a>
         <span aria-hidden="true">·</span>
         <a href="https://github.com/Shimizu-Technology/hafa-code" target="_blank" rel="noreferrer">
           Open source on GitHub

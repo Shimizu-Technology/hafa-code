@@ -272,6 +272,12 @@ assert(entrySource.length < ENTRY_BUDGET_BYTES, `Entry chunk ${entryScript} is $
 assert(!entrySource.includes('editor.contrib.') && !entrySource.includes('MonacoEnvironment'), 'Monaco must load from its own chunk, not the entry chunk')
 console.log(`Verified entry chunk ${entryScript}: ${(entrySource.length / 1024).toFixed(0)} KB (budget ${ENTRY_BUDGET_BYTES / 1000} KB), Monaco lazy`)
 
+// The front page can be opened offline from an app installed at any address.
+const pagePictures = [...new Set(entrySource.match(/\/(?:images|icons)\/[\w.-]+\.(?:webp|png|svg)/g))]
+assert(pagePictures.length >= 3, `Expected the map and the mark in the entry chunk, found ${pagePictures.join(', ')}`)
+for (const picture of pagePictures) assert(serviceWorker.includes(`"${picture}"`), `${picture} must be in the offline app shell`)
+console.log(`Verified the front page's pictures are in the offline app shell: ${pagePictures.join(', ')}`)
+
 const editorChunks = assetNames.filter((name) => /^(monacoSetup|editor\.api)/.test(name) && name.endsWith('.js'))
 assert(editorChunks.length >= 2, `Expected the lazy editor chunks, found ${editorChunks.join(', ')}`)
 for (const chunk of editorChunks) assert(serviceWorker.includes(`/assets/${chunk}`), `${chunk} must be precached so the editor works offline`)

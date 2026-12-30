@@ -34,6 +34,24 @@ export function forgetFrontPage() {
   }
 }
 
+export const ABOUT_ADDRESS = '/?about'
+
+/** Whether the address asks for the front page itself. */
+export const addressIsAbout = () => new URLSearchParams(window.location.search).has('about')
+
+/** `/?about` opens the front page for anyone, but a link to work wins, now and after a reload. */
+export function aboutOnArrival({ arrivedByLink }: InitialWorkspace): boolean {
+  if (arrivedByLink) clearAboutAddress()
+  return addressIsAbout()
+}
+
+export function clearAboutAddress() {
+  if (!addressIsAbout()) return
+  const url = new URL(window.location.href)
+  url.searchParams.delete('about')
+  window.history.replaceState(null, '', url)
+}
+
 function onlyUntouchedStarter({ library }: InitialWorkspace) {
   if (library.projects.length !== 1) return false
   const [project] = library.projects
