@@ -29,6 +29,7 @@ function setUp({ content = 'a', readOnly = false } = {}) {
     const { commitTyped, handleChange, handleMount } = useEditorText({
       document: file.document,
       content: file.content,
+      revision: 0,
       readOnly,
       onType: (next, basedOn) => {
         app.sent += 1

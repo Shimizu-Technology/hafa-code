@@ -39,6 +39,8 @@ type EditorWorkspaceProps = {
   project: SavedProject
   /** Stays the same when the first cloud save gives the project a new ID. */
   runnerInstanceKey: string
+  /** Goes up when a restore replaces the open project's text. */
+  textRevision?: number
   onCreateFile: () => void
   onDeleteFile: (file: ProjectFile) => void
   onDuplicateFile: (file: ProjectFile) => void
@@ -85,6 +87,7 @@ export function EditorWorkspace({
   entryFile,
   project,
   runnerInstanceKey,
+  textRevision = 0,
   onCreateFile,
   onDeleteFile,
   onDuplicateFile,
@@ -138,7 +141,7 @@ export function EditorWorkspace({
   }
 
   const editorDocument = modelUri(runnerInstanceKey, activeFile.path)
-  const { commitTyped, handleChange, handleMount } = useEditorText({ document: editorDocument, content: activeFile.content, readOnly: !canEditProject, onType: onUpdateActiveFile })
+  const { commitTyped, handleChange, handleMount } = useEditorText({ document: editorDocument, content: activeFile.content, revision: textRevision, readOnly: !canEditProject, onType: onUpdateActiveFile })
 
   const syncTypeScriptModels = useCallback((monaco: Monaco) => {
     const nextUris = new Set<string>()

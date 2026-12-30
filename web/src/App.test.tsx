@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { LEARNING_SIDECAR_OVERLAY_QUERY } from './hooks/useOverlaySidecar'
-import { RUNNER_STARTUP_TIMEOUT_MS, RUNNER_TIMEOUT_MS, type ProjectFile } from './lib/codeRunner'
+import { RUNNER_STARTUP_TIMEOUT_MS, RUNNER_TIMEOUT_MS, type ProjectCheckpoint, type ProjectFile } from './lib/codeRunner'
 import type { ErrorCoachContext } from './lib/errorCoach'
 import { languageGuideFor } from './lib/languageGuides'
 import { practiceChallengeById, practiceChallengesFor } from './lib/practiceLab'
@@ -376,6 +376,62 @@ describe('App language guide practice projects', () => {
       })
       await waitFor(() => expect(storedLibrary().activeProjectId).not.toBe('42'))
       await waitFor(() => expect(api.updateProject).toHaveBeenCalledWith(expect.objectContaining({ id: '42', files: [expect.objectContaining({ content: 'typed right after' })] })), { timeout: 2_000 })
+    })
+
+    /** Two quick edits: the first is on its way, the second still waits for the next browser task. */
+    const deleteTwice = () => { editorHarness.onChange!('ab'); editorHarness.onChange!('a') }
+
+    for (const [name, leave] of [
+      ['the page closes or goes back', () => window.dispatchEvent(new Event('pagehide'))],
+      ['the page is hidden', () => {
+        vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+        document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+      }],
+    ] as const) {
+      it(`keeps the last edit when ${name} before it is sent`, async () => {
+        const save = await renderUntilFirstSave()
+        await act(async () => save.answer())
+        await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
+        await act(async () => editorHarness.onChange!('abc'))
+        let kept = { content: '', pending: '' }
+        act(() => {
+          deleteTwice()
+          leave()
+          // Read before any timer can run, as when the page is gone.
+          kept = {
+            content: storedLibrary().projects.find(({ id }) => id === '42')!.files[0].content,
+            pending: localStorage.getItem('hafa-code-pending-cloud-sync-v1') ?? '',
+          }
+        })
+        expect(kept.content).toBe('a')
+        expect(kept.pending).toContain('42')
+        if (name.startsWith('the page closes')) {
+          expect(api.updateProject).toHaveBeenLastCalledWith(expect.objectContaining({ id: '42', files: [expect.objectContaining({ content: 'a' })] }))
+        }
+      })
+    }
+
+    it('drops a waiting edit when a checkpoint restores the text the app already had', async () => {
+      const user = userEvent.setup()
+      const save = await renderUntilFirstSave()
+      const checkpoint = { id: '7', projectId: '42', title: 'Before lunch', createdAt: new Date().toISOString() }
+      vi.mocked(api.getCheckpoints).mockResolvedValue({ data: [checkpoint as unknown as ProjectCheckpoint], error: null })
+      let restore!: (result: Awaited<ReturnType<typeof api.restoreCheckpoint>>) => void
+      vi.spyOn(api, 'restoreCheckpoint').mockReturnValue(new Promise((resolve) => { restore = resolve }))
+      await act(async () => save.answer())
+      await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
+      await act(async () => editorHarness.onChange!('abc'))
+      await user.click(await screen.findByTitle('Restore Before lunch'))
+      await user.click(screen.getByRole('button', { name: 'Restore checkpoint' }))
+
+      const current = storedLibrary().projects.find(({ id }) => id === '42')!
+      await act(async () => {
+        deleteTwice()
+        restore({ data: { ...current, files: [{ ...current.files[0], content: 'ab' }] }, error: null } as Awaited<ReturnType<typeof api.restoreCheckpoint>>)
+      })
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+      expect(editor().value).toBe('ab')
+      expect(storedLibrary().projects.find(({ id }) => id === '42')!.files[0].content).toBe('ab')
     })
 
     it('gives a project restored under its old local ID a document of its own', async () => {

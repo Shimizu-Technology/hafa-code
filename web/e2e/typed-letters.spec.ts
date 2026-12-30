@@ -386,3 +386,30 @@ test('every way of opening other text shows it in the editor', async ({ page }) 
     await expectText(page, '# lesson code')
   })
 })
+
+test('the last edit is there again after closing, going back or reloading straight away', async ({ page: first, context }) => {
+  let page = first
+  await page.goto('/labs/rust/')
+  await page.goto('/')
+  await newProject(page)
+  const leave = {
+    back: async () => { await page.goBack(); await page.goto('/') },
+    reload: async () => { await page.reload() },
+    close: async () => {
+      await page.close({ runBeforeUnload: true })
+      page = await context.newPage()
+      await page.goto('/')
+    },
+  }
+  for (const [round, way] of (['back', 'reload', 'close', 'back', 'reload', 'close'] as const).entries()) {
+    await test.step(`${way} ${round}`, async () => {
+      await emptyEditor(page)
+      await slowDown(page, 6)
+      // The keys arrive together, so the page still has work to do when it is left.
+      await atPace(page, [...`// round ${round} abc`].map((letter) => () => page.keyboard.type(letter)), 0)
+      await atPace(page, [() => page.keyboard.press('Backspace'), () => page.keyboard.press('Backspace')], 0)
+      await leave[way]()
+      await expectText(page, `// round ${round} a`)
+    })
+  }
+})

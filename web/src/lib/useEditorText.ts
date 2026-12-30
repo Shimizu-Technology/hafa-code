@@ -9,6 +9,8 @@ type EditorTextOptions = {
   document: string
   /** The open file's text as the app has it. */
   content: string
+  /** Goes up when the app replaces this text on purpose, so that counts even if the text is the same. */
+  revision: number
   readOnly: boolean
   /** A typed change, with the app text it was made on. */
   onType: (content: string, basedOn: string) => void
@@ -23,13 +25,13 @@ type EditorTextOptions = {
  * as a restored checkpoint. Typed text is sent in numbered steps, and `rendered` says how many of
  * them are in the `content` of this render, so its own older text is never mistaken for new text.
  */
-export function useEditorText({ document, content, readOnly, onType }: EditorTextOptions) {
+export function useEditorText({ document, content, revision, readOnly, onType }: EditorTextOptions) {
   const editorRef = useRef<Editor | null>(null)
   const showingRef = useRef(false)
   const [rendered, setRendered] = useState(0)
   const [, setCommit] = useState(0)
   // texts[0] is what the app should hold after `first` steps, texts[1] after one more, …
-  const sentRef = useRef({ document, first: 0, texts: [content] })
+  const sentRef = useRef({ document, revision, first: 0, texts: [content] })
   const waitingRef = useRef<{ content: string; onType: EditorTextOptions['onType'] } | null>(null)
   const timerRef = useRef(0)
 
@@ -69,12 +71,13 @@ export function useEditorText({ document, content, readOnly, onType }: EditorTex
     const sent = sentRef.current
     sent.texts.splice(0, rendered - sent.first)
     sent.first = rendered
-    if (sent.document === document && sent.texts[0] === content) return
+    if (sent.document === document && sent.revision === revision && sent.texts[0] === content) return
     // Letters still waiting belong to the file that was open, or to the text this replaces.
     if (sent.document === document) waitingRef.current = null
     else sendTyped()
     // The app refuses steps typed on the text this replaces, so they end here too.
     sent.document = document
+    sent.revision = revision
     sent.texts.fill(content)
     show(content)
   })
@@ -102,7 +105,15 @@ export function useEditorText({ document, content, readOnly, onType }: EditorTex
   useEffect(() => {
     // Before any button hears the click, including one made from the keyboard.
     window.addEventListener('click', commitTyped, true)
-    return () => window.removeEventListener('click', commitTyped, true)
+    // Before the page goes away and the app saves for the last time. No timer runs after this.
+    const commitWhenHidden = () => { if (window.document.visibilityState === 'hidden') commitTyped() }
+    window.addEventListener('pagehide', commitTyped, true)
+    window.addEventListener('visibilitychange', commitWhenHidden, true)
+    return () => {
+      window.removeEventListener('click', commitTyped, true)
+      window.removeEventListener('pagehide', commitTyped, true)
+      window.removeEventListener('visibilitychange', commitWhenHidden, true)
+    }
   }, [commitTyped])
 
   return { commitTyped, handleChange, handleMount }

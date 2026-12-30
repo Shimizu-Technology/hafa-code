@@ -240,6 +240,9 @@ export default function App() {
   const suppressNextCloudLoadNoticeRef = useRef(false)
   const acceptingInvitationTokenRef = useRef<string | null>(null)
   const libraryRef = useRef(library)
+  // The last cloud restore, and how many of them the page shows. Letters typed before it was shown are not kept.
+  const restoreRef = useRef({ projectId: '', count: 0 })
+  const [textRevision, setTextRevision] = useState(0)
   const checkpointRequestIdRef = useRef(0)
   const pendingPracticeCheckRef = useRef<PendingPracticeCheck | null>(null)
   // The last finished run, for Get a hint. Like the output panel, it lives in memory only.
@@ -1521,6 +1524,7 @@ export default function App() {
 
   const updateActiveFile = (content: string, basedOn: string) => {
     if (!canEditProject) return
+    if (restoreRef.current.projectId === project.id && restoreRef.current.count !== textRevision) return
     const updatedAt = new Date().toISOString()
     setLibrary((current) => {
       const projectId = current.projects.some((candidate) => candidate.id === project.id)
@@ -1735,6 +1739,8 @@ export default function App() {
       const res = await api.restoreCheckpoint(project.id, checkpoint.id)
       if (res.data) {
         clearPendingPracticeCheck()
+        restoreRef.current = { projectId: res.data.id, count: restoreRef.current.count + 1 }
+        setTextRevision(restoreRef.current.count)
         setLibrary((current) => ({
           activeProjectId: res.data!.id,
           projects: current.projects.map((candidate) => candidate.id === res.data!.id ? res.data! : candidate),
@@ -2517,6 +2523,7 @@ export default function App() {
               entryFile={entryFile}
               project={project}
               runnerInstanceKey={instanceKey}
+              textRevision={textRevision}
               onCreateFile={openCreateFileDialog}
               onDeleteFile={deleteFile}
               onDuplicateFile={openDuplicateFileDialog}
