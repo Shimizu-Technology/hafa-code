@@ -527,6 +527,67 @@ describe('App language guide practice projects', () => {
       })
     })
 
+    describe('a save refused because another tab saved first', () => {
+      type SaveResult = Awaited<ReturnType<typeof api.updateProject>>
+
+      /** Stops with a save sent that the server is about to refuse. */
+      async function renderUntilRefusal() {
+        const save = await renderUntilFirstSave()
+        await act(async () => save.answer())
+        await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
+        const document = editor().dataset.document
+        const opened = storedLibrary().projects.find(({ id }) => id === '42')!
+        const other = { ...opened, lockVersion: 9, updatedAt: new Date(Date.now() + 5_000).toISOString(), files: [{ ...opened.files[0], content: 'from the other tab' }] }
+        let answer!: (result: SaveResult) => void
+        vi.mocked(api.updateProject).mockReset().mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+          .mockImplementation(async (project) => ({ data: project, error: null, status: 200, code: null, conflictProject: null }))
+        vi.mocked(api.createProject).mockReset().mockImplementation(async (project) => ({ data: { ...project, id: '43', owner: { id: 7, fullName: 'Student One' }, lockVersion: 0 }, error: null, status: 201, code: null, conflictProject: null }))
+        await act(async () => editorHarness.onChange!('one'))
+        await waitFor(() => expect(api.updateProject).toHaveBeenCalledTimes(1), { timeout: 2_000 })
+        return { document, refuse: () => answer({ data: null, error: 'Conflict', status: 409, code: 'project_conflict', conflictProject: other }) }
+      }
+
+      const projects = () => storedLibrary().projects
+      const copy = () => projects().find(({ title }) => title.includes('Conflict Copy'))
+      const expectKept = async (text: string, document: string | undefined) => {
+        await waitFor(() => expect(copy()?.files[0].content).toBe(text))
+        expect(editor().value).toBe(text)
+        // The same document, so the cursor and undo stay where they were.
+        expect(editor().dataset.document).toBe(document)
+        expect(projects().find(({ id }) => id === '42')!.files[0].content).toBe('from the other tab')
+        expect(projects().filter(({ title }) => title.includes('Conflict Copy'))).toHaveLength(1)
+        // The copy reaches the cloud with every letter, and the other tab's version is not saved again.
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1_300)) })
+        const uploads = [...vi.mocked(api.createProject).mock.calls, ...vi.mocked(api.updateProject).mock.calls.slice(1)].map(([project]) => project)
+        expect(uploads.at(-1)!.files[0].content).toBe(text)
+        expect(editor().value).toBe(text)
+        expect(vi.mocked(api.updateProject).mock.calls.slice(1).filter(([project]) => project.id === '42')).toEqual([])
+      }
+
+      it('keeps what was typed while the save was on its way', async () => {
+        const { document, refuse } = await renderUntilRefusal()
+        await act(async () => editorHarness.onChange!('one two'))
+        await act(async () => refuse())
+        await expectKept('one two', document)
+      })
+
+      it('keeps letters typed around the moment the refusal arrives', async () => {
+        const { document, refuse } = await renderUntilRefusal()
+        await act(async () => {
+          const typeInOldRender = editorHarness.onChange!
+          // Sent, but not drawn yet.
+          typeInOldRender('one two')
+          // Waiting for the next browser task.
+          typeInOldRender('one two three')
+          refuse()
+          for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+          typeInOldRender('one two three four')
+        })
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)) })
+        await expectKept('one two three four', document)
+      })
+    })
+
     it('gives a project restored under its old local ID a document of its own', async () => {
       const user = userEvent.setup()
       const save = await renderUntilFirstSave()
