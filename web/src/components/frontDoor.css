@@ -177,7 +177,7 @@
   pointer-events: auto;
 }
 
-.code-field-numbers button::before { content: ""; position: absolute; inset: 0 -4px; border: 1px solid color-mix(in srgb, var(--door-gold) 45%, transparent); border-radius: 6px; background: color-mix(in srgb, var(--door-gold) 14%, transparent); }
+.code-field-numbers button::before { content: ""; position: absolute; inset: 0 -1px; border: 1px solid color-mix(in srgb, var(--door-gold) 45%, transparent); border-radius: 6px; background: color-mix(in srgb, var(--door-gold) 14%, transparent); }
 .code-field-numbers button[aria-pressed="true"]::before { border: 2px solid var(--door-gold); }
 .code-field-numbers button::after { content: ""; position: absolute; inset: -3px -64px -3px -12px; }
 

@@ -15,6 +15,8 @@ export const GOAL_NAME = 'Malesso’'
 const GOAL_RADIUS = 1.35
 /** Half the length and half the beam of the boat as drawn, in map miles. */
 const HULL = { long: 1.3, deep: 0.55 }
+/** Open water between the hull and the beach once the boat has arrived, so the flag and its name stay clear. */
+const MOORING = 0.7
 const MIDDLE: Point = [17, 18]
 const CHART = { left: 1, right: 31.5, top: 0, bottom: 33.6 }
 export const MAX_LEGS = 60
@@ -90,8 +92,9 @@ function milesToShore([x, y]: Point, [wayX, wayY]: Point) {
   return nearest
 }
 
-function hullTouchesLand([x, y]: Point) {
-  return [-1, -0.5, 0, 0.5, 1].some((share) => isLand([x + share * HULL.long, y]) || isLand([x + share * HULL.long * 0.7, y + HULL.deep]))
+function hullTouchesLand([x, y]: Point, room: number) {
+  const long = HULL.long + room
+  return [-1, -0.5, 0, 0.5, 1].some((share) => isLand([x + share * long, y]) || isLand([x + share * long * 0.7, y + HULL.deep]))
 }
 
 function nearestPlace([x, y]: Point) {
@@ -115,15 +118,15 @@ export interface Voyage {
   rounded: boolean
 }
 
-/** Backs the boat up along its last leg until the hull is clear of the shore. */
-function berth(points: readonly Point[]): Point[] {
+/** Backs the boat up along its last leg until the hull is clear of the shore, with room to spare. */
+function berth(points: readonly Point[], room: number): Point[] {
   if (points.length < 2) return [...points]
   const [fromX, fromY] = points[points.length - 2]
   const [toX, toY] = points[points.length - 1]
   const length = Math.hypot(toX - fromX, toY - fromY)
   for (let back = 0; back <= length; back += 0.1) {
     const at: Point = [toX + ((fromX - toX) * back) / length, toY + ((fromY - toY) * back) / length]
-    if (!hullTouchesLand(at)) return [...points.slice(0, -1), at]
+    if (!hullTouchesLand(at, room)) return [...points.slice(0, -1), at]
   }
   return points.slice(0, -1)
 }
@@ -149,7 +152,7 @@ export function plotVoyage(legs: readonly Leg[]): Voyage {
     const arrived = Math.hypot(x - GOAL[0], y - GOAL[1]) <= GOAL_RADIUS
     return {
       points,
-      course: berth(points),
+      course: berth(points, arrived ? MOORING : 0),
       miles,
       ending: arrived ? 'arrived' : ending,
       place: arrived ? GOAL_NAME : nearestPlace([x, y]),

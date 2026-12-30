@@ -49,6 +49,13 @@ describe('voyages', () => {
     expect(course[course.length - 1][0]).toBeLessThan(points[points.length - 1][0] - 0.5)
   })
 
+  test('stops in open water at the goal, clear of the beach and the flag', () => {
+    const { course } = plotVoyage(route(['west', 10], ['south', 15], ['east', 4]))
+    const [x, y] = course[course.length - 1]
+    for (let ahead = 0; ahead <= 1.9; ahead += 0.1) expect(isLand([x + ahead, y])).toBe(false)
+    expect(x).toBeGreaterThan(5.5)
+  })
+
   test.each<[string, Array<[string, number]>, RegExp]>([
     ['too short a west leg', [['west', 8], ['south', 8], ['east', 4]], /^Aground near Orote Point/],
     ['off the west edge', [['west', 20]], /^Off the map, heading west/],
