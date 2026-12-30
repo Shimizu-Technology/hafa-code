@@ -60,10 +60,13 @@ web/src/
     startupScheduler.ts       Runs optional downloads after the editor (and any sign-in) is ready
     projectTypes.ts           Shared project, file, and language types
     projectStorage.ts         localStorage, import/export, checkpoints
+    removedProjects.ts        Which local projects were deleted in the last 30 days
     runnerOutcome.ts          Shared runner completion contract for learning tools
     runnerIdentity.ts         Stable runner identity across local-to-cloud project ID changes
     sailGuam.ts               The front page's first program: routes, endings, messages, and its web project
+    tabLibrary.ts             Signed-out tabs take in each other's saves
     typescriptEnvironment.ts  Deliberately narrow learner-facing TypeScript declarations
+    unfinishedPreviews.ts     Web projects whose page did not finish loading
     workspace.ts              Workspace labels, guards, formatting, path helpers
   workers/
     runnerProtocol.ts         Typed worker request/response contract
@@ -118,7 +121,7 @@ links to it through `lib/labDestinations.ts`; see [Rust Lab](RUST_LAB.md).
 - Route learning entry points through `components/LearningSidecar.tsx`; keep the guide and lab content reusable instead of creating separate desktop and mobile implementations.
 - Keep pure project rules in `lib/workspace.ts` or `lib/codeRunner.ts`.
 - Keep Rails request/response mapping in `lib/api.ts`; UI components should not know API payload casing.
-- Keep browser storage and import/export behavior in `lib/projectStorage.ts`.
+- Keep browser storage and import/export behavior in `lib/projectStorage.ts`. Save the project list through `lib/tabLibrary.ts`, never by writing its entry directly.
 - Keep reusable visual panes in `components/`.
 - Keep hooks that own browser subscriptions or persisted preferences in `hooks/`.
 - Let `App.tsx` remain the composition root, but avoid adding new large panels directly to it.

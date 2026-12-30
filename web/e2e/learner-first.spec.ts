@@ -294,15 +294,19 @@ test('a route that never ended waits for Run in the editor, also after a reload'
     if (await button.isVisible()) expect((await button.boundingBox())!.width).toBeGreaterThanOrEqual(44)
   }
 
-  // One that ended starts by itself, as every other web project does.
-  await page.goto('/?about')
-  await page.getByLabel('Your first program').fill('sail("west", 2)')
-  await page.getByRole('button', { name: 'Run', exact: true }).click()
-  await expect(page.getByText('Still at sea.')).toBeVisible({ timeout: 20_000 })
-  await page.evaluate(() => { localStorage.removeItem('hafa-code-projects-v2') })
-  await page.goto('/')
-  await page.getByRole('button', { name: 'Open editor' }).click()
-  await expect(page.locator('iframe[title="Web preview"]')).toHaveCount(1)
+  // One that ended starts by itself, as every other web project does. On a later visit nobody knows that it ended.
+  for (const laterVisit of [false, true]) {
+    await page.evaluate(() => { localStorage.removeItem('hafa-code-projects-v2') })
+    await page.goto('/?about')
+    await page.getByLabel('Your first program').fill('sail("west", 2)')
+    await page.getByRole('button', { name: 'Run', exact: true }).click()
+    await expect(page.getByText('Still at sea.')).toBeVisible({ timeout: 20_000 })
+    if (laterVisit) await page.goto('/')
+    await page.getByRole('button', { name: 'Open editor' }).click()
+    await page.getByRole('button', { name: 'Open preview' }).click()
+    await expect(page.locator('iframe[title="Web preview"]')).toHaveCount(laterVisit ? 0 : 1)
+    await expect(page.getByText('Check your loops, then press Run.')).toHaveCount(laterVisit ? 1 : 0)
+  }
 })
 
 test('a tablet has Run above the code and Output in view below it', async ({ page }) => {

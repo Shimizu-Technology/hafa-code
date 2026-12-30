@@ -233,4 +233,20 @@ Rails enforces a 2,000,000-byte combined-source limit per project. The frontend 
 
 Local project and checkpoint writes treat browser-storage rejection as a recoverable state. The workspace stops claiming that a local backup or checkpoint succeeded, keeps the in-memory project available, and directs the learner to free browser storage or download a backup before closing the tab.
 
+### Several tabs, nobody signed in
+
+One browser keeps one project list, `hafa-code-projects-v2`, and every tab writes all of it with every letter. Signed out, there is no cloud to settle what tabs do, so `lib/tabLibrary.ts` takes in what other tabs saved before each save and whenever one of them saves:
+
+- Text this tab typed that another tab had not seen is never dropped. It stays in the project, or in one Conflict Copy.
+- `hafa-code-removed-projects-v1` remembers deleted projects for 30 days, so an open tab does not bring one back. Text typed after the deletion does.
+- A tab without this logic (an older version of the site, or a signed-in tab) writes over the list. A signed-out tab puts its own work back a second later, or when it closes.
+- Extra fields in the list say who wrote it: `tabs`, `account` and `apart`. Older versions ignore them. A signed-out tab never takes in a cloud project, or one it first saw from a signed-in tab, and leaves cloud projects it does not hold out of its own saves.
+- The stored text is compared with what this tab last read or wrote. Only different text is parsed and merged.
+
+Signed in, or while the session is being checked, a tab writes the list as it is, and the cloud's version check makes the Conflict Copy.
+
+### Web pages that did not finish loading
+
+The preview has no time limit, and in some browsers an endless loop in it freezes the whole tab. `lib/unfinishedPreviews.ts` notes a project's ID in `hafa-code-unfinished-previews-v1` before its page starts, and removes it when the preview bridge reports that the page loaded. A project still noted waits for Run the next time it opens. A loop that starts after the page has loaded is not caught, and a newly written one can freeze the tab once.
+
 The Playwright gate runs axe against personal and classroom workspaces in default and dark color-safe modes. It also checks every mobile destination plus the Guide and Practice overlays in explicit Light and Dark modes, including selected and transient state contrast. Keyboard activation and focus behavior cover sharing, projects, files, history, and classroom tabs; layout checks cover a 640 CSS-pixel viewport as the equivalent of a 1280-pixel display at 200% browser zoom, horizontal overflow at mobile sizes, and 44-pixel primary mobile targets. These checks reduce regressions, but they do not replace hands-on VoiceOver/other screen-reader testing or validation on the school's actual devices and network.
