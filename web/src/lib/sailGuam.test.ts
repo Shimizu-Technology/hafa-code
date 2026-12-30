@@ -102,6 +102,7 @@ describe('reading the program', () => {
     expect(suggestFix(`function go() { sail("west", 10) }\n${source(legs.slice(1))}`, legs)).toBeNull()
     const skipped = 'false && sail("west", 10)\nsail("west", 5 + 5)\nfalse && sail("south", 8)\nsail("south", 4 + 4)\nsail("east", 4)'
     expect(suggestFix(skipped, legs)).toBeNull()
+    expect(suggestFix(source(legs).replace('\n', '\n`${sail = () => {}}`\n'), legs)).toBeNull()
     expect(suggestFix(`// west first, if you can\n${source(legs)}`, legs)).not.toBeNull()
   })
 

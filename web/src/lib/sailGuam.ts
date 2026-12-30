@@ -189,7 +189,7 @@ export function sailNumbers(source: string): SailNumber[] {
 
 /** Only `sail(...)` calls and comments, so each call ran once, in the order it is written. */
 function runsTopToBottom(source: string) {
-  return /^[\s;)]*$/.test(source.replace(TEXT_OR_CALL, ''))
+  return /^[\s;)]*$/.test(source.replace(TEXT_OR_CALL, (part) => (/^(?:\/|sail)/.test(part) ? '' : part)))
 }
 
 export interface NumberFix { from: number; to: number; start: number; end: number }
