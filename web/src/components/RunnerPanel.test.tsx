@@ -117,6 +117,26 @@ describe('RunnerPanel', () => {
     await waitFor(() => expect(worker.terminated).toBe(true))
   })
 
+  it('says the language did not load and starts a new worker when the learner tries again', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<RunnerPanel project={javaProject} entryFile={javaProject.files[0]} />)
+    await user.click(screen.getByRole('button', { name: 'Run Java' }))
+    const failed = FakeWorker.instances.at(-1)!
+    const firstRun = failed.messages.find((message) => message.type === 'run')!
+    act(() => failed.respond({ id: firstRun.id, type: 'result', stdout: '', stderr: 'Java couldn’t load.', exitCode: 1, loadFailed: true }))
+
+    expect(container.querySelector('.run-status-label')?.textContent).toBe('Java did not load')
+    await waitFor(() => expect(failed.terminated).toBe(true))
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+
+    const fresh = FakeWorker.instances.at(-1)!
+    expect(fresh).not.toBe(failed)
+    const secondRun = fresh.messages.find((message) => message.type === 'run')!
+    act(() => fresh.respond({ id: secondRun.id, type: 'started' }))
+    act(() => fresh.respond({ id: secondRun.id, type: 'result', stdout: 'Hafa adai\n', stderr: '', exitCode: 0 }))
+    expect(await screen.findByRole('button', { name: 'Run again' })).toBeTruthy()
+  })
+
   it('cancels an overlapping run without leaving a timer that can stop its replacement', () => {
     vi.useFakeTimers()
     const onRunCancel = vi.fn()

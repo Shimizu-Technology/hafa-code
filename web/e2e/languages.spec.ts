@@ -149,6 +149,39 @@ test('Python runtime download failure explains startup recovery and can retry', 
   await expect(page.locator('.output-panel')).toHaveAttribute('data-run-status', 'success')
 })
 
+test('Java says plainly when it cannot load, keeps the code, and works on Try again', async ({ page }) => {
+  // CheerpJ comes from its maker's server. This stand-in keeps the test off the network; the
+  // compiler is the real file from this site. scripts/check-java.mjs runs real Java.
+  const cheerpJ = 'self.cheerpjInit = async () => {}; self.cheerpOSAddStringFile = () => {}; self.cheerpjRunMain = async () => 0'
+  let cheerpJUp = false
+  await page.route('https://cjrtnc.leaningtech.com/**', (route) => cheerpJUp
+    ? route.fulfill({ contentType: 'text/javascript', body: cheerpJ })
+    : route.abort('failed'))
+  await openStudent(page)
+  await page.locator('.sidebar-content').getByRole('button', { name: 'Java', exact: true }).click()
+  const output = page.locator('.output-panel')
+  const expectPlainFailure = async () => {
+    await expect(output.locator('.run-status')).toContainText('Java did not load', { timeout: 15_000 })
+    await expect(page.locator('.terminal')).toContainText('Java couldn’t load. Your code is safe.')
+    await expect(page.locator('.terminal')).not.toContainText('Failed to fetch')
+    await expect(page.locator('.monaco-editor .view-lines')).toContainText(/public\sclass\sMain/)
+  }
+
+  await page.getByRole('button', { name: 'Run Java' }).click()
+  await expectPlainFailure()
+
+  // CheerpJ is back, but the compiler address answers with a web page.
+  cheerpJUp = true
+  await page.route(/tools[^/]*\.jar/, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }))
+  await output.getByRole('button', { name: 'Try again' }).click()
+  await expectPlainFailure()
+
+  await page.unroute(/tools[^/]*\.jar/)
+  await output.getByRole('button', { name: 'Try again' }).click()
+  await expect(output).toHaveAttribute('data-run-status', 'success', { timeout: 15_000 })
+  await expect(output.getByRole('button', { name: 'Run again' })).toBeVisible()
+})
+
 test('TypeScript and SQL expose complete guides and three-tier practice catalogs', async ({ page }) => {
   await openStudent(page)
 

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Java licenses · Hafa Code</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { max-width: 42rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; font: 1.0625rem/1.6 system-ui, sans-serif; }
+      h1 { font-size: 1.75rem; line-height: 1.2; }
+      h2 { margin-top: 2.25rem; font-size: 1.25rem; }
+      ul { padding-left: 1.25rem; }
+      li a { display: inline-block; padding: 0.5rem 0; }
+      code { font-size: 0.875rem; overflow-wrap: anywhere; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Java licenses</h1>
+      <p>Two pieces of other people’s software run Java in Hafa Code.</p>
+
+      <h2>The Java 8 compiler, from OpenJDK</h2>
+      <p>
+        Hafa Code sends your browser the file <code>tools.jar</code>, unmodified, from Eclipse Temurin OpenJDK 8,
+        release <strong>jdk8u514-b01</strong>. It is free software under the GNU General Public License, version 2,
+        with the Classpath Exception. It comes with no warranty.
+      </p>
+      <ul>
+        <li><a href="LICENSE.txt">License (GPL 2 with the Classpath Exception)</a></li>
+        <li><a href="ASSEMBLY_EXCEPTION.txt">OpenJDK Assembly Exception</a></li>
+        <li><a href="NOTICE.txt">Notice</a></li>
+        <li><a href="THIRD_PARTY_README.txt">Third-party notices</a></li>
+      </ul>
+
+      <h2>Its source code</h2>
+      <p>This is the complete source for that exact release. You can download it for free from either place:</p>
+      <ul>
+        <li><a href="https://github.com/Shimizu-Technology/hafa-code/releases/download/openjdk-jdk8u514-b01-source/OpenJDK8U-jdk-sources_8u514b01.tar.gz">Our copy, 90 MB</a></li>
+        <li><a href="https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u514-b01/OpenJDK8U-jdk-sources_8u514b01.tar.gz">The original, from Eclipse Temurin</a></li>
+      </ul>
+      <p>SHA-256 of the source: <code>3c355244f5a06e0eca8fe0d1b63ba200d1491845b907950403b82df9fb27fb58</code></p>
+      <p>SHA-256 of <code>tools.jar</code>: <code>bd5b4704b1e4321f3837b700086c2d1eaad7a9b1f2912e09e537e01093c0da6d</code></p>
+
+      <h2>CheerpJ</h2>
+      <p>
+        CheerpJ, by Leaning Technologies, runs Java in the browser. Your browser loads it from their server, under
+        <a href="https://cheerpj.com/docs/licensing">their license</a>.
+      </p>
+
+      <p>OpenJDK is a trademark of Oracle America, Inc. Hafa Code is not affiliated with Oracle or the Eclipse Foundation.</p>
+    </main>
+  </body>
+</html>

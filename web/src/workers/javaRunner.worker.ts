@@ -1,3 +1,4 @@
+import { JavaLoadError, requestJavaCompiler } from './javaCompiler'
 import {
   appendJavaOutput,
   createJavaRunSlot,
@@ -15,12 +16,10 @@ declare function cheerpjInit(options?: {
 declare function cheerpjRunMain(className: string, classPath: string, ...args: string[]): Promise<number>
 declare function cheerpOSAddStringFile(path: string, content: Uint8Array): void
 
-const COMPILER_URL = 'https://javafiddle.leaningtech.com/tools.jar'
 const COMPILER_CLASSPATH = '/str/tools.jar'
 const RUNTIME_CLASSES = '/files'
 const RUNTIME_SOURCE_PATH = '/str/Runner.java'
 const OUTPUT_DIRECTORY = `/files/hafa-java-${crypto.randomUUID().replace(/-/g, '')}`
-const MAX_COMPILER_BYTES = 25_000_000
 
 const encoder = new TextEncoder()
 const inputBridges = new Map<string, ReturnType<typeof createStdinBridge>>()
@@ -37,7 +36,8 @@ type AbortRequest = {
   type: 'abort'
 }
 
-type RunnerRequest = RunRequest | StdinRequest | AbortRequest
+/** The compiler reply has its own listener, in requestJavaCompiler. */
+type RunnerRequest = RunRequest | StdinRequest | AbortRequest | { type: 'compiler' }
 
 type ActiveRun = JavaOutputState & {
   id: string
@@ -247,35 +247,8 @@ function initializeRuntime(startupTimeoutMs: number) {
       },
     })
 
-    const downloadController = new AbortController()
-    const compilerDownloadTimeoutMs = Math.max(1_000, Math.floor(startupTimeoutMs / 2))
-    const downloadTimeout = self.setTimeout(() => downloadController.abort(), compilerDownloadTimeoutMs)
-    let compilerBytes: ArrayBuffer
-    try {
-      const compilerResponse = await fetch(COMPILER_URL, { signal: downloadController.signal })
-      if (!compilerResponse.ok) {
-        throw new Error(`The Java compiler could not be downloaded (${compilerResponse.status}).`)
-      }
-      const announcedBytes = Number(compilerResponse.headers.get('content-length'))
-      if (Number.isFinite(announcedBytes) && announcedBytes > MAX_COMPILER_BYTES) {
-        throw new Error('The Java compiler download was larger than the browser safety limit.')
-      }
-      compilerBytes = await compilerResponse.arrayBuffer()
-      if (compilerBytes.byteLength > MAX_COMPILER_BYTES) {
-        throw new Error('The Java compiler download was larger than the browser safety limit.')
-      }
-    } catch (error) {
-      if (downloadController.signal.aborted) {
-        throw new Error(
-          `The Java compiler download did not finish within ${compilerDownloadTimeoutMs / 1000} seconds.`,
-          { cause: error },
-        )
-      }
-      throw error
-    } finally {
-      self.clearTimeout(downloadTimeout)
-    }
-    cheerpOSAddStringFile(COMPILER_CLASSPATH, new Uint8Array(compilerBytes))
+    const compiler = await requestJavaCompiler(Math.max(1_000, Math.floor(startupTimeoutMs / 2)))
+    cheerpOSAddStringFile(COMPILER_CLASSPATH, compiler)
     cheerpOSAddStringFile(RUNTIME_SOURCE_PATH, encoder.encode(RUNTIME_SOURCE))
     const compilerMessages: string[] = []
     const originalConsoleLog = console.log
@@ -308,7 +281,9 @@ function initializeRuntime(startupTimeoutMs: number) {
     }
   })().catch((error) => {
     runtimePromise = null
-    throw error
+    // The learner sees plain words; the reason stays in the browser console for support.
+    console.warn('Java could not load:', error)
+    throw new JavaLoadError(error)
   })
 
   return runtimePromise
@@ -366,6 +341,8 @@ async function runJava(request: RunRequest) {
 // The classic bootstrap loads CheerpJ before importing this bundled module.
 self.onmessage = (event: MessageEvent<RunnerRequest>) => {
   const request = event.data
+  if (request.type === 'compiler') return
+
   if (request.type === 'stdin') {
     inputBridges.get(request.id)?.write(request.value)
     return
@@ -396,6 +373,7 @@ self.onmessage = (event: MessageEvent<RunnerRequest>) => {
         stderr: error instanceof Error ? error.message : String(error),
         exitCode: 1,
         ...(error instanceof RunnerValidationError ? { errorKind: 'validation' as const } : {}),
+        ...(error instanceof JavaLoadError ? { loadFailed: true as const } : {}),
         durationMs: Math.round(performance.now() - startedAt),
       })
     })
