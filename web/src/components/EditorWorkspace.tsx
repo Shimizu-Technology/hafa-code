@@ -36,6 +36,7 @@ type EditorWorkspaceProps = {
   editorTheme?: HafaEditorTheme
   entryFile: ProjectFile
   project: SavedProject
+  /** Stays the same when the first cloud save gives the project a new ID. */
   runnerInstanceKey: string
   onCreateFile: () => void
   onDeleteFile: (file: ProjectFile) => void
@@ -66,8 +67,8 @@ export const CODE_FONT_FAMILY = '"JetBrains Mono", ui-monospace, SFMono-Regular,
 
 const defineThemes: BeforeMount = (monaco) => defineHafaEditorThemes(monaco)
 
-function modelUri(projectId: string, path: string) {
-  const encodedProjectId = encodeURIComponent(projectId)
+function modelUri(instanceKey: string, path: string) {
+  const encodedProjectId = encodeURIComponent(instanceKey)
   const encodedPath = path.split('/').map(encodeURIComponent).join('/')
   return `file:///project/${encodedProjectId}/${encodedPath}`
 }
@@ -138,7 +139,7 @@ export function EditorWorkspace({
     const nextUris = new Set<string>()
     if (project.kind === 'typescript') {
       project.files.filter((file) => file.language === 'typescript').forEach((file) => {
-        const uri = monaco.Uri.parse(modelUri(project.id, file.path))
+        const uri = monaco.Uri.parse(modelUri(runnerInstanceKey, file.path))
         const uriText = uri.toString()
         nextUris.add(uriText)
         const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(file.content, 'typescript', uri)
@@ -150,7 +151,7 @@ export function EditorWorkspace({
       if (!nextUris.has(uriText)) monaco.editor.getModel(monaco.Uri.parse(uriText))?.dispose()
     })
     managedTypeScriptModelsRef.current = nextUris
-  }, [project.files, project.id, project.kind])
+  }, [project.files, project.kind, runnerInstanceKey])
 
   const handleEditorMount: OnMount = (editor, monaco) => {
     monacoRef.current = monaco
@@ -285,7 +286,7 @@ export function EditorWorkspace({
           <MonacoEditor
             height="var(--editor-height)"
             language={languageForFile(activeFile)}
-            path={modelUri(project.id, activeFile.path)}
+            path={modelUri(runnerInstanceKey, activeFile.path)}
             theme={editorTheme}
             beforeMount={defineThemes}
             value={activeFile.content}
@@ -326,7 +327,7 @@ export function EditorWorkspace({
       </section>
 
       {project.kind === 'web'
-        ? <WebPreview key={project.id} files={project.files} entryPath={project.entryPath} onErrorAdviceChange={onErrorAdviceChange} />
+        ? <WebPreview key={runnerInstanceKey} files={project.files} entryPath={project.entryPath} onErrorAdviceChange={onErrorAdviceChange} />
         : project.kind === 'sql'
           ? <SqlRunnerPanel key={runnerInstanceKey} project={project} entryFile={entryFile} onOpenFile={onOpenSqlFile} onRunCancel={onRunnerCancel} onRunStart={onRunnerStart} onRunComplete={onRunnerComplete} onErrorAdviceChange={onErrorAdviceChange} />
           : <RunnerPanel key={`${runnerInstanceKey}:${project.entryPath}`} project={project} entryFile={entryFile} onRunCancel={onRunnerCancel} onRunStart={onRunnerStart} onRunComplete={onRunnerComplete} onErrorAdviceChange={onErrorAdviceChange} />}
