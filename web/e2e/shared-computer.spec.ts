@@ -185,15 +185,13 @@ test('two tabs signed in as one student both leave the account, and neither brin
   expect(await stored(guest)).not.toContain('private to the first student')
 })
 
-test('when a student comes back in another tab, one they left signed out does not take their newer text', async ({ context, page: other }) => {
+test('when a student comes back in another tab, one they left signed out does not take their newer text', async ({ context, page: guest }) => {
   const title = `First student ${Date.now()}`
   await serveClerk(context)
-  await open(other)
   const student = await firstStudent(context, title)
   await account(student, 'Sign out').click()
   await expect(account(student, 'Sign in')).toBeVisible()
   // As before this change, signing out leaves the project here, and a tab opened now shows it as it was.
-  const guest = await context.newPage()
   await open(guest, '/')
   await projects(guest).getByRole('button', { name: new RegExp(title) }).click()
   await expect(editor(guest)).toContainText('private to the first student')
