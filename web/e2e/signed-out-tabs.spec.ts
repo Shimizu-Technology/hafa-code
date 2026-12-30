@@ -90,3 +90,37 @@ test('a deleted project stays deleted when the other tab saves, and after a relo
   await expect(sidebar(a)).toContainText('Python Playground')
   await expect(sidebar(a)).not.toContainText('Goes away')
 })
+
+test('a clash in one project ends in one Conflict Copy, the same in both tabs, and then nothing more is saved', async ({ page: a, context }) => {
+  // The first tab cannot save for a while, so neither tab hears of the other's text in time.
+  await a.addInitScript(() => {
+    const set = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if ((window as unknown as { full?: boolean }).full && key === 'hafa-code-projects-v2') throw new DOMException('Full', 'QuotaExceededError')
+      set.call(this, key, value)
+    }
+  })
+  await open(a)
+  const b = await context.newPage()
+  await open(b)
+  await a.evaluate(() => { (window as unknown as { full: boolean }).full = true })
+  await replaceText(a, '# from a')
+  await replaceText(b, '# from b')
+  await a.evaluate(() => { (window as unknown as { full: boolean }).full = false })
+  await a.bringToFront()
+  await editor(a).click()
+  await a.keyboard.press('ControlOrMeta+End')
+  await a.keyboard.type(' and on')
+  const both = ['# from a and on', '# from b']
+  await expect.poll(() => contents(a)).toEqual(both)
+  await expect(a.getByLabel('Project name')).toHaveValue('Python Playground Conflict Copy')
+  await expect(sidebar(b)).toContainText('Conflict Copy')
+  await expect.poll(() => text(b)).toBe('# from b')
+  // Typing goes on in both, and both keep listening.
+  await replaceText(b, '# from b again')
+  await replaceText(a, '# from a again')
+  await expect.poll(() => contents(b)).toEqual(['# from a again', '# from b again'])
+  const settled = await a.evaluate(() => localStorage.getItem('hafa-code-projects-v2'))
+  await a.waitForTimeout(2_500)
+  expect(await b.evaluate(() => localStorage.getItem('hafa-code-projects-v2'))).toBe(settled)
+})
