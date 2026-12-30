@@ -42,7 +42,7 @@ it('starts a new worker after one that never got JavaScript loaded', async () =>
   act(() => { result.current.warm() })
   expect(workers).toHaveLength(2)
   workers[1].replies = [{ type: 'started' }, { type: 'output', stream: 'stdout', text: 'ok' }, { type: 'result', exitCode: 0 }]
-  expect(await result.current.run('route.js', '')).toEqual({ stdout: 'ok', stderr: '' })
+  expect(await result.current.run('route.js', '')).toEqual({ stdout: 'ok', stderr: '', finished: true })
 })
 
 it('keeps the worker after a program that ran and failed', async () => {

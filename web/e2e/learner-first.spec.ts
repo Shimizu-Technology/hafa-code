@@ -94,8 +94,8 @@ test('a front page left open in a second tab keeps what the first tab saved', as
 
   await second.bringToFront()
   await second.getByRole('button', { name: 'Fix this one yourself' }).click()
-  await expect(second.getByLabel('Project name')).toHaveValue('Fix the total')
-  await expect.poll(saved).toContain('Fix the total')
+  await expect(second.getByLabel('Project name')).toHaveValue('Fix the miles')
+  await expect.poll(saved).toContain('Fix the miles')
   expect(await saved()).toContain('# work in the first tab')
 })
 
@@ -232,7 +232,77 @@ test.describe('on a phone', () => {
     await expect(page.getByText('Stays beside your code')).toHaveCount(0)
     await page.getByRole('button', { name: 'Back to code' }).click()
     await expect(page.locator('.learning-sidecar')).toHaveCount(0)
+
+    // From the coach over Output, and from Practice over Home: to the code, on the line that failed.
+    const sections = page.getByRole('navigation', { name: 'Workspace sections' })
+    const onTheLine = async () => {
+      await expect(sections.getByRole('button', { name: 'Code' })).toHaveAttribute('aria-current', 'page')
+      await expect(page.locator('.monaco-editor .active-line-number')).toHaveText('3')
+      await expect.poll(() => page.evaluate(() => Boolean(document.activeElement?.closest('.monaco-editor')))).toBe(true)
+    }
+    await onTheLine()
+    await sections.getByRole('button', { name: 'Home' }).click()
+    await page.getByRole('button', { name: /Practice/ }).first().click()
+    await page.getByRole('button', { name: 'Back to code' }).click()
+    await onTheLine()
   })
+})
+
+test('small phones show Run with its answer, and Output starts with the explanation', async ({ page }) => {
+  test.setTimeout(120_000)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const bottom = async (selector: string) => {
+    const box = (await page.locator(selector).boundingBox())!
+    return box.y + box.height
+  }
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto('/')
+  await expect(page.locator('.door-report p')).toContainText('Press Run.')
+  expect(await bottom('.door-report p')).toBeLessThanOrEqual(568)
+
+  await page.setViewportSize({ width: 390, height: 664 })
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.locator('.door-fix')).toHaveText('Change 8 to 15')
+  await page.evaluate(() => scrollTo(0, 0))
+  expect(await bottom('.door-fix')).toBeLessThanOrEqual(664)
+
+  await page.getByRole('button', { name: 'Fix this one yourself' }).click()
+  await page.getByRole('button', { name: 'Run Python' }).click()
+  const help = page.locator('.run-error-help')
+  await expect(help).toBeVisible({ timeout: 90_000 })
+  expect((await help.boundingBox())!.y).toBeGreaterThanOrEqual(await bottom('.run-error-headline'))
+})
+
+test('a route that never ended waits for Run in the editor, also after a reload', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 664 })
+  await page.goto('/')
+  await page.getByLabel('Your first program').fill('while (true) {}')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.getByText('The code stopped.')).toBeVisible({ timeout: 20_000 })
+  await page.getByRole('button', { name: 'Open editor' }).click()
+  for (const reload of [true, false]) {
+    await expect(page.locator('.monaco-editor .view-lines')).toHaveText(/while/)
+    await page.getByRole('button', { name: 'Open preview' }).click()
+    await expect(page.getByText('Press Run to start your page.')).toBeVisible()
+    await expect(page.locator('iframe[title="Web preview"]')).toHaveCount(0)
+    if (reload) {
+      await page.reload()
+      await page.getByRole('navigation', { name: 'Workspace sections' }).getByRole('button', { name: 'Code' }).click()
+    }
+  }
+  for (const button of await page.getByRole('button', { name: 'Create file' }).all()) {
+    if (await button.isVisible()) expect((await button.boundingBox())!.width).toBeGreaterThanOrEqual(44)
+  }
+
+  // One that ended starts by itself, as every other web project does.
+  await page.goto('/?about')
+  await page.getByLabel('Your first program').fill('sail("west", 2)')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.getByText('Still at sea.')).toBeVisible({ timeout: 20_000 })
+  await page.evaluate(() => { localStorage.removeItem('hafa-code-projects-v2') })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Open editor' }).click()
+  await expect(page.locator('iframe[title="Web preview"]')).toHaveCount(1)
 })
 
 test('a tablet has Run above the code and Output in view below it', async ({ page }) => {

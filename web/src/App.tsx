@@ -41,6 +41,7 @@ import {
   loadLocalCheckpoints,
   loadCheckpointLibrary,
   parseImportedProject,
+  readStoredLibrary,
   saveProjectLibrary,
   snapshotToProject,
   withStoredProjects,
@@ -90,7 +91,7 @@ import {
 } from './lib/practiceProgress'
 import type { RunnerOutcome } from './lib/runnerOutcome'
 import { projectInstanceKey, remapRunnerInstanceKey } from './lib/runnerIdentity'
-import type { ErrorCoachContext } from './lib/errorCoach'
+import { errorPlace, type ErrorCoachContext, type ErrorPlace } from './lib/errorCoach'
 import {
   clearProjectPendingCloudSync,
   markProjectPendingCloudSync,
@@ -137,7 +138,7 @@ import {
   type FileDialogState,
   type MobileTab,
 } from './lib/workspace'
-import { aboutOnArrival, clearAboutAddress, forgetFrontPage, frontPageOnArrival, isUntouchedStarter } from './lib/frontPage'
+import { aboutOnArrival, clearAboutAddress, forgetFrontPage, frontPageOnArrival, isUnclaimedStarter } from './lib/frontPage'
 import { isLegacySiteHost, PUBLIC_SITE_URL } from './lib/siteConfig'
 import { LESSON_LINKS_STORAGE_KEY, allowDevReturnOrigins, lessonAllowsHint, lessonReturnForProject, loadLessonLinks, mergeLessonLinks, recordLessonLink, replaceLessonProjectId, saveLessonLinks, type LessonLinks } from './lib/lessonLinks'
 import { projectKindCanRun } from './lib/languageRegistry'
@@ -217,6 +218,7 @@ export default function App() {
   const [languageGuideTopicId, setLanguageGuideTopicId] = useState<string | null>(null)
   const [guideNavigationRevision, setGuideNavigationRevision] = useState(0)
   const [learningCoachContext, setLearningCoachContext] = useState<ErrorCoachContext>(null)
+  const [shownPlace, setShownPlace] = useState<ErrorPlace | null>(null)
   const [practiceResult, setPracticeResult] = useState<PracticeCheckResult | null>(null)
   const [practiceChecking, setPracticeChecking] = useState(false)
   const [completedPracticeIds, setCompletedPracticeIds] = useState(() => completedPracticeChallengeIds())
@@ -244,8 +246,9 @@ export default function App() {
   const suppressNextCloudLoadNoticeRef = useRef(false)
   const acceptingInvitationTokenRef = useRef<string | null>(null)
   const libraryRef = useRef(library)
+  const [storedOnArrival] = useState(readStoredLibrary)
   // The library as this tab last read it from storage or wrote it there.
-  const savedLibraryRef = useRef(library)
+  const savedLibraryRef = useRef(storedOnArrival)
   // The last cloud restore, and how many of them the page shows. Letters typed before it was shown are not kept.
   const restoreRef = useRef({ projectId: '', count: 0 })
   const [textRevision, setTextRevision] = useState(0)
@@ -362,6 +365,15 @@ export default function App() {
   const changeMobileTab = (nextTab: MobileTab) => {
     setMobileTab(nextTab)
     setCheckpointMenuOpen(nextTab === 'history')
+  }
+  /** On a phone, from the learning tools: to the code, at the line that failed when they were about that. */
+  const backToCode = () => {
+    const place = learningTab === 'coach' || mobileTab !== 'code' ? errorPlace(learningCoachContext?.advice.location) : null
+    setLearningSidecarOpen(false)
+    changeMobileTab('code')
+    if (!place || learningCoachContext?.kind !== project.kind || !project.files.some(({ path }) => path === place.path)) return
+    setActivePath(place.path)
+    setShownPlace(place)
   }
   const openSqlFile = (path: string) => {
     setActivePath(path)
@@ -997,9 +1009,8 @@ export default function App() {
     // The page may have been open for a while.
     if (!isSignedIn) takeStoredProjects()
     if (welcomeVisible && !workspaceArchived) {
-      const starters = new Set(initial.library.projects.map(({ id }) => id))
       const { activeProjectId, projects } = libraryRef.current
-      libraryRef.current = { activeProjectId, projects: projects.filter((candidate) => !starters.has(candidate.id) || !isUntouchedStarter(candidate)) }
+      libraryRef.current = { activeProjectId, projects: projects.filter((candidate) => !isUnclaimedStarter(candidate, initial.library)) }
       setLibrary(libraryRef.current)
     }
     forgetFrontPage()
@@ -2613,6 +2624,7 @@ export default function App() {
               project={project}
               runnerInstanceKey={instanceKey}
               textRevision={textRevision}
+              showPlace={shownPlace}
               onCreateFile={openCreateFileDialog}
               onDeleteFile={deleteFile}
               onDuplicateFile={openDuplicateFileDialog}
@@ -2649,6 +2661,7 @@ export default function App() {
           open={learningSidecarOpen}
           onActiveTabChange={setLearningTab}
           onClose={() => setLearningSidecarOpen(false)}
+          onBackToCode={backToCode}
           onOpenGuideTopic={openLanguageGuide}
           onStartChallenge={startPracticeChallenge}
           onTryExample={tryGuideExample}

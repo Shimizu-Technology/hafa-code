@@ -113,7 +113,7 @@
   --syntax-call: #7cc4ff;
   --syntax-type: #6fe0c5;
   --syntax-comment: #909bb8;
-  --syntax-gutter: #6d789a;
+  --syntax-gutter: #8894b5;
 
   --shadow-panel: 0 1px 2px rgba(19, 26, 46, 0.06), 0 8px 24px rgba(19, 26, 46, 0.06);
   --shadow-overlay: 0 24px 64px rgba(11, 17, 34, 0.28);
@@ -1421,6 +1421,8 @@ textarea {
 .file-tabs .ghost,
 .file-tabs .icon-button { min-height: var(--control-sm); }
 .file-tabs .icon-button { width: var(--control-sm); }
+/* Many files scroll in their list; the buttons beside it keep their size. */
+.file-tabs > button { flex-shrink: 0; }
 
 .editor-copy-button { gap: var(--space-1); padding: 0 var(--space-2); font-size: var(--text-xs); }
 
@@ -1998,6 +2000,18 @@ textarea {
   border: 0;
   background: var(--surface-preview);
 }
+
+.preview-waiting {
+  display: grid;
+  place-content: center;
+  height: calc(var(--workspace-pane-height) - 160px);
+  min-height: 260px;
+  padding: var(--space-6);
+  text-align: center;
+}
+
+.preview-waiting p { max-width: 24em; margin: 0; color: var(--text-muted); text-wrap: balance; }
+.preview-waiting strong { display: block; color: var(--text-strong); }
 
 .preview-console {
   min-height: 96px;
@@ -5160,7 +5174,6 @@ textarea {
   /* 44px targets in the header even with a mouse (a short laptop window gets this layout too). */
   .editor-header button { min-height: var(--control-lg); }
   .editor-header button.icon-button { width: var(--control-lg); }
-  .file-tabs > button,
   .mobile-code-runbar > button { flex-shrink: 0; }
 
   /* Icon-only Guide and Practice; their aria-labels name them. */

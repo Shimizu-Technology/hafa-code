@@ -29,6 +29,7 @@ function props(overrides: Partial<LearningSidecarProps> = {}): LearningSidecarPr
     open: true,
     onActiveTabChange: vi.fn(),
     onClose: vi.fn(),
+    onBackToCode: vi.fn(),
     onOpenGuideTopic: vi.fn(),
     onStartChallenge: vi.fn(),
     onTryExample: vi.fn(),

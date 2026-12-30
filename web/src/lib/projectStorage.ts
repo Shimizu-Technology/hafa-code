@@ -136,6 +136,12 @@ export function loadProjectLibrary(starterKind: ProjectKind = DEFAULT_STARTER_KI
   return loadProjectLibraryWithStatus(starterKind).library
 }
 
+/** What storage holds now, or no projects when it holds none or cannot be read. */
+export function readStoredLibrary(): ProjectLibrary {
+  const read = safeStorageValue(PROJECT_LIBRARY_STORAGE_KEY)
+  return (read.ok && normalizeProjectLibrary(safeParse<ProjectLibrary>(read.value))) || { activeProjectId: '', projects: [] }
+}
+
 /** `isNew` means this browser had no saved projects, so the library holds only a fresh starter. */
 export function loadProjectLibraryWithStatus(starterKind: ProjectKind = DEFAULT_STARTER_KIND): { library: ProjectLibrary; isNew: boolean } {
   const currentRead = safeStorageValue(PROJECT_LIBRARY_STORAGE_KEY)
@@ -168,9 +174,7 @@ export function loadProjectLibraryWithStatus(starterKind: ProjectKind = DEFAULT_
  */
 export function withStoredProjects(library: ProjectLibrary, saved: ProjectLibrary): { library: ProjectLibrary; copies: ReadonlyMap<string, string> } {
   const copies = new Map<string, string>()
-  const read = safeStorageValue(PROJECT_LIBRARY_STORAGE_KEY)
-  const stored = read.ok ? normalizeProjectLibrary(safeParse<ProjectLibrary>(read.value)) : null
-  const others = new Map(stored?.projects.map((project) => [project.id, project]))
+  const others = new Map(readStoredLibrary().projects.map((project) => [project.id, project]))
   let changed = false
   const projects = library.projects.flatMap((project) => {
     const other = others.get(project.id)
@@ -259,6 +263,12 @@ export function loadLocalCheckpoints(projectId: string): ProjectCheckpoint[] {
     .filter((checkpoint): checkpoint is ProjectCheckpoint => Boolean(checkpoint))
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     .slice(0, 30)
+}
+
+/** Whether storage mentions checkpoints of this project, or cannot say. */
+export function mayHaveCheckpoints(projectId: string) {
+  const stored = safeStorageValue(CHECKPOINT_STORAGE_KEY)
+  return !stored.ok || Boolean(stored.value?.includes(JSON.stringify(projectId)))
 }
 
 export function createLocalCheckpoint(project: SavedProject, title = 'Checkpoint'): ProjectCheckpoint | null {

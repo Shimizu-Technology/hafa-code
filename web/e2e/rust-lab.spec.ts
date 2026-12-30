@@ -380,7 +380,12 @@ test.describe('with the real compiler @rust-toolchain', () => {
     const coach = await openCoach(page, /A value was used after it moved/)
     await expect(coach).toContainText('E0382')
     await expect(coach).toContainText('line 4')
-    await closeLearning(page)
+    // On a phone the coach covers the code, and its button goes to the line it is about.
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.getByRole('button', { name: 'Back to code' }).click()
+    await expect(page.locator('.monaco-editor .active-line-number')).toHaveText('4')
+    await expect.poll(() => page.evaluate(() => Boolean(document.activeElement?.closest('.monaco-editor')))).toBe(true)
+    await page.setViewportSize({ width: 1440, height: 900 })
 
     // Input is provided before the run.
     await setSource(page, 'use std::io;\nfn main() {\n    let mut name = String::new();\n    io::stdin().read_line(&mut name).unwrap();\n    println!("Hafa adai, {}!", name.trim());\n}\n')

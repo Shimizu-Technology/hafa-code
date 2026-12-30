@@ -1444,7 +1444,7 @@ export const LANGUAGE_GUIDES = {
   python: {
     kind: 'python',
     label: 'Python',
-    introduction: 'Whitespace-based syntax designed for clarity, with a large standard library and direct data structures.',
+    introduction: 'Reads almost like English. Spaces at the start of a line show which lines belong together.',
     topics: pythonTopics,
   },
   java: {

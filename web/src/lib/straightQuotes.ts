@@ -35,9 +35,15 @@ function closesText(line: string, index: number, quote: Quote, ends: Endings) {
   return !apostrophe && ends[''][index + 1] === 1
 }
 
+/** A curly quote that opens a word, as in "“hi” she said": text, however the line goes on. */
+const OPENS_WORD = /[\s"'([{][“‘][\p{L}\p{N}]/u
+
 /** A slash after one of these starts a pattern such as /“/; anywhere else it divides. */
 const BEFORE_PATTERN = /(?:^|[=(,:[!&|?{};+*%~^<>-]|\b(?:return|typeof|case))\s*$/
 const PATTERN = /\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\//y
+
+/** Far more patterns than anyone writes on one line. */
+const MOST_LOOKS = 100
 
 /**
  * Phones type curly quotes, which JavaScript doesn't accept around text. Only the quotes that open
@@ -51,9 +57,13 @@ export function straightenQuotes(source: string) {
   // Code inside a template's ${ }: how many { are open in each, from the outermost in.
   const inserts: number[] = []
   let open: Quote = ''
+  // Curly pairs open inside a string that began with a straight quote.
+  let inner: number | null = null
   return source.split('\n').map((line) => {
     let fixed = ''
     let ends: Endings | undefined
+    // Each look for a pattern's end can read the whole line.
+    let looks = 0
     for (let index = 0; index < line.length; index += 1) {
       const character = line[index]
       const pair = line.slice(index, index + 2)
@@ -85,7 +95,8 @@ export function straightenQuotes(source: string) {
       }
       if (!open && pair === '//') return fixed + line.slice(index)
       if (!open && pair === '/*') { comment = true; fixed += pair; index += 1; continue }
-      if (!open && character === '/' && BEFORE_PATTERN.test(line.slice(Math.max(0, index - 24), index))) {
+      if (!open && character === '/' && looks < MOST_LOOKS && BEFORE_PATTERN.test(line.slice(Math.max(0, index - 24), index))) {
+        looks += 1
         PATTERN.lastIndex = index
         const pattern = PATTERN.exec(line)?.[0]
         if (pattern) { fixed += pattern; index += pattern.length - 1; continue }
@@ -95,7 +106,14 @@ export function straightenQuotes(source: string) {
         fixed += character
       } else if (!open) {
         open = quote
+        inner = character === quote ? 0 : null
         fixed += quote
+      } else if (inner !== null && (ends ??= lineEndings(line))[quote][index + 1] && OPENS_WORD.test(line.slice(index - 1, index + 2))) {
+        inner += 1
+        fixed += character
+      } else if (inner && (character === '”' || character === '’') && ends?.[quote][index + 1]) {
+        inner -= 1
+        fixed += character
       } else if (character === quote || closesText(line, index, quote, ends ??= lineEndings(line))) {
         open = ''
         fixed += quote

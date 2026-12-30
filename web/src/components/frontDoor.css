@@ -395,7 +395,7 @@
   .code-field-numbers button::after { inset-block: 0; }
   .code-field-numbers button::before { inset-block: 8px; }
   /* Tight enough that the answer and its button fit under Run on a small phone. */
-  .door-chart .guam-chart { width: 270px; margin-bottom: -6px; }
+  .door-chart .guam-chart { width: 270px; margin-bottom: -10px; }
   .door-program { padding-top: 0; }
   .door-code-name { top: 0; line-height: 44px; }
   .door-actions { margin-top: 4px; }
@@ -411,17 +411,29 @@
   .door-bar .cloud-pill { display: block; min-width: 0; overflow: hidden; line-height: 38px; padding-block: 0; text-overflow: ellipsis; white-space: nowrap; }
 }
 
+/* The longest name, HTML/CSS/JS, leaves its arrow the same edge as the others. */
+@media (max-width: 430px) {
+  .door-language-name { gap: 4px; font-size: 1.0625rem; }
+}
+
+@media (max-width: 389px) {
+  .door-language-name svg { display: none; }
+}
+
 @media (max-width: 379px) {
   .front-door .door-about { font-size: 0.8125rem; }
   .front-door .door-languages li button { padding-inline: 12px; }
-  .door-language-name { font-size: 1.0625rem; }
-  .door-language-name svg { display: none; }
   .door-bar .door-brand { flex: 0 0 36px; width: 36px; gap: 36px; }
 }
 
-/* The narrowest phones: the answer stays right under Run, and the water has no room for the line. */
+/* The narrowest phones: a smaller island, so Run and what it says fit on the first screen. */
 @media (max-width: 349px) {
-  .front-door .door-about { position: relative; max-width: none; top: auto; left: auto; padding: 10px var(--door-edge) 0; background: var(--door-ink); color: var(--door-on-ink-muted); font-size: 0.8125rem; text-wrap: balance; }
+  .guam-chart { --chart-text: 1.85px; }
+  .chart-scale { display: none; }
+  .door-chart { padding-top: 54px; }
+  .door-chart .guam-chart { width: 190px; }
+  .front-door .welcome-hero h1 { top: 60px; font-size: 1.8125rem; }
+  .front-door .door-about { top: 126px; }
   .door-program { display: grid; }
   .door-actions { display: contents; }
   .door-program > .code-field { min-width: 0; }

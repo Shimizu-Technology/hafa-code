@@ -8,7 +8,7 @@ import type { ErrorCoachContext } from './lib/errorCoach'
 import { languageGuideFor } from './lib/languageGuides'
 import { practiceChallengeById, practiceChallengesFor } from './lib/practiceLab'
 import { completePracticeChallenge, completedPracticeChallengeIds, practiceChallengeIdForProject, preservePracticeConflictLinks } from './lib/practiceProgress'
-import { createConflictCopy, createProject } from './lib/projectStorage'
+import { createConflictCopy, createLocalCheckpoint, createProject, encodeProjectForShare } from './lib/projectStorage'
 import type { ProjectLibrary } from './lib/projectStorage'
 import type { RunnerOutcome } from './lib/runnerOutcome'
 import { api } from './lib/api'
@@ -209,13 +209,43 @@ describe('App language guide practice projects', () => {
     })
 
     it.each([
-      ['Open editor', ['Python Playground']], ['Open practice', ['Python Playground']], ['Open a new Ruby project', ['Ruby Playground']], ['Fix this one yourself', ['Fix the total']],
+      ['Open editor', ['Python Playground']], ['Open practice', ['Python Playground']], ['Open a new Ruby project', ['Ruby Playground']], ['Fix this one yourself', ['Fix the miles']],
     ])('leaves only the project "%s" opens', async (button, titles) => {
       vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
       render(<App />)
       await userEvent.setup().click(await screen.findByRole('button', { name: button }))
       expect(storedLibrary().projects.map(({ title }) => title)).toEqual(titles)
       expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe(titles[0])
+    })
+
+    it.each([
+      ['renamed', (starter: SavedProject) => ({ ...starter, title: 'My Ruby', updatedAt: new Date(Date.now() + 1_000).toISOString() })],
+      ['renamed, with a clock that is behind', (starter: SavedProject) => ({ ...starter, title: 'My Ruby', updatedAt: new Date(Date.now() - 60_000).toISOString() })],
+      ['edited and put back', (starter: SavedProject) => ({ ...starter, updatedAt: new Date(Date.now() + 1_000).toISOString() })],
+      ['saved as a checkpoint', (starter: SavedProject) => { createLocalCheckpoint(starter); return starter }],
+      ['opened', (starter: SavedProject) => { localStorage.removeItem('hafa-code-front-page'); return starter }],
+    ])('keeps the starter when another tab has %s it', async (_name, change) => {
+      vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+      render(<App />)
+      const button = await screen.findByRole('button', { name: 'Open editor' })
+      const { activeProjectId, projects: [starter] } = storedLibrary()
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId, projects: [change(starter)] }))
+      await userEvent.setup().click(button)
+      expect(storedLibrary().projects.map(({ id }) => id)).toContain(starter.id)
+      expect(storedLibrary().projects).toHaveLength(2)
+    })
+
+    it('opens About in a new tab when a shared project could not be saved', async () => {
+      const mine = createProject('ruby', 'Mine')
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: mine.id, projects: [mine] }))
+      window.history.replaceState(null, '', `/#project=${encodeProjectForShare(createProject('python', 'From a friend'))}`)
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+      render(<App />)
+      expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('From a friend')
+      const about = screen.getByRole<HTMLAnchorElement>('link', { name: 'About Hafa Code' })
+      about.addEventListener('click', (event) => event.preventDefault())
+      await userEvent.setup().click(about)
+      expect(about.target).toBe('_blank')
     })
 
     it('opens About in this tab only while this tab’s work is in storage', async () => {

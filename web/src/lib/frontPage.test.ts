@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import { forgetFrontPage, frontPageOnArrival } from './frontPage'
-import { createProject, encodeProjectForShare, loadProjectLibrary, saveProjectLibrary } from './projectStorage'
+import { createLocalCheckpoint, createProject, encodeProjectForShare, loadProjectLibrary, saveProjectLibrary } from './projectStorage'
 import { loadInitialLibraryWithSharedProject } from './workspace'
 
 function arrive(path: string) {
@@ -35,6 +35,26 @@ describe('who sees the front page', () => {
     const library = loadProjectLibrary()
     const [starter] = library.projects
     saveProjectLibrary({ ...library, projects: [{ ...starter, files: [{ ...starter.files[0], content: 'puts "mine"\n' }] }] })
+    expect(arrive('/')).toBe(false)
+  })
+
+  test('so does a starter that was only renamed, or edited and put back', () => {
+    expect(arrive('/')).toBe(true)
+    const library = loadProjectLibrary()
+    const [starter] = library.projects
+    saveProjectLibrary({ ...library, projects: [{ ...starter, title: 'My first one' }] })
+    expect(arrive('/')).toBe(false)
+
+    localStorage.clear()
+    expect(arrive('/')).toBe(true)
+    const [again] = loadProjectLibrary().projects
+    createLocalCheckpoint(again)
+    expect(arrive('/')).toBe(false)
+
+    localStorage.clear()
+    expect(arrive('/')).toBe(true)
+    const [restored] = loadProjectLibrary().projects
+    saveProjectLibrary({ activeProjectId: restored.id, projects: [{ ...restored, updatedAt: new Date(Date.now() + 1_000).toISOString() }] })
     expect(arrive('/')).toBe(false)
   })
 

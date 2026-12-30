@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
-import { PROJECT_KINDS, projectKindDefinition } from '../lib/codeRunner'
+import { PROJECT_KINDS, projectKindDefinition, type ProjectFile } from '../lib/codeRunner'
+import { routeWaitsForRun } from '../lib/finishedRoute'
 import { FIRST_PROGRAM } from '../lib/sailGuam'
 import { FrontDoor } from './FrontDoor'
 
@@ -10,7 +11,7 @@ const run = vi.hoisted(() => vi.fn())
 vi.mock('../hooks/useQuickRun', () => ({ useQuickRun: () => ({ run, warm: vi.fn() }) }))
 
 function calls(...legs: Array<[string, number]>) {
-  return { stdout: legs.map((leg) => `\u0001sail ${JSON.stringify(leg)}\n`).join(''), stderr: '' }
+  return { stdout: legs.map((leg) => `\u0001sail ${JSON.stringify(leg)}\n`).join(''), stderr: '', finished: true }
 }
 
 function open(returning = false) {
@@ -41,6 +42,33 @@ describe('FrontDoor', () => {
     const project = onOpenProject.mock.calls[0][0]
     expect(project).toMatchObject({ kind: 'web', entryPath: 'index.html', openPath: 'route.js' })
     expect(project.files[0].content).toContain('sail("south", 15)')
+  })
+
+  it.each([
+    ['ran to the end', calls(['west', 2]), false],
+    ['was stopped', { stdout: '', stderr: JSON.stringify({ message: 'interrupted' }), finished: true }, true],
+    ['printed too much', { stdout: '', stderr: 'too much', limited: true }, true],
+    ['asked for a wrong direction', calls(['up', 2]), true],
+    ['was cut short by leaving', { stdout: '', stderr: '' }, true],
+    ['never ran', null, true],
+  ])('a program that %s opens in the editor, and its preview waits for Run: %s', async (_name, result, waits) => {
+    const user = userEvent.setup()
+    const { onOpenProject } = open()
+    fireEvent.change(screen.getByLabelText(/^Your first program/), { target: { value: `sail("west", 2) // ${_name}` } })
+    if (result) {
+      run.mockResolvedValueOnce(result)
+      await user.click(screen.getByRole('button', { name: 'Run' }))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Run' }).getAttribute('aria-busy')).toBeNull())
+    }
+    await user.click(screen.getByRole('button', { name: 'Open editor' }))
+    const { files } = onOpenProject.mock.calls[0][0]
+    expect(routeWaitsForRun(files)).toBe(waits)
+    // Any change to the route waits too, whatever happened to its name or to the boat's file.
+    const [route, ...rest] = files
+    expect(routeWaitsForRun([{ ...route, content: `${route.content}while (true) {}` }, ...rest])).toBe(true)
+    expect(routeWaitsForRun([{ ...route, path: 'main.js' }, ...rest])).toBe(true)
+    expect(routeWaitsForRun([{ ...route, content: 'while (true) {}' }, ...rest.map((file: ProjectFile) => ({ ...file, content: '' }))])).toBe(true)
+    expect(routeWaitsForRun(projectKindDefinition('web').starterFiles)).toBe(false)
   })
 
   it('changes a picked number without typing', async () => {

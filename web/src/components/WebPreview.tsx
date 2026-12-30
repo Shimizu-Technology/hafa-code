@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Globe, RefreshCw } from 'lucide-react'
+import { Globe, Play, RefreshCw } from 'lucide-react'
 import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import { buildHtmlPreview, type ProjectFile } from '../lib/codeRunner'
 import { coachRunnerError, type ErrorCoachContext } from '../lib/errorCoach'
@@ -16,7 +16,16 @@ function isPreviewConsoleLevel(level: unknown): level is PreviewConsoleMessage['
   return level === 'log' || level === 'warn' || level === 'error'
 }
 
-export function WebPreview({ files, entryPath, onErrorAdviceChange }: { files: ProjectFile[]; entryPath: string; onErrorAdviceChange?: (context: ErrorCoachContext) => void }) {
+type WebPreviewProps = {
+  files: ProjectFile[]
+  entryPath: string
+  /** Read once, when the preview opens: show nothing until Run is pressed. */
+  waitForRun?: boolean
+  onErrorAdviceChange?: (context: ErrorCoachContext) => void
+}
+
+export function WebPreview({ files, entryPath, waitForRun = false, onErrorAdviceChange }: WebPreviewProps) {
+  const [waiting, setWaiting] = useState(waitForRun)
   const draftPreview = useMemo(() => buildHtmlPreview(files, entryPath), [entryPath, files])
   const [renderedPreview, setRenderedPreview] = useState(() => draftPreview)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
@@ -49,6 +58,7 @@ export function WebPreview({ files, entryPath, onErrorAdviceChange }: { files: P
   }, [])
 
   const refreshPreview = useCallback(() => {
+    setWaiting(false)
     setRenderedPreview(draftPreview)
     setConsoleMessages([])
     sendPreviewToFrame(draftPreview)
@@ -112,18 +122,24 @@ export function WebPreview({ files, entryPath, onErrorAdviceChange }: { files: P
           <h2><Globe size={18} aria-hidden="true" /> Preview</h2>
           <p className="helper-text">{previewIsStale ? 'You have changes the preview has not shown yet.' : 'Your page runs in a sandboxed frame.'}</p>
         </div>
-        <button className={previewIsStale ? 'primary' : 'secondary'} type="button" onClick={refreshPreview} data-hafa-run-button>
-          <RefreshCw size={16} aria-hidden="true" /> Refresh
+        <button className={waiting || previewIsStale ? 'primary' : 'secondary'} type="button" onClick={refreshPreview} data-hafa-run-button>
+          {waiting ? <><Play size={16} aria-hidden="true" /> Run</> : <><RefreshCw size={16} aria-hidden="true" /> Refresh</>}
         </button>
       </div>
-      <iframe
-        ref={iframeRef}
-        className={REPLAY_MASK_OUTPUT_CLASSES}
-        title="Web preview"
-        sandbox="allow-scripts"
-        referrerPolicy="no-referrer"
-        src={previewFrameUrl}
-      />
+      {waiting ? (
+        <div className="preview-waiting">
+          <p><strong>Press Run to start your page.</strong> It waits for you, in case a loop in it never ends.</p>
+        </div>
+      ) : (
+        <iframe
+          ref={iframeRef}
+          className={REPLAY_MASK_OUTPUT_CLASSES}
+          title="Web preview"
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
+          src={previewFrameUrl}
+        />
+      )}
       <div className="preview-console" aria-live="polite">
         <div className="preview-console-header">
           <span>Browser console</span>

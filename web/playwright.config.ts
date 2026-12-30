@@ -65,7 +65,8 @@ export default defineConfig({
       // The returning-user case also uses a seeded classroom persona.
       dependencies: parallelCI ? ['chromium'] : [],
       testMatch: productionFiles,
-      use: { ...desktop, baseURL: clerkWebUrl },
+      // The small headless browser CI uses elsewhere never brings a page back from memory.
+      use: { ...desktop, ...(browserName === 'chromium' ? { channel: 'chromium' } : {}), baseURL: clerkWebUrl },
     },
     ...(browserName === 'webkit' ? [{
       name: 'webkit-rust-build',

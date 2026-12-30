@@ -144,6 +144,7 @@ describe('reading the program', () => {
     expect(readSailCalls('hello\n\u0001sail ["west",3]\n')).toEqual({ legs: [{ direction: 'west', miles: 3 }], problem: null })
     expect(explainSailError(JSON.stringify({ name: 'ReferenceError', message: "'west' is not defined", stack: 'at <eval> (route.js:1)' }))).toBe('Line 1: Put quotes around west, like sail("west", 10).')
     expect(explainSailError(JSON.stringify({ name: 'ReferenceError', message: "'sale' is not defined", stack: 'at <eval> (route.js:2)' }))).toMatch(/^Line 2: “sale”/)
+    expect(explainSailError(JSON.stringify({ name: 'ReferenceError', message: "'Sail' is not defined", stack: 'at <eval> (route.js:1)' }))).toBe('Line 1: Use a small s: sail.')
     expect(explainSailError(JSON.stringify({ message: 'interrupted' }))).toContain('3 seconds')
   })
 

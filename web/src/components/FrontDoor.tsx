@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowRight, FlaskConical, Minus, Play, Plus } from 'lucide-react'
 import { PROJECT_KINDS, projectKindDefinition, type ProjectFile, type ProjectKind } from '../lib/codeRunner'
 import { coachRunnerError } from '../lib/errorCoach'
+import { rememberFinishedRoute } from '../lib/finishedRoute'
 import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import { LAB_DESTINATIONS, LAB_LINK_SUFFIX } from '../lib/labDestinations'
 import {
@@ -112,10 +113,11 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
     const slow = window.setTimeout(() => {
       if (current()) setReport({ tone: 'idle', title: 'Getting JavaScript ready…', detail: 'Only the first run takes this long.' })
     }, 900)
-    const { stdout, stderr, limited } = await run('route.js', sailProgram(source))
+    const { stdout, stderr, limited, finished } = await run('route.js', sailProgram(source))
     window.clearTimeout(slow)
     if (!current()) return
     const { legs, problem } = readSailCalls(stdout)
+    if (finished && !stderr && !problem) rememberFinishedRoute(source)
     const voyage = plotVoyage(legs)
     setReport({ tone: 'idle', title: 'Running your code…', detail: legs.length ? `${legs.length} ${legs.length === 1 ? 'command' : 'commands'} for the boat.` : ' ' })
     await chartRef.current?.sail(voyage.course)
@@ -254,7 +256,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
         <div className="door-coach-copy">
           <h2 id="door-coach-title">When it breaks, it tells you why.</h2>
           <p>Errors come with a plain explanation and what to check next.</p>
-          <button className="door-second" type="button" onClick={() => onOpenProject({ title: 'Fix the total', kind: 'python', files: [{ path: 'main.py', language: 'python', content: BUG_SOURCE }], entryPath: 'main.py', openPath: 'main.py' })}>Fix this one yourself</button>
+          <button className="door-second" type="button" onClick={() => onOpenProject({ title: 'Fix the miles', kind: 'python', files: [{ path: 'main.py', language: 'python', content: BUG_SOURCE }], entryPath: 'main.py', openPath: 'main.py' })}>Fix this one yourself</button>
         </div>
         <div className="door-coach-demo">
           <pre className="door-bug"><code>{BUG_SOURCE.trimEnd().split('\n').map((line, index) => (

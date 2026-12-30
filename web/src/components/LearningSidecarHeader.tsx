@@ -7,10 +7,12 @@ type LearningSidecarHeaderProps = {
   introduction?: string
   closeLabel: string
   onClose: () => void
+  /** On a phone the code may be on another tab, so going back to it is more than closing. */
+  onBackToCode: () => void
 }
 
 /** The top of the learning tools. On a phone they cover the code, so the button there says where it goes. */
-export function LearningSidecarHeader({ titleId, title, introduction, closeLabel, onClose }: LearningSidecarHeaderProps) {
+export function LearningSidecarHeader({ titleId, title, introduction, closeLabel, onClose, onBackToCode }: LearningSidecarHeaderProps) {
   const coversCode = useFullScreenSidecar()
   return (
     <header className="learning-sidecar-header">
@@ -21,7 +23,7 @@ export function LearningSidecarHeader({ titleId, title, introduction, closeLabel
         {introduction && <p>{introduction}</p>}
       </div>
       {coversCode ? (
-        <button className="secondary" type="button" onClick={onClose} data-modal-initial-focus>Back to code</button>
+        <button className="secondary" type="button" onClick={onBackToCode} data-modal-initial-focus>Back to code</button>
       ) : (
         <button className="ghost icon-button" type="button" onClick={onClose} aria-label={closeLabel} data-modal-initial-focus><X size={19} aria-hidden="true" /></button>
       )}

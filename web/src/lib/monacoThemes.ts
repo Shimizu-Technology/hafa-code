@@ -52,7 +52,7 @@ function themeFor(surface: string, raised: string): ThemeData {
     colors: {
       'editor.background': surface,
       'editor.foreground': '#e6ebf7',
-      'editorLineNumber.foreground': '#6d789a',
+      'editorLineNumber.foreground': '#8894b5',
       'editorLineNumber.activeForeground': '#e6ebf7',
       'editorCursor.foreground': '#ffd166',
       'editor.selectionBackground': '#7cc4ff40',

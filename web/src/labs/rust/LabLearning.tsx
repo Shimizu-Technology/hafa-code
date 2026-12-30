@@ -28,6 +28,7 @@ type LabLearningProps = {
   onTabChange: (tab: LabLearningTab) => void
   onTopicChange: (topic: RustGuideTopicId) => void
   onClose: () => void
+  onBackToCode: () => void
   onTryExample: (topic: RustGuideTopic) => void
   onStartChallenge: (challenge: RustChallenge) => void
 }
@@ -48,6 +49,7 @@ export function LabLearning({
   onTabChange,
   onTopicChange,
   onClose,
+  onBackToCode,
   onTryExample,
   onStartChallenge,
 }: LabLearningProps) {
@@ -79,6 +81,7 @@ export function LabLearning({
         introduction={tab === 'coach' ? undefined : 'Five short topics, five challenges, and coaching for rustc\'s error codes.'}
         closeLabel="Close Rust learning"
         onClose={onClose}
+        onBackToCode={onBackToCode}
       />
 
       <nav

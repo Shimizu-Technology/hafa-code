@@ -29,6 +29,8 @@ export interface LearningSidecarProps {
   open: boolean
   onActiveTabChange: (tab: LearningTab) => void
   onClose: () => void
+  /** The phone's "Back to code". */
+  onBackToCode: () => void
   onOpenGuideTopic: (topicId: string, kind: ProjectKind) => void
   onStartChallenge: (challenge: PracticeChallenge) => void
   onTryExample: (topic: LanguageGuideTopic, kind: ProjectKind) => void
@@ -51,6 +53,7 @@ export function LearningSidecar({
   open,
   onActiveTabChange,
   onClose,
+  onBackToCode,
   onOpenGuideTopic,
   onStartChallenge,
   onTryExample,
@@ -88,6 +91,7 @@ export function LearningSidecar({
         introduction={activeTab === 'coach' ? undefined : visibleGuide.introduction}
         closeLabel="Close learning sidecar"
         onClose={onClose}
+        onBackToCode={onBackToCode}
       />
 
       <nav

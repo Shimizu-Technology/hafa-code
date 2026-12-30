@@ -20,7 +20,8 @@ import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import { editorInsertsSpaces, editorTabSize, projectKindCanRun } from '../lib/languageRegistry'
 import { defineHafaEditorThemes, type HafaEditorTheme } from '../lib/monacoThemes'
 import type { RunnerOutcome } from '../lib/runnerOutcome'
-import type { ErrorCoachContext } from '../lib/errorCoach'
+import type { ErrorCoachContext, ErrorPlace } from '../lib/errorCoach'
+import { routeWaitsForRun } from '../lib/finishedRoute'
 import { focusOutside, focusRunControl, isApplePlatform } from '../lib/focusNavigation'
 import { emptyEntryHint, entryFileIsEmpty, formatFileLanguage, languageForFile, writeClipboardText } from '../lib/workspace'
 import { loadEditorRuntime, useEditorRuntime } from '../lib/editorRuntime'
@@ -41,6 +42,8 @@ type EditorWorkspaceProps = {
   runnerInstanceKey: string
   /** Goes up when a restore replaces the open project's text. */
   textRevision?: number
+  /** A line to show and put the cursor on. Each new object asks again. */
+  showPlace?: ErrorPlace | null
   onCreateFile: () => void
   onDeleteFile: (file: ProjectFile) => void
   onDuplicateFile: (file: ProjectFile) => void
@@ -88,6 +91,7 @@ export function EditorWorkspace({
   project,
   runnerInstanceKey,
   textRevision = 0,
+  showPlace = null,
   onCreateFile,
   onDeleteFile,
   onDuplicateFile,
@@ -107,6 +111,8 @@ export function EditorWorkspace({
   onRunnerComplete,
 }: EditorWorkspaceProps) {
   const monacoRef = useRef<Monaco | null>(null)
+  const editorRef = useRef<Parameters<OnMount>[0] | null>(null)
+  const shownPlaceRef = useRef<ErrorPlace | null>(null)
   const managedTypeScriptModelsRef = useRef(new Set<string>())
   const onRunShortcutRef = useRef(onRunShortcut)
   const copyResetRef = useRef<number | null>(null)
@@ -164,10 +170,31 @@ export function EditorWorkspace({
     managedTypeScriptModelsRef.current = nextUris
   }, [activeFile.path, project.files, project.kind, runnerInstanceKey])
 
+  const goToPlace = useCallback((place: ErrorPlace | null) => {
+    if (!place || place === shownPlaceRef.current || !editorRef.current) return
+    shownPlaceRef.current = place
+    // After the code is on screen again and a closing panel has given focus back.
+    window.requestAnimationFrame(() => {
+      const editor = editorRef.current
+      const model = editor?.getModel()
+      if (!editor || !model) return
+      const lineNumber = Math.min(place.line, model.getLineCount())
+      editor.layout()
+      editor.setPosition({ lineNumber, column: model.getLineFirstNonWhitespaceColumn(lineNumber) || 1 })
+      editor.revealLineInCenter(lineNumber)
+      editor.focus()
+    })
+  }, [])
+
+  // The file it is in is open by now: this runs after the editor has taken it.
+  useEffect(() => goToPlace(showPlace), [goToPlace, showPlace])
+
   const handleEditorMount: OnMount = (editor, monaco) => {
     monacoRef.current = monaco
+    editorRef.current = editor
     syncTypeScriptModels(monaco)
     handleMount(editor)
+    goToPlace(showPlace)
 
     // Tab indents code, so Escape then Tab (or Shift+Tab) is the way out for keyboard users.
     const escapeArmed = editor.createContextKey<boolean>('hafaEscapeArmed', false)
@@ -345,7 +372,7 @@ export function EditorWorkspace({
       </section>
 
       {project.kind === 'web'
-        ? <WebPreview key={runnerInstanceKey} files={project.files} entryPath={project.entryPath} onErrorAdviceChange={onErrorAdviceChange} />
+        ? <WebPreview key={runnerInstanceKey} files={project.files} entryPath={project.entryPath} waitForRun={routeWaitsForRun(project.files)} onErrorAdviceChange={onErrorAdviceChange} />
         : project.kind === 'sql'
           ? <SqlRunnerPanel key={runnerInstanceKey} project={project} entryFile={entryFile} onOpenFile={onOpenSqlFile} onRunCancel={onRunnerCancel} onRunStart={onRunnerStart} onRunComplete={onRunnerComplete} onErrorAdviceChange={onErrorAdviceChange} />
           : <RunnerPanel key={`${runnerInstanceKey}:${project.entryPath}`} project={project} entryFile={entryFile} onRunCancel={onRunnerCancel} onRunStart={onRunnerStart} onRunComplete={onRunnerComplete} onErrorAdviceChange={onErrorAdviceChange} />}

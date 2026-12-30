@@ -344,6 +344,7 @@ export function explainSailError(stderr: string): string {
   const at = line ? `Line ${line}: ` : ''
   const missing = message.match(/^'?([\w$]+)'? is not defined$/)
   const direction = missing?.[1].toLowerCase()
+  if (direction === 'sail') return `${at}Use a small s: sail.`
   if (direction && Object.hasOwn(DIRECTIONS, direction)) return `${at}Put quotes around ${direction}, like sail("${direction}", 10).`
   if (missing) return `${at}“${missing[1]}” isn’t a word this program knows. The one that moves the boat is sail.`
   if (name === 'SyntaxError') return `${at}something is missing or extra. Check the quotes, the comma and the brackets.`

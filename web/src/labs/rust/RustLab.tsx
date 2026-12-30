@@ -365,6 +365,15 @@ export function RustLab() {
     window.setTimeout(() => document.querySelector<HTMLElement>('.lab-app-bar .lab-wordmark')?.focus(), 0)
   }
 
+  /** On a phone, from the learning tools: to the code, at the line that failed when they were about that. */
+  const backToCode = () => {
+    const line = learningTab === 'coach' || phoneTab !== 'code' ? Number(coaching?.location?.match(/line (\d+)/)?.[1]) : 0
+    setLearningOpen(false)
+    setPhoneTab('code')
+    // Two frames: the code is on screen again, and the closing panel has given focus back.
+    if (line) window.requestAnimationFrame(() => window.requestAnimationFrame(() => editorRef.current?.focusLine(line)))
+  }
+
   const openLearning = (tab: LabLearningTab) => {
     setLearningTab(tab)
     setLearningOpen(true)
@@ -609,6 +618,7 @@ export function RustLab() {
           onTabChange={setLearningTab}
           onTopicChange={setTopicId}
           onClose={() => setLearningOpen(false)}
+          onBackToCode={backToCode}
           onTryExample={tryExample}
           onStartChallenge={startChallenge}
         />

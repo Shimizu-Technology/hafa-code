@@ -184,10 +184,6 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunStart, onRun
   }, [runner])
 
   useEffect(() => {
-    terminalScrollRef.current?.scrollTo({ top: terminalScrollRef.current.scrollHeight })
-  }, [terminal, awaitingInput])
-
-  useEffect(() => {
     if (awaitingInput) terminalInputRef.current?.focus()
   }, [awaitingInput])
 
@@ -433,6 +429,11 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunStart, onRun
         })
       : null
   ), [entryFile.path, project.kind, runState])
+
+  // Follow the newest line, except that an error starts with its explanation, at the top.
+  useEffect(() => {
+    terminalScrollRef.current?.scrollTo({ top: errorAdvice ? 0 : terminalScrollRef.current.scrollHeight })
+  }, [terminal, awaitingInput, errorAdvice])
 
   const headline = runState.status !== 'error' || runState.failurePhase === 'startup'
     ? null

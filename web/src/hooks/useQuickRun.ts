@@ -7,6 +7,8 @@ export interface QuickRunResult {
   stderr: string
   /** Stopped for printing too much. */
   limited?: boolean
+  /** The runner said the program was over. Not set when it was cut short from here. */
+  finished?: boolean
 }
 
 /** One-off JavaScript runs in the same sandboxed worker the workspace uses, with the same time limit. */
@@ -63,7 +65,7 @@ export function useQuickRun() {
         // JavaScript itself never loaded, and this worker would keep giving the same answer.
         fail()
       } else if (data.type === 'result') {
-        settle({ stdout: stdout || data.stdout || '', stderr: stderr || data.stderr || '' })
+        settle({ stdout: stdout || data.stdout || '', stderr: stderr || data.stderr || '', finished: true })
       }
     }
     cancelRef.current = () => settle({ stdout: '', stderr: '' })

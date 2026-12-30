@@ -144,6 +144,14 @@ function errorLocation(message: string, entryPath: string) {
   return entryPath || null
 }
 
+export interface ErrorPlace { path: string; line: number }
+
+/** The file and line that advice points at, when it names a line. */
+export function errorPlace(location: string | null | undefined): ErrorPlace | null {
+  const [, path, line] = location?.match(/^(.+) · line (\d+)$/) ?? []
+  return line ? { path, line: Number(line) } : null
+}
+
 export function coachRunnerError(kind: ProjectKind, entryPath: string, outcome: RunnerOutcome, source?: ErrorSourceLocation): ErrorCoachAdvice | null {
   if (outcome.status !== 'error' && outcome.status !== 'timeout') return null
   if (outcome.failurePhase === 'startup') {

@@ -27,7 +27,7 @@ export function LazyLearningSidecar(props: LearningSidecarProps) {
   // When the content replaces the skeleton, the panel is already on screen: skip its entrance.
   if (module) return <module.LearningSidecar {...props} entered={Boolean(skeleton)} returnFocusTo={skeleton?.opener} />
   if (!props.open) return null
-  return <LearningSidecarSkeleton failed={state === 'failed'} kind={props.kind} activeTab={props.activeTab} opener={skeleton?.opener ?? null} onClose={props.onClose} onRetry={retry} />
+  return <LearningSidecarSkeleton failed={state === 'failed'} kind={props.kind} activeTab={props.activeTab} opener={skeleton?.opener ?? null} onClose={props.onClose} onBackToCode={props.onBackToCode} onRetry={retry} />
 }
 
 const SKELETON_TABS = [
@@ -47,8 +47,9 @@ function LearningSidecarSkeleton({
   kind,
   opener,
   onClose,
+  onBackToCode,
   onRetry,
-}: Pick<LearningSidecarProps, 'activeTab' | 'kind' | 'onClose'> & { failed: boolean; opener: HTMLElement | null; onRetry: () => void }) {
+}: Pick<LearningSidecarProps, 'activeTab' | 'kind' | 'onClose' | 'onBackToCode'> & { failed: boolean; opener: HTMLElement | null; onRetry: () => void }) {
   const overlay = useOverlaySidecar()
   const dialogRef = useModalFocus<HTMLElement>(overlay, onClose, opener)
   const label = projectKindDefinition(kind).shortLabel
@@ -78,6 +79,7 @@ function LearningSidecarSkeleton({
         introduction="Guides, practice challenges, and error help for your project."
         closeLabel="Close learning sidecar"
         onClose={onClose}
+        onBackToCode={onBackToCode}
       />
 
       <div className="learning-sidecar-tabs" aria-hidden="true">

@@ -7,6 +7,9 @@ test.each([
   ['another call after it', 'sail("south”, 15); sail("west", 2)', 'sail("south", 15); sail("west", 2)'],
   ['single quotes', 'sail(‘south’, 15)', "sail('south', 15)"],
   ['curly quotes inside a string', 'print("she said “hi” to me")', 'print("she said “hi” to me")'],
+  ['curly quotes and a comment mark inside a string', 'print("“hi” /*")', 'print("“hi” /*")'],
+  ['curly quotes and slashes inside a string', 'print("see “hi” // ")', 'print("see “hi” // ")'],
+  ['a single-quoted string with curly quotes and a comment mark', "print('‘hi’ /*')", "print('‘hi’ /*')"],
   ['an apostrophe inside a string', 'print("Malesso’")', 'print("Malesso’")'],
   ['an apostrophe before a comment that has one', "print('I’m sailing') // don't", "print('I’m sailing') // don't"],
   ['a closing quote before a comment with an apostrophe', "sail('south’, 15) // don't", "sail('south', 15) // don't"],
@@ -34,4 +37,6 @@ test('keeps up with a very long line full of curly quotes', () => {
   expect(straightenQuotes(typed)).toBe(typed)
   const single = `print('${'I’m '.repeat(40_000)}')`
   expect(straightenQuotes(single)).toBe(single)
+  const patterns = '= /['.repeat(40_000)
+  expect(straightenQuotes(patterns)).toBe(patterns)
 })
