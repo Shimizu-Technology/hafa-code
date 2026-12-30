@@ -150,6 +150,37 @@ test('a checkpoint prompt closes when its project is deleted in the other tab, a
   expect(await contents(a)).toEqual(['# keep me'])
 })
 
+test('a share link that fails after its project was deleted in the other tab does not ask about the next one', async ({ page: a, context }) => {
+  await open(a)
+  await replaceText(a, '# keep me')
+  await add(a, 'JS', 'Goes away', '// goes')
+  const shared: string[] = []
+  let fail = () => {}
+  const failed = new Promise<void>((resolve) => { fail = resolve })
+  await a.route('**/api/v1/shares', async (route) => {
+    shared.push(route.request().postData() ?? '')
+    await failed
+    await route.abort()
+  })
+  await a.getByRole('button', { name: 'Share', exact: true }).click()
+  await a.getByRole('button', { name: 'Create share link' }).click()
+  await expect.poll(() => shared.length).toBe(1)
+
+  const b = await context.newPage()
+  await open(b, '/')
+  await b.getByRole('button', { name: 'More project actions' }).click()
+  await b.getByRole('button', { name: 'Delete' }).click()
+  await b.getByRole('alertdialog').getByRole('button', { name: 'Delete project' }).click()
+  await a.bringToFront()
+  await expect(a.getByText('“Goes away” is no longer open here, so nothing was changed.')).toBeVisible()
+  fail()
+  await a.waitForTimeout(500)
+  await expect(a.getByRole('dialog')).toHaveCount(0)
+  await a.getByRole('button', { name: 'Share', exact: true }).click()
+  await expect(a.getByRole('button', { name: 'Create share link' })).toBeEnabled()
+  expect(shared).toHaveLength(1)
+})
+
 test('a restored backup wins in both tabs, stays after the restoring tab is closed, and then nothing more is saved', async ({ page: a, context }) => {
   await open(a)
   await replaceText(a, '# version A')

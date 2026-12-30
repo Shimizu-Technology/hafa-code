@@ -419,7 +419,8 @@ describe('App language guide practice projects', () => {
           saveInAnotherTab(({ activeProjectId }) => ({ activeProjectId, projects: [other, mine, later] }))
           act(() => editorHarness.onChange?.('# typed here'))
           const titles = () => storedLibrary().projects.map(({ title }) => title).sort()
-          expect(titles()).toEqual(['Here since the start', 'Made in the other tab', 'Mine', 'Saved since'])
+          // The other tab took the first one off the list. This one still shows it, and does not put it back.
+          expect(titles()).toEqual(['Made in the other tab', 'Mine', 'Saved since'])
           const sidebar = document.querySelector('.sidebar-content')!.textContent
           expect(sidebar).toContain('Made in the other tab')
           expect(sidebar).toContain('Here since the start')
@@ -435,6 +436,46 @@ describe('App language guide practice projects', () => {
           rerender(<App />)
           expect(storedLibrary().projects[0].files[0].content).toBe('# typed in the other tab')
           await act(async () => {})
+        })
+
+        describe('and shows a cloud project left here after sign-out', () => {
+          const [left, mine] = [cloudProject('73', 'Left here'), createProject('python', 'Mine')]
+          const start = () => {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: '73', projects: [left, mine] }))
+            const { rerender } = render(<App />)
+            return () => {
+              authHarness.value = { ...authHarness.value, isLoading: false }
+              rerender(<App />)
+            }
+          }
+          const contents = () => storedLibrary().projects.map(({ files }) => files[0].content)
+
+          it.each([
+            ['an edit made', type('# typed in the other tab')],
+            ['its deletion', ({ projects }: ProjectLibrary) => ({ activeProjectId: mine.id, projects: projects.filter(({ id }) => id !== '73') })],
+          ])('keeps %s there when it turns out that nobody is signed in, and saves nothing', async (_name, change) => {
+            const nobodySignedIn = start()
+            saveInAnotherTab(change)
+            await heard()
+            const [before, saved] = [saves(), localStorage.getItem(STORAGE_KEY)]
+            nobodySignedIn()
+            await heard()
+            expect(saves()).toBe(before)
+            expect(localStorage.getItem(STORAGE_KEY)).toBe(saved)
+          })
+
+          it('has every letter in storage when it says so, also after the other tab changed the same project', async () => {
+            start()
+            saveInAnotherTab(type('# typed in the other tab'))
+            await heard()
+            act(() => editorHarness.onChange?.('# typed here'))
+            await act(() => new Promise((resolve) => { window.setTimeout(resolve) }))
+            act(() => editorHarness.onChange?.('# typed here, and on'))
+            expect(screen.getAllByText('Autosaved locally').length).toBeGreaterThan(0)
+            expect(contents().sort()).toEqual([mine.files[0].content, '# typed here, and on', '# typed in the other tab'].sort())
+            expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Left here Conflict Copy')
+            expect(screen.getByLabelText<HTMLTextAreaElement>('Code editor').value).toBe('# typed here, and on')
+          })
         })
       })
 
@@ -493,6 +534,25 @@ describe('App language guide practice projects', () => {
           await screen.findByLabelText('Share URL')
           await deleteElsewhere()
           expect(screen.getByLabelText<HTMLInputElement>('Share URL').value).toContain('#share=abc')
+        })
+
+        it.each([
+          ['fails', { data: null, error: 'Network error' }],
+          ['arrives', { data: { token: 'abc' }, error: null }],
+        ])('does not ask again when the link being made %s after that', async (_name, answer) => {
+          type Answer = Awaited<ReturnType<typeof api.createShare>>
+          let finish: (answer: Answer) => void = () => {}
+          const create = vi.spyOn(api, 'createShare').mockReturnValue(new Promise<Answer>((resolve) => { finish = resolve }))
+          const user = start()
+          await user.click(screen.getByRole('button', { name: 'Share' }))
+          await user.click(screen.getByRole('button', { name: 'Create share link' }))
+          await deleteElsewhere()
+          await act(async () => finish(answer as Answer))
+          expect(document.querySelector('.modal-sheet')).toBeNull()
+          expect(create).toHaveBeenCalledTimes(1)
+          // Sharing the next project starts from its own question.
+          await user.click(screen.getByRole('button', { name: 'Share' }))
+          expect(screen.getByRole('button', { name: 'Create share link' })).toBeTruthy()
         })
 
         it('says so when the file to rename was deleted there', async () => {

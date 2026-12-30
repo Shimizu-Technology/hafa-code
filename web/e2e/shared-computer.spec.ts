@@ -247,3 +247,51 @@ for (const closes of [true, false]) {
     await expect(editor(b)).toContainText('# typed while the other tab checks')
   })
 }
+
+for (const both of [false, true]) {
+  test(`a project left after sign-out keeps ${both ? 'both texts when both tabs type in it' : 'an edit from another tab'} while sign-in is checked, which then fails`, async ({ context, page: a }) => {
+    const title = `First student ${Date.now()}`
+    await serveClerk(context)
+    const student = await firstStudent(context, title)
+    await account(student, 'Sign out').click()
+    await expect(account(student, 'Sign in')).toBeVisible()
+    await student.close()
+    await open(a, '/')
+    await projects(a).getByRole('button', { name: new RegExp(title) }).click()
+
+    // This browser was signed in before, and the sign-in code takes a while.
+    await context.addCookies([{ name: '__client_uat', value: String(Math.floor(Date.now() / 1000)), url: test.info().project.use.baseURL! }])
+    let fail = () => {}
+    const failed = new Promise<void>((resolve) => { fail = resolve })
+    await context.route('**/assets/ClerkBridge-*.js', async (route) => { await failed; await route.abort() })
+    const b = await context.newPage()
+    await b.goto('/', { waitUntil: 'commit' })
+    await editor(b).waitFor()
+    await projects(b).getByRole('button', { name: new RegExp(title) }).click()
+    await expect(b.getByText('Checking your account').first()).toBeVisible()
+    await type(a, '// typed in the first tab')
+    if (both) {
+      await type(b, '// typed in the second tab')
+      await expect(b.getByText('Autosaved locally').first()).toBeVisible()
+      expect(await stored(b)).toContain('typed in the second tab')
+      await expect(b.getByLabel('Project name')).toHaveValue(`${title} Conflict Copy`)
+    }
+    await b.waitForTimeout(500)
+    const settled = await stored(a)
+    fail()
+    await expect(b.getByText('Checking your account')).toHaveCount(0)
+    await b.waitForTimeout(1_500)
+    expect(await stored(a)).toBe(settled)
+    expect(settled).toContain('typed in the first tab')
+    // Neither shows what was typed in the other one.
+    await expect(editor(b)).not.toContainText('typed in the first tab')
+    await expect(projects(a)).not.toContainText('Conflict Copy')
+    await b.close()
+    await a.reload()
+    await projects(a).getByRole('button', { name: new RegExp(`${title}(?! Conflict)`) }).click()
+    await expect(editor(a)).toContainText('typed in the first tab')
+    if (!both) return
+    await projects(a).getByRole('button', { name: /Conflict Copy/ }).click()
+    await expect(editor(a)).toContainText('typed in the second tab')
+  })
+}

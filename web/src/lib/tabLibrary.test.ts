@@ -82,7 +82,7 @@ function openTab(name: string, account?: number, checking = false) {
     nobodySignedIn() {
       checking = false
       own.signedOut(library, false)
-      tab.set(library)
+      tab.take(counted(() => own.sync(library, false)))
     },
     signOut() {
       account = undefined
@@ -244,12 +244,14 @@ test.each([['nobody signed in', false], ['sign-in still being checked in some of
   const random = (below: number) => (seed = (seed * 48_271) % 2_147_483_647) % below
   for (let game = 0; game < 300; game += 1) {
     localStorage.clear()
-    store(list(project('p0'), project('p1')))
+    // The last one was left here after sign-out.
+    store(list(project('p0'), project('p1'), cloud('73', 1)))
     const tabs = [openTab('a'), openTab('b', undefined, checking), openTab('c', undefined, checking)]
     const backups = [tabs[0].library]
-    if (checking) store({ ...stored(), projects: [...stored().projects, cloud('73', 1)] })
-    const lastTyped = new Map<string, string>()
+    const lastTyped = new Set<string>()
     const deleted = new Set<string>()
+    /** Text typed in the cloud project, and the tabs that may show it. */
+    const cloudText = new Map<string, Set<unknown>>()
     let made = 2
     for (let step = 0; step < 25; step += 1) {
       const tab = tabs[random(3)]
@@ -257,21 +259,24 @@ test.each([['nobody signed in', false], ['sign-in still being checked in some of
       const act = random(13)
       if (act < 5) {
         const text = `game ${game} step ${step}`
+        if (target.id === '73') cloudText.set(text, new Set([tab]))
         tab.type(target.id, text)
         lastTyped.delete(target.files[0].content)
-        lastTyped.set(text, text)
+        lastTyped.add(text)
       } else if (act === 5) tab.add(project(`p${made++}`))
       else if (act === 6 && tab.library.projects.length > 1) { deleted.add(target.files[0].content); tab.remove(target.id) }
       else if (act === 10) backups.push(tab.library)
       else if (act === 11) {
         tab.hear()
-        const before = texts(tab.library)
-        tab.restore(backups[random(backups.length)])
-        // What the backup replaced is gone on purpose.
+        const backup = backups[random(backups.length)]
+        // What the backup replaces is gone on purpose, and what it holds may show here. It replaces no cloud project.
+        const before = stored().projects.filter(({ id }) => id !== '73' && backup.projects.some((project) => project.id === id)).map(({ files }) => files[0].content)
+        tab.restore(backup)
         before.filter((text) => !texts(tab.library).includes(text)).forEach((text) => deleted.add(text))
-        texts(tab.library).forEach((text) => deleted.delete(text))
+        texts(tab.library).forEach((text) => { deleted.delete(text); cloudText.get(text)?.add(tab) })
       } else if (act === 12 && checking && step > 12) tab.nobodySignedIn()
       else tab.hear()
+      tabs.forEach((shown) => texts(shown.library).forEach((text) => expect(cloudText.get(text)?.has(shown) ?? true).toBe(true)))
     }
     for (let round = 0; round < 6; round += 1) tabs.forEach((tab) => tab.hear())
     const writes = tabs.reduce((sum, tab) => sum + tab.writes, 0)
@@ -279,11 +284,84 @@ test.each([['nobody signed in', false], ['sign-in still being checked in some of
     for (let round = 0; round < 3; round += 1) tabs.forEach((tab) => tab.hear())
     expect(tabs.reduce((sum, tab) => sum + tab.writes, 0)).toBe(writes)
     expect(localStorage.getItem(KEY)).toBe(settled)
-    const local = ({ projects }: ProjectLibrary) => texts({ activeProjectId: '', projects: projects.filter(({ id }) => id !== '73') })
-    tabs.forEach((tab) => expect(local(tab.library)).toEqual(local(stored())))
+    const apart = new Set(['73', ...stored().apart ?? []])
+    const shared = ({ projects }: ProjectLibrary) => texts({ activeProjectId: '', projects: projects.filter(({ id }) => !apart.has(id)) })
+    tabs.forEach((tab) => expect(shared(tab.library)).toEqual(shared(stored())))
     lastTyped.forEach((text) => { if (!deleted.has(text)) expect(texts(stored())).toContain(text) })
     expect(new Set(stored().projects.map(({ id }) => id)).size).toBe(stored().projects.length)
   }
+})
+
+describe('a cloud project left here after sign-out, shown in two tabs', () => {
+  const start = (checking: boolean) => {
+    store(list(cloud('73', 1), project('p')))
+    return [openTab('a'), openTab('b', undefined, checking)]
+  }
+
+  test.each([['hears of it', true], ['does not', false]])('keeps an edit made in one when the other learns that nobody is signed in and %s', (_name, hears) => {
+    const [a, b] = start(true)
+    a.type('73', 'typed in a')
+    if (hears) b.hear()
+    const { writes } = b
+    b.nobodySignedIn()
+    expect(b.writes).toBe(writes)
+    b.type('p', 'typed in b')
+    expect(texts(stored())).toEqual(['typed in a', 'typed in b'])
+    expect(texts(b.library)).toEqual(['cloud 73', 'typed in b'])
+  })
+
+  test.each([['', false], [', also when it typed elsewhere first', true]])('stays deleted when a tab that was checking sign-in learns that nobody is signed in%s', (_name, types) => {
+    const [a, b] = start(true)
+    a.remove('73')
+    b.hear()
+    if (types) b.type('p', 'typed in b')
+    expect(b.library.projects.map(({ id }) => id)).toContain('73')
+    b.nobodySignedIn()
+    expect(stored().projects.map(({ id }) => id)).toEqual(['p'])
+    expect(b.library.projects.map(({ id }) => id)).toEqual(['p'])
+  })
+
+  test.each([['nobody is signed in', false], ['the second still checks sign-in', true]])('keeps an edit whose tab was closed when the other types elsewhere, while %s', (_name, checking) => {
+    const [a, b] = start(checking)
+    a.type('73', 'typed in a')
+    b.type('p', 'typed in b')
+    expect(texts(stored())).toEqual(['typed in a', 'typed in b'])
+  })
+
+  test.each([
+    ['nobody is signed in', false, true], ['nobody is signed in, unheard', false, false],
+    ['the second still checks sign-in', true, true], ['the second still checks sign-in, unheard', true, false],
+  ])('keeps both texts when both type in it, the second in one Conflict Copy, while %s', (_name, checking, hears) => {
+    const [a, b] = start(checking)
+    a.type('73', 'typed in a')
+    if (hears) b.hear()
+    expect(b.type('73', 'typed in b')).toBe(true)
+    const copy = b.library.projects.find(({ files }) => files[0].content === 'typed in b')!
+    expect(copy.title).toBe('73 Conflict Copy')
+    b.type(copy.id, 'typed in b, and on')
+    if (checking) b.nobodySignedIn()
+    a.hear()
+    b.hear()
+    expect(b.copies).toBe(1)
+    expect(texts(stored())).toEqual(['p', 'typed in a', 'typed in b, and on'])
+    // Neither shows the text typed in the other one.
+    expect(texts(a.library)).toEqual(['p', 'typed in a'])
+    expect(texts(b.library)).toEqual(['cloud 73', 'p', 'typed in b, and on'])
+    expect(texts(openTab('later').library)).toEqual(['p', 'typed in a', 'typed in b, and on'])
+  })
+
+  test('puts an edit back that an older version of the site wrote over, or that was deleted unseen', () => {
+    const [a, b] = start(false)
+    const old = oldTab()
+    a.type('73', 'typed in a')
+    old.set(edit(old.library, 'p', 'typed in the old tab'))
+    a.hear()
+    expect(texts(stored())).toEqual(['typed in a', 'typed in the old tab'])
+    b.remove('73')
+    a.hear()
+    expect(texts(stored())).toEqual(['typed in a', 'typed in the old tab'])
+    expect(texts(b.library)).not.toContain('typed in a')
+  })
 })
 
 describe('a backup restored in one of two tabs', () => {
@@ -461,7 +539,8 @@ describe('a shared computer', () => {
     expect(texts(slow.library)).toEqual(['cloud 11', 'typed by the student'])
     slow.add(project('new'))
     expect(texts(slow.library)).toEqual(['cloud 11', 'new', 'typed by the student'])
-    expect(texts(stored())).toEqual(['cloud 11', 'cloud 12', 'new', 'typed by the student'])
+    // The student's save took 11 off the list, and this tab, which only shows it, does not put it back.
+    expect(texts(stored())).toEqual(['cloud 12', 'new', 'typed by the student'])
   })
 
   test('a tab that was signed out of a cloud project keeps the text it had when its owner goes on elsewhere', () => {

@@ -102,24 +102,32 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
   const apart = new Set(loaded?.apart)
   /** In storage, but not shown here. */
   let hidden: SavedProject[] = []
-  /** Cloud projects this tab holds and did not change, as another tab has saved them since. */
-  const savedSince = new Map<string, SavedProject>()
+  /** Cloud projects as this tab got them, before anything was typed in them here. */
+  const untouched = new Map(loaded?.projects.filter(({ id }) => isCloudProjectId(id)).map((project) => [project.id, project]))
+  /** Cloud projects this tab holds and did not change, as another tab has saved them since. Null when it took one off the list. */
+  const savedSince = new Map<string, SavedProject | null>()
   /** Storage lacks something this tab holds. */
   let behind = false
   /** This tab has just seen that nobody is signed in, which the list may not say yet. */
   let sawSignOut = false
   /** Sign-in is still being checked, so nobody can say yet whose the cloud projects are. */
   let checking = false
+  /** What the list says has to be judged again, though its text is the same. */
+  let lookAgain = false
   const versions = () => new Map(loaded?.projects.map(({ id, updatedAt }) => [id, updatedAt]))
   /** The version of each project this tab got from storage. Any other version was typed here. */
   const taken = versions()
   /** The version of each project that storage last held. */
   const stored = versions()
-  /** Every version this tab has seen, so that an old one coming back is not taken for news. */
+  /** Every version this tab has seen, so that an old one coming back is not taken for news. A cloud version it never showed is not among them. */
   const known = new Map(loaded?.projects.map(({ id, updatedAt }) => [id, new Set([updatedAt])]))
 
-  const know = ({ id, updatedAt }: SavedProject) => {
+  const typedInCloud = ({ id, updatedAt }: SavedProject) => untouched.has(id) && untouched.get(id)!.updatedAt !== updatedAt
+
+  const know = (project: SavedProject) => {
+    const { id, updatedAt } = project
     stored.set(id, updatedAt)
+    if (savedSince.get(id) === project) return
     const seenVersions = known.get(id)
     if (seenVersions) seenVersions.add(updatedAt)
     else known.set(id, new Set([updatedAt]))
@@ -140,7 +148,7 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
 
   const writeAsGuest = (library: ProjectLibrary, extra: readonly SavedProject[]) => {
     const held = new Set(library.projects.map(({ id }) => id))
-    const projects = [...library.projects.map((project) => savedSince.get(project.id) ?? project), ...extra.filter(({ id }) => !held.has(id))]
+    const projects = [...library.projects.flatMap((project) => savedSince.has(project.id) ? savedSince.get(project.id) ?? [] : project), ...extra.filter(({ id }) => !held.has(id))]
     const others = Object.entries(tabs).filter(([name]) => name !== tab)
     const nextTabs = Object.fromEntries([...others.slice(1 - MOST_TABS), [tab, writes + 1]])
     const kept = projects.filter(({ id }) => apart.has(id)).map(({ id }) => id)
@@ -163,7 +171,9 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
   const merge = (library: ProjectLibrary): Omit<SyncResult, 'saved' | 'failed'> => {
     const same = { library, copies: new Map<string, string>(), removed: [] }
     const now = read()
-    if (!now.ok || now.raw === seen) return { ...same, behind }
+    const typedOnTop = savedSince.size > 0 && library.projects.some((project) => savedSince.has(project.id) && typedInCloud(project))
+    if (!now.ok || (now.raw === seen && !lookAgain && !typedOnTop)) return { ...same, behind }
+    lookAgain = false
     const list = parse(now.raw)
     seen = now.raw
     // Someone cleared the browser's data. It stays cleared until this tab has something new to save.
@@ -203,9 +213,17 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
 
       if (!other) {
         if (isCloudProjectId(mine.id)) {
-          if (checking) return [mine]
           const someoneElses = typeof list.account === 'number' && mine.owner && mine.owner.id !== list.account
-          if (!someoneElses && (!stored.has(mine.id) || taken.get(mine.id) !== mine.updatedAt || pending.has(mine.id))) return [mine]
+          const typed = typedInCloud(mine)
+          if (typed && !someoneElses) {
+            behind = true
+            return [mine]
+          }
+          if (!someoneElses && (!stored.has(mine.id) || !untouched.has(mine.id) || pending.has(mine.id))) return [mine]
+          if (checking) {
+            if (!typed) savedSince.set(mine.id, null)
+            return [mine]
+          }
           removed.push(mine)
           return []
         }
@@ -222,8 +240,25 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
 
       // As they always have, a signed-out tab's cloud projects stay as they were when it opened or signed out.
       if (isCloudProjectId(mine.id)) {
-        if (other.updatedAt !== mine.updatedAt && taken.get(mine.id) === mine.updatedAt) savedSince.set(mine.id, other)
-        return [mine]
+        const before = untouched.get(mine.id)
+        if (other.updatedAt === mine.updatedAt || !before) return [mine]
+        if (!typedInCloud(mine)) {
+          savedSince.set(mine.id, other)
+          return [mine]
+        }
+        const matches = (project: SavedProject) => other.title === project.title && sameProjectContent(other, project)
+        if (matches(mine)) return [mine]
+        if (known.get(mine.id)?.has(other.updatedAt) || matches(before)) {
+          behind = true
+          return [mine]
+        }
+        // Both changed it. The text from here gets a project of its own, which other open tabs do not show.
+        const copy = createConflictCopy(mine)
+        copies.set(mine.id, copy.id)
+        apart.add(copy.id)
+        savedSince.set(mine.id, other)
+        behind = true
+        return [copy, before]
       }
       if (other.updatedAt === mine.updatedAt) return [mine]
       if (known.get(mine.id)?.has(other.updatedAt)) return keep(mine)
@@ -273,7 +308,8 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
       // Cloud projects this tab does not hold leave the list, as they always have: a tab opened next must not show
       // them. Only someone's own change here does that, not an answer to another tab.
       const extra = checking || !hasNews ? hidden : hidden.filter(({ id }) => !isCloudProjectId(id))
-      if (hasNews && !checking) savedSince.clear()
+      // An account keeps its own newer text. What a guest typed is nowhere else.
+      if (hasNews && !checking && account !== undefined) savedSince.clear()
       const saved = writeAsGuest(result.library, extra)
       if (saved) hidden = extra
       return { ...result, saved, behind: !saved, failed: !saved }
@@ -281,15 +317,15 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
 
     /**
      * Puts back what a tab that does not merge has overwritten. It leaves the open project alone, takes
-     * no cloud project out of the list, adds none and changes none.
+     * no cloud project out of the list, and adds or changes only one that was typed in here.
      */
     putBack(library: ProjectLibrary): SyncResult {
       const current = parse(read().raw)
       if (!current) return { library, copies: new Map(), removed: [], behind: false, saved: false, failed: false }
       const result = merge(library)
       const inStorage = new Map(current.projects.map(({ id, updatedAt }) => [id, updatedAt]))
-      const projects = result.library.projects.filter(({ id }) => !isCloudProjectId(id) || inStorage.has(id))
-      if (projects.every(({ id, updatedAt }) => isCloudProjectId(id) || inStorage.get(id) === updatedAt)) return { ...result, behind: false, saved: true, failed: false }
+      const projects = result.library.projects.filter((project) => !isCloudProjectId(project.id) || inStorage.has(project.id) || typedInCloud(project))
+      if (projects.every(({ id, updatedAt }) => savedSince.has(id) || inStorage.get(id) === updatedAt)) return { ...result, behind: false, saved: true, failed: false }
       const saved = writeAsGuest({ activeProjectId: current.activeProjectId, projects }, hidden)
       return { ...result, saved, behind: !saved, failed: !saved }
     },
@@ -297,23 +333,32 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
     /** Signed in: the cloud settles what tabs do, so the list is written as it is. */
     saveForAccount(library: ProjectLibrary, user: number | true) {
       account = user
+      savedSince.clear()
       library.projects.forEach(({ id }) => { if (!isCloudProjectId(id)) apart.add(id) })
       const kept = library.projects.filter(({ id }) => apart.has(id)).map(({ id }) => id)
       return write({ ...library, account, ...(kept.length > 0 ? { apart: kept } : {}) })
     },
 
-    /** Nobody is signed in any more. Nothing this tab shows was typed in it as a guest. */
+    /** Nobody is signed in. If someone was, nothing this tab shows was typed in it as a guest. */
     signedOut(library: ProjectLibrary, wasSignedIn: boolean) {
       account = undefined
       sawSignOut = true
       checking = false
-      if (wasSignedIn) library.projects.forEach(({ id, updatedAt }) => taken.set(id, updatedAt))
+      lookAgain = true
+      if (!wasSignedIn) return
+      library.projects.forEach((project) => {
+        taken.set(project.id, project.updatedAt)
+        if (isCloudProjectId(project.id)) untouched.set(project.id, project)
+      })
     },
 
     /** Something else in this tab wrote the list. */
     wroteElsewhere(library: ProjectLibrary) {
       seen = read().raw
-      library.projects.forEach(know)
+      library.projects.forEach((project) => {
+        know(project)
+        if (isCloudProjectId(project.id) && !untouched.has(project.id)) untouched.set(project.id, project)
+      })
     },
   }
 }

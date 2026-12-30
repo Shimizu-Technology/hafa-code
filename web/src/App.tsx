@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { flushSync } from 'react-dom'
 import {
   Bug,
@@ -358,12 +358,11 @@ export default function App() {
     setFileDialog(null)
     setFileDialogError('')
   })
-  // Each time Share opens or closes, earlier share requests become stale.
+  // Each time Share opens or closes, however it closes, earlier share requests become stale.
   const shareSessionRef = useRef(0)
-  const closeShareDialog = useCallback(() => {
-    shareSessionRef.current += 1
-    setShareDialog(null)
-  }, [])
+  const shareIsOpen = Boolean(shareDialog)
+  useLayoutEffect(() => { shareSessionRef.current += 1 }, [shareIsOpen])
+  const closeShareDialog = useCallback(() => setShareDialog(null), [])
   const shareDialogRef = useModalFocus<HTMLElement>(Boolean(shareDialog), closeShareDialog)
   const workspaceTransferDialogRef = useModalFocus<HTMLElement>(workspaceTransferOpen, () => setWorkspaceTransferOpen(false))
   const orgDialogRef = useModalFocus<HTMLElement>(orgCreateOpen, () => setOrgCreateOpen(false))
@@ -733,7 +732,8 @@ export default function App() {
       return false
     }
     if (mode === 'guest' && previousMode !== 'guest') tabLibrary.signedOut(current, previousMode === 'account')
-    const hasNews = previousMode !== mode || current !== settledLibraryRef.current
+    // Learning that nobody is signed in is no reason to save. The first save and one that failed start from null.
+    const hasNews = previousMode === 'account' || current !== settledLibraryRef.current
     const result = tabLibrary.sync(current, hasNews, mode === 'waiting')
     takeSyncResult(current, result)
     if (hasNews || result.copies.size > 0) setLocalBackupAvailable(result.saved)
@@ -1992,7 +1992,6 @@ export default function App() {
       setNotice('External snapshot sharing is disabled for classroom projects. Use Teacher only or Class visibility instead.')
       return
     }
-    shareSessionRef.current += 1
     setShareDialog({ stage: 'confirm', creating: false })
   }
 
