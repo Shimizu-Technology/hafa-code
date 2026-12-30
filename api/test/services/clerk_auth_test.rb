@@ -8,15 +8,16 @@ class ClerkAuthTest < ActiveSupport::TestCase
     @key = OpenSSL::PKey::RSA.generate(2048)
     # Clerk's key set arrives as parsed JSON, with string keys.
     @jwks = JSON.parse({ keys: [ JWT::JWK.new(@key, kid: "key-1", use: "sig", alg: "RS256").export ] }.to_json)
-    @issuer_before = ENV["CLERK_ISSUER"]
+    @env_before = ENV.to_h.slice("CLERK_ISSUER", "CLERK_AUDIENCE")
     ENV["CLERK_ISSUER"] = ISSUER
+    ENV.delete("CLERK_AUDIENCE")
     @cache_before = Rails.cache
     Rails.cache = ActiveSupport::Cache::MemoryStore.new
     Rails.cache.write(ClerkAuth::JWKS_CACHE_KEY, @jwks)
   end
 
   teardown do
-    ENV["CLERK_ISSUER"] = @issuer_before
+    %w[CLERK_ISSUER CLERK_AUDIENCE].each { |name| ENV[name] = @env_before[name] }
     Rails.cache = @cache_before
   end
 
@@ -32,14 +33,18 @@ class ClerkAuthTest < ActiveSupport::TestCase
     assert_nil verify("not-a-token")
   end
 
+  test "rejects the right key used with another algorithm" do
+    assert_nil verify(token(algorithm: "RS512"))
+  end
+
   private
 
   def claims(**changes)
     { sub: "user_1", iss: ISSUER, exp: 5.minutes.from_now.to_i }.merge(changes)
   end
 
-  def token(key: @key, **changes)
-    JWT.encode(claims(**changes), key, "RS256", { kid: "key-1" })
+  def token(key: @key, algorithm: "RS256", **changes)
+    JWT.encode(claims(**changes), key, algorithm, { kid: "key-1" })
   end
 
   def verify(token)
