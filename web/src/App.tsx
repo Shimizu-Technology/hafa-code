@@ -154,6 +154,7 @@ import {
 
 type CloudSaveStatus = 'pending' | 'saving' | 'saved' | 'offline' | 'failed' | 'conflict'
 
+const versionKey = (project: SavedProject) => `${project.id}@${project.lockVersion}`
 const CLOUD_SAVE_RETRY_DELAYS = [1_500, 3_000, 6_000]
 /** Matches --surface-page so the browser chrome blends with the app. */
 
@@ -237,6 +238,8 @@ export default function App() {
   const replacingCloudIdRef = useRef(false)
   /** Local IDs that a first cloud save replaced, for edits made before the page has caught up. */
   const replacedProjectIdsRef = useRef(new Map<string, string>())
+  /** Project versions the server refused, and the conflict copy that took over their text. */
+  const refusedVersionsRef = useRef(new Map<string, string>())
   const suppressNextCloudLoadNoticeRef = useRef(false)
   const acceptingInvitationTokenRef = useRef<string | null>(null)
   const libraryRef = useRef(library)
@@ -468,6 +471,13 @@ export default function App() {
 
     const projectToSave = libraryRef.current.projects.find((candidate) => candidate.id === projectId)
     if (!projectToSave || (projectToSave.owner && projectToSave.owner.id !== user?.id)) return
+    // The cloud has this version already. Letters typed during a refused save queue another one, and
+    // sending the other tab's version back would get that tab refused in turn.
+    if (syncedProjectVersionsRef.current.get(projectId) === projectToSave.updatedAt) {
+      clearProjectPendingCloudSync(projectId)
+      updateCloudSaveStatus(projectId, 'saved')
+      return
+    }
 
     updateCloudSaveStatus(projectId, 'saving')
 
@@ -484,19 +494,27 @@ export default function App() {
         const serverProject = res.conflictProject
         if (serverProject) {
           const conflictCopy = createConflictCopy(projectToSave)
-          const currentLibrary = libraryRef.current
           preservePracticeConflictLinks(projectId, conflictCopy.id, serverProject.id)
-          if (currentLibrary.activeProjectId === projectId) clearPendingPracticeCheck()
-          const nextLibrary = {
-            activeProjectId: currentLibrary.activeProjectId === projectId ? conflictCopy.id : currentLibrary.activeProjectId,
-            projects: [
-              conflictCopy,
-              ...currentLibrary.projects.map((candidate) => candidate.id === projectId ? serverProject : candidate),
-            ],
+          if (libraryRef.current.activeProjectId === projectId) clearPendingPracticeCheck()
+          // The copy takes the learner's newest text, not the text that was sent, and it takes over the
+          // open editor. Letters typed before it is drawn follow it there.
+          refusedVersionsRef.current.set(versionKey(projectToSave), conflictCopy.id)
+          setRunnerInstanceKeys((current) => remapRunnerInstanceKey(current, projectId, conflictCopy.id))
+          const applyConflict = (current: ProjectLibrary): ProjectLibrary => {
+            const newest = current.projects.find((candidate) => candidate.id === projectId) ?? projectToSave
+            // Its own time of change, so the copy's first save can tell if letters came after it.
+            const { updatedAt } = newest
+            const { id, createdAt } = conflictCopy
+            return {
+              activeProjectId: current.activeProjectId === projectId ? conflictCopy.id : current.activeProjectId,
+              projects: [
+                { ...createConflictCopy(newest), id, createdAt, updatedAt },
+                ...current.projects.map((candidate) => candidate.id === projectId ? serverProject : candidate),
+              ],
+            }
           }
-          libraryRef.current = nextLibrary
-          setLibrary(nextLibrary)
-          if (currentLibrary.activeProjectId === projectId) setActivePath(conflictCopy.files[0].path)
+          libraryRef.current = applyConflict(libraryRef.current)
+          setLibrary(applyConflict)
           clearProjectPendingCloudSync(projectId)
           syncedProjectVersionsRef.current.set(serverProject.id, serverProject.updatedAt)
           markProjectPendingCloudSync(conflictCopy.id, conflictCopy.updatedAt)
@@ -1558,9 +1576,9 @@ export default function App() {
     if (restoreRef.current.projectId === project.id && restoreRef.current.count !== textRevision) return
     const updatedAt = new Date().toISOString()
     setLibrary((current) => {
-      const projectId = current.projects.some((candidate) => candidate.id === project.id)
-        ? project.id
-        : replacedProjectIdsRef.current.get(project.id)
+      const has = (id: string | undefined) => current.projects.some((candidate) => candidate.id === id)
+      const conflictCopyId = refusedVersionsRef.current.get(versionKey(project))
+      const projectId = has(conflictCopyId) ? conflictCopyId : has(project.id) ? project.id : replacedProjectIdsRef.current.get(project.id)
       // Text from elsewhere (a restored checkpoint, for one) that the editor had not shown yet wins
       // over a letter typed on the text it replaced.
       const file = current.projects.find((candidate) => candidate.id === projectId)?.files.find((candidate) => candidate.path === activeFile.path)
