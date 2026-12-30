@@ -1,0 +1,186 @@
+import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+
+/**
+ * One classroom computer, two students, two tabs. Runs against the production build with a stand-in for
+ * Clerk that hands out Rails' test-only tokens and, like Clerk, tells other open tabs about a change.
+ */
+const CLERK_HOST = 'hafa-e2e.clerk.accounts.dev'
+const FIRST = '91002'
+const SECOND = '91003'
+
+const STUB_CLERK_SCRIPT = `(() => {
+  const KEY = 'e2e-stub-clerk-persona'
+  const listeners = new Set()
+  const resources = () => {
+    const persona = localStorage.getItem(KEY)
+    const user = persona ? { id: 'user_e2e_' + persona, firstName: 'Test', lastName: 'Student', fullName: 'Test Student', primaryEmailAddress: { emailAddress: persona + '@example.test' }, emailAddresses: [] } : null
+    const session = persona ? { id: 'sess_e2e_' + persona, status: 'active', user, lastActiveToken: { jwt: { claims: { sub: 'user_e2e_' + persona, sid: 'sess_e2e_' + persona } } }, getToken: async () => 'test_token_' + persona } : null
+    const sessions = session ? [session] : []
+    return { client: { sessions, signedInSessions: sessions, activeSessions: sessions, lastActiveSessionId: session ? session.id : null }, session, user, organization: null }
+  }
+  const update = () => {
+    const next = resources()
+    Object.assign(window.Clerk, next)
+    listeners.forEach((listener) => listener(next))
+  }
+  const become = (persona) => {
+    if (persona) localStorage.setItem(KEY, persona)
+    else localStorage.removeItem(KEY)
+    document.cookie = '__client_uat=' + (persona ? Math.floor(Date.now() / 1000) : 0) + '; path=/'
+    update()
+  }
+  window.addEventListener('storage', (event) => { if (event.key === KEY) update() })
+  window.Clerk = {
+    loaded: false,
+    status: 'loading',
+    version: '5.0.0-hafa-e2e-stub',
+    ...resources(),
+    async load() { this.loaded = true; this.status = 'ready' },
+    on(event, handler, options) { if (event === 'status' && options && options.notify) handler(this.status) },
+    off() {},
+    addListener(listener) {
+      listeners.add(listener)
+      listener(resources())
+      return () => listeners.delete(listener)
+    },
+    openSignIn() {},
+    openSignUp() {},
+    mountUserButton(node) {
+      node.innerHTML = '<button type="button">Sign out</button><button type="button">Switch student</button>'
+      node.children[0].onclick = () => become(null)
+      node.children[1].onclick = () => become('${SECOND}')
+    },
+    unmountUserButton(node) { node.innerHTML = '' },
+    __unstable__updateProps() {},
+  }
+})()`
+
+test.use({ serviceWorkers: 'block', viewport: { width: 1280, height: 800 } })
+test.setTimeout(60_000)
+
+const editor = (page: Page) => page.locator('.editor-panel .monaco-editor .view-lines')
+const projects = (page: Page) => page.locator('.sidebar-content')
+const account = (page: Page, name: string) => page.locator('.app-bar').getByRole('button', { name, exact: true })
+const stored = (page: Page) => page.evaluate(() => localStorage.getItem('hafa-code-projects-v2') ?? '')
+
+async function serveClerk(context: BrowserContext) {
+  await context.route(`https://${CLERK_HOST}/**`, (route) => route.fulfill(route.request().url().includes('/npm/@clerk/clerk-js@')
+    ? { status: 200, contentType: 'application/javascript', headers: { 'Access-Control-Allow-Origin': '*' }, body: STUB_CLERK_SCRIPT }
+    : { status: 404, headers: { 'Access-Control-Allow-Origin': '*' }, body: '' }))
+}
+
+async function open(page: Page, address = '/?lang=python') {
+  await page.goto(address)
+  await editor(page).waitFor()
+}
+
+async function type(page: Page, value: string) {
+  await page.bringToFront()
+  await editor(page).click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.type(value)
+  await expect(editor(page)).toContainText(value)
+}
+
+/** The first student signs in on a new page and makes one project of their own, saved to their account. */
+async function firstStudent(context: BrowserContext, title: string) {
+  const page = await context.newPage()
+  await context.addCookies([{ name: '__client_uat', value: String(Math.floor(Date.now() / 1000)), url: test.info().project.use.baseURL! }])
+  await page.addInitScript((persona) => {
+    if (!sessionStorage.getItem('signed-in-once')) localStorage.setItem('e2e-stub-clerk-persona', persona)
+    sessionStorage.setItem('signed-in-once', '1')
+  }, FIRST)
+  await open(page, '/')
+  await expect(account(page, 'Sign out')).toBeVisible()
+  await projects(page).getByRole('button', { name: 'JS', exact: true }).click()
+  await page.getByLabel('Project name').fill(title)
+  await type(page, '// private to the first student')
+  await expect(page.getByText('Saved to cloud + local backup')).toBeVisible({ timeout: 15_000 })
+  return page
+}
+
+/** Nothing of the first student's shows in this tab. */
+async function expectNoTrace(page: Page, title: string) {
+  await expect(projects(page)).not.toContainText(title)
+  await expect(editor(page)).not.toContainText('private to the first student')
+}
+
+for (const guestLast of [true, false]) {
+  test(`a signed-out tab never shows a signed-in student's work, ${guestLast ? 'signed-out' : 'signed-in'} tab saving last`, async ({ context, page: guest }) => {
+    const title = `First student ${Date.now()}`
+    await serveClerk(context)
+    await open(guest)
+    await type(guest, '# nobody signed in')
+    const student = await firstStudent(context, title)
+    await expectNoTrace(guest, title)
+
+    if (guestLast) {
+      await type(student, '// private to the first student, last')
+      await type(guest, '# typed after')
+    } else {
+      await type(guest, '# typed before')
+      await type(student, '// private to the first student, last')
+      await expect(student.getByText('Saved to cloud + local backup')).toBeVisible({ timeout: 15_000 })
+    }
+    await expectNoTrace(guest, title)
+
+    await student.bringToFront()
+    await account(student, 'Sign out').click()
+    await expect(account(student, 'Sign in')).toBeVisible()
+    await student.close()
+    await expectNoTrace(guest, title)
+    await type(guest, '# the next student')
+    await expectNoTrace(guest, title)
+    // As before this change: the open tab's save leaves nothing of the first student's cloud work here.
+    expect(await stored(guest)).not.toContain('private to the first student')
+    const next = await context.newPage()
+    await open(next, '/')
+    await expectNoTrace(next, title)
+  })
+
+  test(`when another student takes over in one tab, ${guestLast ? 'the other' : 'that'} tab saving last, neither shows the first one's work`, async ({ context, page: guest }) => {
+    const title = `First student ${Date.now()}`
+    await serveClerk(context)
+    await open(guest)
+    const student = await firstStudent(context, title)
+    const classmates = student.waitForResponse((response) => response.url().includes('/api/v1/projects?') && response.request().method() === 'GET')
+    await account(student, 'Switch student').click()
+    await classmates
+    await expect(projects(student)).not.toContainText(title)
+
+    const own = () => type(student, '# second student')
+    const other = () => type(guest, '# nobody signed in')
+    await projects(student).getByRole('button', { name: 'Python', exact: true }).click()
+    if (guestLast) { await own(); await other() } else { await other(); await own() }
+    await expectNoTrace(guest, title)
+    await expectNoTrace(student, title)
+    expect(await stored(guest)).not.toContain('private to the first student')
+    await student.reload()
+    await expect(account(student, 'Sign out')).toBeVisible()
+    await expectNoTrace(student, title)
+  })
+}
+
+test('two tabs signed in as one student both leave the account, and neither brings its work back', async ({ context, page: guest }) => {
+  const title = `First student ${Date.now()}`
+  await serveClerk(context)
+  await open(guest)
+  const first = await firstStudent(context, title)
+  const second = await context.newPage()
+  await open(second, '/')
+  await expect(account(second, 'Sign out')).toBeVisible()
+  await expect(projects(second)).toContainText(title)
+  await first.bringToFront()
+  await account(first, 'Sign out').click()
+  await expect(account(second, 'Sign in')).toBeVisible()
+  // The next person types in the tab that never signed in. Both others let the project go.
+  await type(guest, '# the next student')
+  await expectNoTrace(first, title)
+  await expectNoTrace(second, title)
+  await projects(second).getByRole('button', { name: 'Ruby', exact: true }).click()
+  await type(second, '# typed in the second tab')
+  await expect(projects(guest)).toContainText('Ruby')
+  for (const page of [guest, first, second]) await expectNoTrace(page, title)
+  expect(await stored(guest)).not.toContain('private to the first student')
+})

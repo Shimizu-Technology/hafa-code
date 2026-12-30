@@ -251,8 +251,8 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
     sync(library: ProjectLibrary, hasNews: boolean): SyncResult {
       const result = merge(library)
       if (!hasNews && result.copies.size === 0) return { ...result, saved: !result.behind }
-      // With nobody signed in, cloud projects this tab does not hold leave the list, as they always have.
-      const extra = account === undefined ? hidden.filter(({ id }) => !isCloudProjectId(id)) : hidden
+      // Cloud projects this tab does not hold leave the list, as they always have: a tab opened next must not show them.
+      const extra = hidden.filter(({ id }) => !isCloudProjectId(id))
       const saved = writeAsGuest(result.library, extra)
       if (saved) hidden = extra
       return { ...result, saved, behind: !saved }

@@ -333,8 +333,8 @@ describe('a shared computer', () => {
     expect(texts(guest.library)).toEqual(['guest'])
     guest.type('guest', 'typed as a guest')
     expect(texts(guest.library)).toEqual(['typed as a guest'])
-    // The signed-in tab's own backup is still in storage.
-    expect(texts(stored())).toEqual(['cloud 11', 'not in the cloud yet', 'typed as a guest'])
+    // As on main, its save takes the cloud project out of the list. What is nowhere else stays there.
+    expect(texts(stored())).toEqual(['not in the cloud yet', 'typed as a guest'])
   })
 
   test.each([['the open tab saves last', true], ['the tab that signed out saves last', false]])('after signing out, when %s', (_name, guestLast) => {
@@ -343,8 +343,7 @@ describe('a shared computer', () => {
     const typeAsGuest = () => guest.type('guest', 'next student')
     if (guestLast) { student.signOut(); guest.hear(); typeAsGuest() } else { typeAsGuest(); student.signOut(); guest.hear() }
     expect(guest.library.projects.map(({ id }) => id)).toEqual(['guest'])
-    // As on main: whichever tab saved last decides whether the cloud project is still in the list.
-    expect(stored().projects.some(({ id }) => id === '11')).toBe(!guestLast)
+    expect(stored().projects.some(({ id }) => id === '11')).toBe(false)
     expect(stored().account).toBeUndefined()
     // A tab opened later never hands them to the one that was open either.
     const later = openTab('later')
@@ -390,7 +389,7 @@ describe('a shared computer', () => {
     guest.hear()
     expect(guest.library.projects.map(({ id }) => id)).toEqual(['q'])
     guest.type('q', 'typed')
-    expect(stored().projects.map(({ id }) => id).sort()).toEqual(['31', 'q'])
+    expect(stored().projects.map(({ id }) => id).sort()).toEqual(['q'])
   })
 
   test('text typed in the other tab stays when its project moves to an account', () => {
