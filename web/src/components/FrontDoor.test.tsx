@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PROJECT_KINDS, projectKindDefinition } from '../lib/codeRunner'
@@ -21,6 +21,7 @@ describe('FrontDoor', () => {
   afterEach(() => {
     cleanup()
     run.mockReset()
+    sessionStorage.clear()
   })
 
   it('runs the code, offers the fix, and opens the finished program in the editor', async () => {
@@ -49,6 +50,35 @@ describe('FrontDoor', () => {
     await waitFor(() => expect(document.activeElement).toBe(slider))
     await user.click(screen.getByRole('button', { name: 'One mile more' }))
     expect(screen.getByLabelText<HTMLTextAreaElement>('Your first program').value).toContain('sail("south", 9)')
+  })
+
+  it('offers no fix for a program that changed while the boat was sailing', async () => {
+    const user = userEvent.setup()
+    open()
+    let finish: (result: ReturnType<typeof calls>) => void = () => {}
+    run.mockReturnValueOnce(new Promise<ReturnType<typeof calls>>((resolve) => { finish = resolve }))
+    await user.click(screen.getByRole('button', { name: 'Run' }))
+    await user.type(screen.getByLabelText('Your first program'), '{Control>}{Home}{/Control}// more')
+    finish(calls(['west', 10], ['south', 8], ['east', 4]))
+    await screen.findByText('Aground near Hågat.')
+    expect(screen.queryByRole('button', { name: 'Change 8 to 15' })).toBeNull()
+  })
+
+  it('keeps the program when the page closes and opens again', () => {
+    open()
+    fireEvent.change(screen.getByLabelText('Your first program'), { target: { value: 'sail("west", 2)' } })
+    cleanup()
+    open()
+    expect(screen.getByLabelText<HTMLTextAreaElement>('Your first program').value).toBe('sail("west", 2)')
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('keeps the caret in place when a curly quote is straightened', () => {
+    open()
+    const field = screen.getByLabelText<HTMLTextAreaElement>('Your first program')
+    fireEvent.change(field, { target: { value: 'sail(“west", 2)', selectionStart: 6, selectionEnd: 6 } })
+    expect(field.value).toBe('sail("west", 2)')
+    expect(field.selectionStart).toBe(6)
   })
 
   it('puts a typing mistake in plain words and offers a fresh start', async () => {

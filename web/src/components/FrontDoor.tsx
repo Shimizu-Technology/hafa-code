@@ -34,6 +34,17 @@ type FrontDoorProps = {
   onOpenProject: (project: DoorProject) => void
 }
 
+/** Edits last as long as the tab, so signing in or opening the editor doesn't lose them. */
+const DRAFT_KEY = 'hafa-code-front-page-program'
+
+function savedProgram() {
+  try {
+    return sessionStorage.getItem(DRAFT_KEY) ?? FIRST_PROGRAM.trimEnd()
+  } catch {
+    return FIRST_PROGRAM.trimEnd()
+  }
+}
+
 const START: VoyageReport = {
   tone: 'idle',
   title: 'Press Run.',
@@ -66,8 +77,10 @@ const BUG_ERROR = "NameError: name 'totl' is not defined. Did you mean: 'total'?
  * code runs in the workspace's JavaScript runner and the boat goes where the calls say.
  */
 export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPractice, onOpenProject }: FrontDoorProps) {
-  const [source, setSource] = useState(FIRST_PROGRAM.trimEnd())
+  const [source, setSource] = useState(savedProgram)
   const [report, setReport] = useState<VoyageReport>(START)
+  /** The program a report is about. Its fix points at places in that text only. */
+  const [reported, setReported] = useState('')
   const [busy, setBusy] = useState(false)
   const [picked, setPicked] = useState<number | null>(null)
   const sliderRef = useRef<HTMLInputElement>(null)
@@ -83,6 +96,14 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
     }, 1_200)
     return () => window.clearTimeout(timer)
   }, [warm])
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(DRAFT_KEY, source)
+    } catch {
+      // Storage is blocked: the edits last until the page closes.
+    }
+  }, [source])
 
   const runProgram = async () => {
     const count = ++runCountRef.current
@@ -102,11 +123,12 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
     if (!current()) return
     setBusy(false)
     const failure = problem ?? (stderr ? explainSailError(stderr) : null)
+    setReported(source)
     setReport(failure ? { tone: 'error', title: 'The code stopped.', detail: failure, restart: true } : reportVoyage(source, legs, voyage))
   }
 
+  const fix = reported === source ? report.fix : null
   const applyFix = () => {
-    const fix = report.fix
     if (!fix) return
     setSource(`${source.slice(0, fix.start)}${fix.to}${source.slice(fix.end)}`)
     setReport({ tone: 'idle', title: `Changed ${fix.from} to ${fix.to}.`, detail: 'Press Run again.' })
@@ -122,13 +144,6 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
   const turnDial = (miles: number) => {
     if (!dial) return
     setSource(`${source.slice(0, dial.start)}${Math.min(MOST_MILES, Math.max(0, miles))}${source.slice(dial.end)}`)
-    if (report.fix) setReport({ ...report, fix: null })
-  }
-
-  const editSource = (value: string) => {
-    setSource(value)
-    // A fix points at a place in the old text.
-    if (report.fix) setReport({ ...report, fix: null })
   }
 
   return (
@@ -150,7 +165,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
             label="Your first program"
             value={source}
             language="javascript"
-            onChange={editSource}
+            onChange={setSource}
             onRun={() => { void runProgram() }}
             numbers={numbers.map(({ start, end, value, direction }) => ({ start, end, label: `Change ${value} miles ${direction}` }))}
             pickedNumber={picked}
@@ -176,7 +191,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
           )}
           <div className="door-report" data-tone={report.tone} hidden={Boolean(dial)}>
             <p aria-live="polite"><strong>{report.title}</strong> {report.detail}</p>
-            {report.fix && <button className="door-fix" type="button" onClick={applyFix}>Change {report.fix.from} to {report.fix.to}</button>}
+            {fix && <button className="door-fix" type="button" onClick={applyFix}>Change {fix.from} to {fix.to}</button>}
             {report.restart && <button className="door-fix" type="button" onClick={startAgain}>Start again</button>}
             {report.tone === 'arrived' && (
               <button className="door-fix" type="button" onClick={() => onOpenProject({ title: 'Sail Guam', kind: 'web', files: sailProjectFiles(`${source.trimEnd()}\n`), entryPath: 'index.html', openPath: 'route.js' })}>

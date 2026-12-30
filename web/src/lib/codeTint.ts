@@ -25,7 +25,8 @@ const LINE_COMMENT: Partial<Record<ProjectFileLanguage, RegExp>> = {
 const STRING = /f?"(?:\\.|[^"\\\n])*"?|f?'(?:\\.|[^'\\\n])*'?|`(?:\\.|[^`\\])*`?/y
 const NUMBER = /\d+(?:\.\d+)?/y
 const WORD = /[A-Za-z_$][\w$]*/y
-const TAG = /<!--[\s\S]*?-->|<!?\/?[\w-]+|\/?>/y
+/** Here and in tintCode, a comment left open runs to the end, so the rest is read only once. */
+const TAG = /<!--[\s\S]*?(?:-->|$)|<!?\/?[\w-]+|\/?>/y
 
 function matchAt(pattern: RegExp, source: string, index: number) {
   pattern.lastIndex = index
@@ -35,7 +36,7 @@ function matchAt(pattern: RegExp, source: string, index: number) {
 export function tintCode(source: string, language: ProjectFileLanguage): TintToken[] {
   const tokens: TintToken[] = []
   const keywords = new Set((KEYWORDS[language] ?? '').split(' '))
-  const comment = LINE_COMMENT[language] ?? /\/\/.*|\/\*[\s\S]*?\*\//y
+  const comment = LINE_COMMENT[language] ?? /\/\/.*|\/\*[\s\S]*?(?:\*\/|$)/y
   const markup = language === 'html'
   let insideTag = false
   const push = (text: string, kind: TintKind) => {

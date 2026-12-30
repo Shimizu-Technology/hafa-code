@@ -1,0 +1,17 @@
+import { expect, test } from 'vitest'
+import { straightenQuotes } from './straightQuotes'
+
+test.each([
+  ['both quotes curly', 'sail(“south”, 15)', 'sail("south", 15)'],
+  ['the opening one already fixed while typing', 'sail("south”, 15)', 'sail("south", 15)'],
+  ['another call after it', 'sail("south”, 15); sail("west", 2)', 'sail("south", 15); sail("west", 2)'],
+  ['single quotes', 'sail(‘south’, 15)', "sail('south', 15)"],
+  ['curly quotes inside a string', 'print("she said “hi” to me")', 'print("she said “hi” to me")'],
+  ['an apostrophe inside a string', 'print("Malesso’")', 'print("Malesso’")'],
+  ['a comment', '// Sail to Malesso’', '// Sail to Malesso’'],
+  ['a comment over two lines', '/* “a\nb” */ sail(“west”, 1)', '/* “a\nb” */ sail("west", 1)'],
+  ['a template', 'print(`“hi”`)', 'print(`“hi”`)'],
+])('%s', (_name, typed, fixed) => {
+  expect(straightenQuotes(typed)).toBe(fixed)
+  expect(fixed).toHaveLength(typed.length)
+})

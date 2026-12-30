@@ -51,6 +51,9 @@
 .front-door p { margin: 0; }
 .front-door a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 0.25em; }
 .front-door :focus-visible { outline: 3px solid var(--door-gold); outline-offset: 3px; }
+.door-languages :focus-visible,
+.door-class :focus-visible { outline-color: var(--door-cream-ink); }
+.door-class dd :focus-visible { outline-offset: 0; }
 
 .front-door button {
   min-height: 48px;
@@ -349,9 +352,25 @@
   .code-field { font-size: 1.125rem; }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .door-language-name svg { transition: none; }
+  .front-door .door-languages li button:hover .door-language-name svg { transform: none; }
+}
+
 /* A phone's bar holds the name, the editor and sign-in on one line; the name gives way first. */
 @media (max-width: 639px) {
   .door-bar { gap: 8px; }
+  /* Room for a finger on each line's number. */
+  .code-field { line-height: 2.125; }
+  .code-field pre { min-height: 2.125em; }
+  .code-field-numbers button::after { inset-block: -7px; }
+  .code-field-numbers button::before { inset-block: 3px; }
+  /* Tight enough that the answer and its button fit under Run on a small phone. */
+  .door-chart .guam-chart { width: 280px; }
+  .door-program { padding-top: 8px; }
+  .door-actions,
+  .door-slot { margin-top: 8px; }
+  .door-report { gap: 6px; }
   .door-bar .door-brand { font-size: 1.0625rem; gap: 8px; }
   .front-door .door-bar button { min-height: 44px; padding: 0 12px; font-size: 1rem; }
   .door-bar .auth-actions svg,

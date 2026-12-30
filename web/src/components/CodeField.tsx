@@ -1,6 +1,7 @@
-import { useMemo, useRef, type KeyboardEvent, type MouseEvent } from 'react'
+import { useMemo, useRef, type ChangeEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import { tintCode } from '../lib/codeTint'
 import type { ProjectFileLanguage } from '../lib/projectTypes'
+import { straightenQuotes } from '../lib/straightQuotes'
 
 /** Colored read-only code for samples outside the Monaco editor. */
 export function TintedCode({ source, language }: { source: string; language: ProjectFileLanguage }) {
@@ -24,11 +25,6 @@ type CodeFieldProps = {
   onPickNumber?: (index: number, typing: boolean) => void
 }
 
-/** Phones replace straight quotes with curly ones, which no programming language accepts. */
-function straightenQuotes(value: string) {
-  return value.replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
-}
-
 /**
  * A few lines of editable, colored code that work before Monaco has loaded. The text the
  * learner edits is a plain textarea laid exactly over its colored copy.
@@ -36,6 +32,16 @@ function straightenQuotes(value: string) {
 export function CodeField({ id, label, value, language, onChange, onRun, numbers = [], pickedNumber = null, onPickNumber }: CodeFieldProps) {
   const fieldRef = useRef<HTMLTextAreaElement>(null)
   const lines = value.split('\n').length
+  const change = ({ target }: ChangeEvent<HTMLTextAreaElement>) => {
+    const fixed = straightenQuotes(target.value)
+    if (fixed !== target.value) {
+      // Changing the field here, before React does, is what keeps the caret in place.
+      const { selectionStart, selectionEnd } = target
+      target.value = fixed
+      target.setSelectionRange(selectionStart, selectionEnd)
+    }
+    onChange(fixed)
+  }
   const runFromKeyboard = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return
     event.preventDefault()
@@ -65,7 +71,7 @@ export function CodeField({ id, label, value, language, onChange, onRun, numbers
             autoComplete="off"
             autoCorrect="off"
             spellCheck={false}
-            onChange={(event) => onChange(straightenQuotes(event.target.value))}
+            onChange={change}
             onKeyDown={runFromKeyboard}
           />
           {numbers.length > 0 && (

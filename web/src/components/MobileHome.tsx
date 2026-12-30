@@ -19,6 +19,8 @@ type MobileHomeProps = {
 }
 
 const PREVIEW_LINES = 7
+/** More than a phone shows across; the rest of a very long line isn't worth coloring. */
+const PREVIEW_COLUMNS = 200
 
 /** The phone's Home tab: the learner's own code first, then what else they can do. */
 export function MobileHome({ active, file, project, onContinue, onNewProject, onOpenGuide, onOpenPractice, onRun }: MobileHomeProps) {
@@ -35,7 +37,7 @@ export function MobileHome({ active, file, project, onContinue, onNewProject, on
         <small>{file.path} · {formatCheckpointTime(project.updatedAt)}</small>
         <code className={REPLAY_MASK_OUTPUT_CLASSES}>
           {lines.map((line, index) => (
-            <span key={index}><i>{index + 1}</i><TintedCode source={line || ' '} language={file.language} /></span>
+            <span key={index}><i>{index + 1}</i><TintedCode source={line.slice(0, PREVIEW_COLUMNS) || ' '} language={file.language} /></span>
           ))}
         </code>
         <strong>Continue coding <ArrowRight size={18} aria-hidden="true" /></strong>

@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import {
   FIRST_PROGRAM, GOAL, GOAL_NAME, HARBOR, explainSailError, isLand, plotVoyage, readSailCalls, reportVoyage, sailNumbers, sailProgram, sailProjectFiles, suggestFix,
   type Leg,
@@ -69,15 +69,13 @@ describe('voyages', () => {
     expect(result.title).toBe('You sailed all the way round Guam.')
   })
 
-  test('every number a learner could pick gives a finished voyage with a next step', () => {
-    for (const leg of [0, 1, 2]) {
-      for (let miles = 0; miles <= 30; miles += 1) {
-        const numbers = [10, 8, 4]
-        numbers[leg] = miles
-        const result = report(['west', numbers[0]], ['south', numbers[1]], ['east', numbers[2]])
-        expect(result.title).not.toBe('')
-        if (result.tone === 'missed') expect(Boolean(result.fix) || result.restart).toBe(true)
-      }
+  test.each([['west', 0], ['south', 1], ['east', 2]])('every number a learner could pick for %s gives a finished voyage with a next step', (_way, leg) => {
+    for (let miles = 0; miles <= 30; miles += 1) {
+      const numbers = [10, 8, 4]
+      numbers[leg] = miles
+      const result = report(['west', numbers[0]], ['south', numbers[1]], ['east', numbers[2]])
+      expect(result.title).not.toBe('')
+      if (result.tone === 'missed') expect(Boolean(result.fix) || result.restart).toBe(true)
     }
   })
 })
@@ -86,13 +84,26 @@ describe('reading the program', () => {
   test('finds the numbers in sail calls, not in comments', () => {
     const text = '// sail("west", 9)\nsail("west", 10); sail(\'south\', 2.5)\nsail(way, 3)'
     expect(sailNumbers(text).map(({ value, direction, start, end }) => [value, direction, text.slice(start, end)])).toEqual([
-      [2.5, 'south', '2.5'],
+      [10, 'west', '10'], [2.5, 'south', '2.5'],
     ])
+    expect(sailNumbers('print("sail(\'west\', 3)")\n/* sail("west", 1) */ sail("east", 2)').map(({ value }) => value)).toEqual([2])
     expect(sailNumbers(FIRST_PROGRAM).map(({ value }) => value)).toEqual([10, 8, 4])
   })
 
   test('offers no fix when the calls came from a loop', () => {
     expect(suggestFix('for (;;) sail("west", 1)', route(['west', 1], ['west', 1]))).toBeNull()
+  })
+
+  test('offers no fix when the calls that ran are not the ones written, in that order', () => {
+    const legs = route(['west', 10], ['south', 8], ['east', 4])
+    expect(suggestFix(source(legs), legs)).toMatchObject({ from: 8, to: 15 })
+    expect(suggestFix('sail("south", 8)\nsail("west", 10)\nsail("east", 4)', legs)).toBeNull()
+    expect(suggestFix(`function go() { sail("west", 10) }\n${source(legs.slice(1))}`, legs)).toBeNull()
+    expect(suggestFix(`// west first, if you can\n${source(legs)}`, legs)).not.toBeNull()
+  })
+
+  test('keeps the calls before a cut-off line when a program prints too much', () => {
+    expect(readSailCalls('\u0001sail ["west",3]\n\u0001sail ["we')).toEqual({ legs: [{ direction: 'west', miles: 3 }], problem: null })
   })
 
   test('keeps line numbers and explains problems plainly', () => {
@@ -109,5 +120,26 @@ describe('reading the program', () => {
     const files = sailProjectFiles('sail("west", 3)\n')
     expect(files.map(({ path }) => path)).toEqual(['route.js', 'index.html', 'boat.js', 'style.css'])
     expect(files[0].content).toBe('sail("west", 3)\n')
+  })
+
+  test.each([
+    ['the learner’s own names', 'const boat = 3\nlet x = 1\nfunction draw() {}\nsail("west", boat)', false, 12.2],
+    ['a trip that ends on land', 'sail("south", 5)\nsail("west", 10)', false, null],
+    ['a trip off the map', 'sail("north", 30)\nsail("west", 3)', true, 15.2],
+  ])('the project page handles %s', (_name, program, open, endX) => {
+    const [, , { content: boat }] = sailProjectFiles(program)
+    const attributes: Record<string, string> = {}
+    const shape = { isPointInFill: ({ x, y }: { x: number; y: number }) => !open && isLand([x, y]), createSVGPoint: () => ({ x: 0, y: 0 }), setAttribute: (name: string, value: string) => { attributes[name] = value } }
+    let load = () => {}
+    const page = { addEventListener: (_event: string, listener: () => void) => { load = listener }, sail: undefined as unknown }
+    const scripts = new Function('window', 'document', 'matchMedia', 'requestAnimationFrame', 'console', `${boat}\nconst sail = window.sail\n;(() => {${program}\n})()`)
+    const later = vi.fn()
+    scripts(page, { querySelector: () => shape, querySelectorAll: () => [shape] }, () => ({ matches: true }), later, { log: vi.fn() })
+    load()
+    const [x, y] = attributes.transform.match(/[\d.]+/g)!.map(Number)
+    // Reduced motion: the first drawing is the finished trip.
+    expect(later).not.toHaveBeenCalled()
+    expect(x).toBeCloseTo(endX ?? HARBOR[0], 0)
+    expect(y).toBeGreaterThanOrEqual(0)
   })
 })

@@ -176,12 +176,20 @@ export function plotVoyage(legs: readonly Leg[]): Voyage {
 
 export interface SailNumber { start: number; end: number; value: number; direction: string }
 
+/** Comments and text, or a `sail(...)` call with its direction and miles written in it. */
+const TEXT_OR_CALL = /\/\/.*|\/\*[\s\S]*?(?:\*\/|$)|\bsail\(\s*(["'])(\w+)\1\s*,\s*(\d+(?:\.\d+)?)(?=\s*\))|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?|`(?:\\[\s\S]|[^`\\])*`?/g
+
 /** Every mile count written straight into a `sail(...)` call, with its place in the source. */
 export function sailNumbers(source: string): SailNumber[] {
-  return [...source.matchAll(/^[^/\n]*\bsail\(\s*(["'])(\w+)\1\s*,\s*(\d+(?:\.\d+)?)(?=\s*\))/gm)].map((call) => {
+  return [...source.matchAll(TEXT_OR_CALL)].filter((match) => match[3]).map((call) => {
     const end = call.index + call[0].length
     return { start: end - call[3].length, end, value: Number(call[3]), direction: call[2] }
   })
+}
+
+/** Loops, choices and functions can run a call out of order, or not at all. */
+function runsTopToBottom(source: string) {
+  return !/\b(?:function|for|while|do|if|switch)\b|=>|\?/.test(source.replace(TEXT_OR_CALL, ' '))
 }
 
 export interface NumberFix { from: number; to: number; start: number; end: number }
@@ -192,7 +200,8 @@ export interface NumberFix { from: number; to: number; start: number; end: numbe
  */
 export function suggestFix(source: string, legs: readonly Leg[]): NumberFix | null {
   const numbers = sailNumbers(source)
-  if (numbers.length !== legs.length || legs.length > 8) return null
+  if (numbers.length !== legs.length || legs.length > 8 || !runsTopToBottom(source)) return null
+  if (numbers.some(({ direction, value }, index) => direction !== legs[index].direction || value !== legs[index].miles)) return null
   let best: (NumberFix & { away: number }) | null = null
   numbers.forEach(({ start, end, value }, position) => {
     for (let to = 1; to <= MOST_MILES; to += 1) {
@@ -271,7 +280,14 @@ export function readSailCalls(stdout: string): SailCalls {
   const legs: Leg[] = []
   for (const line of stdout.split('\n')) {
     if (!line.startsWith(CALL_MARK)) continue
-    const [direction, miles] = JSON.parse(line.slice(CALL_MARK.length)) as [unknown, unknown]
+    let call: [unknown, unknown]
+    try {
+      call = JSON.parse(line.slice(CALL_MARK.length)) as [unknown, unknown]
+    } catch {
+      // Too much output was cut off in the middle of a call. The runner's error says so.
+      break
+    }
+    const [direction, miles] = call
     if (typeof direction !== 'string' || !Object.hasOwn(DIRECTIONS, direction)) {
       return { legs, problem: `The boat knows "north", "south", "east" and "west". It got ${direction === null ? 'nothing' : JSON.stringify(direction)}.` }
     }
@@ -311,44 +327,55 @@ export function explainSailError(stderr: string): string {
 
 const BOAT_JS = `// Everything the page needs to turn sail("west", 10) into a moving boat.
 // One unit on the map is one mile. x goes east, y goes south.
-const headings = { north: [0, -1], south: [0, 1], east: [1, 0], west: [-1, 0] }
-const boat = document.querySelector("#boat")
-const wake = document.querySelector("#wake")
-const land = [...document.querySelectorAll(".land")]
-const map = document.querySelector("svg")
-let x = ${HARBOR[0]}
-let y = ${HARBOR[1]}
-const trip = [[x, y]]
+// The outer { } keeps these names out of the way of the ones you use in route.js.
+{
+  const headings = { north: [0, -1], south: [0, 1], east: [1, 0], west: [-1, 0] }
+  const boat = document.querySelector("#boat")
+  const wake = document.querySelector("#wake")
+  const land = [...document.querySelectorAll(".land")]
+  const map = document.querySelector("svg")
+  let x = ${HARBOR[0]}
+  let y = ${HARBOR[1]}
+  let stopped = false
+  const trip = [[x, y]]
 
-function onLand(px, py) {
-  const point = map.createSVGPoint()
-  point.x = px
-  point.y = py
-  return land.some((shape) => shape.isPointInFill(point))
-}
-
-function sail(direction, miles) {
-  const heading = headings[direction]
-  if (!heading) throw new Error("Try north, south, east or west, not " + direction)
-  for (let gone = 0; gone < miles; gone += 0.05) {
-    const nextX = x + heading[0] * 0.05
-    const nextY = y + heading[1] * 0.05
-    if (onLand(nextX, nextY)) return console.log("Land!")
-    x = nextX
-    y = nextY
-    trip.push([x, y])
+  const onLand = (px, py) => {
+    const point = map.createSVGPoint()
+    point.x = px
+    point.y = py
+    return land.some((shape) => shape.isPointInFill(point))
   }
-}
+  const offMap = (px, py) => px < ${CHART.left} || px > ${CHART.right} || py < ${CHART.top} || py > ${CHART.bottom}
 
-let step = 0
-function draw() {
-  step = Math.min(step + 3, trip.length - 1)
-  const [boatX, boatY] = trip[step]
-  boat.setAttribute("transform", "translate(" + boatX + " " + boatY + ")")
-  wake.setAttribute("points", trip.slice(0, step + 1).join(" "))
-  if (step < trip.length - 1) requestAnimationFrame(draw)
+  window.sail = (direction, miles) => {
+    const heading = headings[direction]
+    if (!heading) throw new Error("Try north, south, east or west, not " + direction)
+    for (let gone = 0; gone < miles && !stopped; gone += 0.05) {
+      const nextX = x + heading[0] * 0.05
+      const nextY = y + heading[1] * 0.05
+      if (onLand(nextX, nextY) || offMap(nextX, nextY)) {
+        stopped = true
+        console.log(onLand(nextX, nextY) ? "Land! The trip ends here." : "Off the map. The trip ends here.")
+        return
+      }
+      x = nextX
+      y = nextY
+      trip.push([x, y])
+    }
+  }
+
+  // With "reduce motion" on, the boat goes straight to the end.
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches
+  let step = 0
+  const draw = () => {
+    step = still ? trip.length - 1 : Math.min(step + 3, trip.length - 1)
+    const [boatX, boatY] = trip[step]
+    boat.setAttribute("transform", "translate(" + boatX + " " + boatY + ")")
+    wake.setAttribute("points", trip.slice(0, step + 1).join(" "))
+    if (step < trip.length - 1) requestAnimationFrame(draw)
+  }
+  window.addEventListener("load", draw)
 }
-window.addEventListener("load", draw)
 `
 
 const PAGE_CSS = `body {

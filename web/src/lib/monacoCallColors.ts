@@ -13,7 +13,7 @@ import { language as typescript } from 'monaco-editor/esm/vs/basic-languages/typ
 type Tokenizer = { tokenizer: Record<string, unknown[]>; builtins?: string[] }
 
 /** Python 2 made these keywords in Monaco's list; learners call them as functions. */
-const PYTHON_WORDS_BEFORE_PARENTHESES = ['and', 'as', 'assert', 'await', 'case', 'del', 'elif', 'except', 'for', 'from', 'if', 'in', 'is', 'lambda', 'match', 'not', 'or', 'raise', 'return', 'while', 'with', 'yield']
+const PYTHON_WORDS_BEFORE_PARENTHESES = ['and', 'as', 'assert', 'await', 'case', 'del', 'elif', 'else', 'except', 'for', 'from', 'if', 'in', 'is', 'lambda', 'match', 'not', 'or', 'raise', 'return', 'while', 'with', 'yield']
 
 function colorCalls(language: Tokenizer, state: string, words: string, name: RegExp, position = 0) {
   language.tokenizer[state].splice(position, 0, [name, { cases: { [`@${words}`]: 'keyword', '@default': 'function' } }])
