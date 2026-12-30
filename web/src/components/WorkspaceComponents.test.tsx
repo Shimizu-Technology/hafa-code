@@ -217,6 +217,24 @@ describe('workspace presentation components', () => {
     expect(screen.getByRole('region', { name: 'Runner panel' })).toBeDefined()
   })
 
+  it('keeps a running web preview when the project gets its cloud ID', () => {
+    const project = createProject('web', 'Page')
+    const props = {
+      activeFile: project.files[0], entryFile: project.files[0], canEditProject: true, editorExpanded: false, editorFontSize: 14,
+      runnerInstanceKey: project.id, onCreateFile: vi.fn(), onDeleteFile: vi.fn(), onDuplicateFile: vi.fn(), onEditorExpandedChange: vi.fn(),
+      onOpenGuide: vi.fn(), onOpenPractice: vi.fn(), onRenameFile: vi.fn(), onRunFromMobileCode: vi.fn(), onSelectFile: vi.fn(),
+      onSetEntryPath: vi.fn(), onUpdateActiveFile: vi.fn(),
+    }
+    const { rerender } = render(<EditorWorkspace {...props} project={project} />)
+    const preview = screen.getByRole('region', { name: 'Web preview' })
+
+    rerender(<EditorWorkspace {...props} project={{ ...project, id: '42' }} />)
+    expect(screen.getByRole('region', { name: 'Web preview' })).toBe(preview)
+
+    rerender(<EditorWorkspace {...props} project={{ ...project, id: '43' }} runnerInstanceKey="43" />)
+    expect(screen.getByRole('region', { name: 'Web preview' })).not.toBe(preview)
+  })
+
   it('indents Python with four spaces and other languages with two, on the warm Hafa theme', () => {
     const python = createProject('python', 'Expenses')
     const props = {

@@ -94,7 +94,7 @@ import {
   type PendingPracticeCheck,
 } from './lib/practiceProgress'
 import type { RunnerOutcome } from './lib/runnerOutcome'
-import { remapRunnerInstanceKey } from './lib/runnerIdentity'
+import { projectInstanceKey, remapRunnerInstanceKey } from './lib/runnerIdentity'
 import type { ErrorCoachContext } from './lib/errorCoach'
 import {
   clearProjectPendingCloudSync,
@@ -235,6 +235,8 @@ export default function App() {
   const syncedProjectVersionsRef = useRef<Map<string, string>>(new Map())
   const syncCloudProjectRef = useRef<(projectId: string) => Promise<void>>(async () => {})
   const replacingCloudIdRef = useRef(false)
+  /** Local IDs that a first cloud save replaced, for edits made before the page has caught up. */
+  const replacedProjectIdsRef = useRef(new Map<string, string>())
   const suppressNextCloudLoadNoticeRef = useRef(false)
   const acceptingInvitationTokenRef = useRef<string | null>(null)
   const libraryRef = useRef(library)
@@ -271,6 +273,7 @@ export default function App() {
   const editorFontSize = useResponsiveEditorFontSize()
   const systemDark = useSystemDarkMode()
   const project = reviewProject ?? library.projects.find((candidate) => candidate.id === library.activeProjectId) ?? library.projects[0]
+  const instanceKey = projectInstanceKey(runnerInstanceKeys, project.id)
   // The guide follows the open project's language; a topic from another language only lasts until the project changes.
   if (languageGuideProjectKind !== project.kind) {
     setLanguageGuideProjectKind(project.kind)
@@ -527,30 +530,31 @@ export default function App() {
     syncRetryCountsRef.current.delete(projectId)
     const savedProject = res.data
     if (savedProject.id !== projectId) {
+      replacedProjectIdsRef.current.set(projectId, savedProject.id)
       setRunnerInstanceKeys((current) => remapRunnerInstanceKey(current, projectId, savedProject.id))
       if (lastRunRef.current?.projectId === projectId) lastRunRef.current = { ...lastRunRef.current, projectId: savedProject.id }
       if (runStartRef.current?.projectId === projectId) runStartRef.current = { ...runStartRef.current, projectId: savedProject.id }
     }
     const latestProject = libraryRef.current.projects.find((candidate) => candidate.id === projectId)
     const changedWhileSaving = Boolean(latestProject && latestProject.updatedAt !== projectToSave.updatedAt)
-    const projectNeedingAnotherSave: SavedProject | null = latestProject && changedWhileSaving
-      ? {
-          ...latestProject,
+    // Newer edits win over the copy that was sent, including a letter typed since the last render.
+    const withSavedDetails = (latest: SavedProject): SavedProject => latest.updatedAt === projectToSave.updatedAt
+      ? savedProject
+      : {
+          ...latest,
           id: savedProject.id,
           owner: savedProject.owner,
           organization: savedProject.organization,
           organizationId: savedProject.organizationId,
           lockVersion: savedProject.lockVersion,
         }
-      : null
-    const nextProject = projectNeedingAnotherSave ?? savedProject
-    const currentLibrary = libraryRef.current
-    const nextLibrary = {
-      activeProjectId: currentLibrary.activeProjectId === projectId ? nextProject.id : currentLibrary.activeProjectId,
-      projects: currentLibrary.projects.map((candidate) => candidate.id === projectId ? nextProject : candidate),
-    }
-    libraryRef.current = nextLibrary
-    setLibrary(nextLibrary)
+    const projectNeedingAnotherSave = latestProject && changedWhileSaving ? withSavedDetails(latestProject) : null
+    const applySave = (current: ProjectLibrary): ProjectLibrary => ({
+      activeProjectId: current.activeProjectId === projectId ? savedProject.id : current.activeProjectId,
+      projects: current.projects.map((candidate) => candidate.id === projectId ? withSavedDetails(candidate) : candidate),
+    })
+    libraryRef.current = applySave(libraryRef.current)
+    setLibrary(applySave)
 
     syncedProjectVersionsRef.current.set(savedProject.id, savedProject.updatedAt)
     if (savedProject.id !== projectId) {
@@ -1517,16 +1521,22 @@ export default function App() {
 
   const updateActiveFile = (content: string) => {
     if (!canEditProject) return
-    setLibrary((current) => ({
-      ...current,
-      projects: current.projects.map((candidate) => candidate.id === project.id
-        ? {
-            ...candidate,
-            files: candidate.files.map((file) => file.path === activeFile.path ? { ...file, content } : file),
-            updatedAt: new Date().toISOString(),
-          }
-        : candidate),
-    }))
+    const updatedAt = new Date().toISOString()
+    setLibrary((current) => {
+      const projectId = current.projects.some((candidate) => candidate.id === project.id)
+        ? project.id
+        : replacedProjectIdsRef.current.get(project.id)
+      return {
+        ...current,
+        projects: current.projects.map((candidate) => candidate.id === projectId
+          ? {
+              ...candidate,
+              files: candidate.files.map((file) => file.path === activeFile.path ? { ...file, content } : file),
+              updatedAt,
+            }
+          : candidate),
+      }
+    })
   }
 
   const updateCurrentProject = (updater: (currentProject: SavedProject) => SavedProject) => {
@@ -2450,7 +2460,7 @@ export default function App() {
               onRestore={() => { void restoreProject() }}
             />
 
-            {lessonReturn && <LessonBar key={`lesson:${project.id}`} lesson={lessonReturn} onCopyForLearn={copyCodeForLearn} onGetHint={hintTarget ? getHint : undefined} />}
+            {lessonReturn && <LessonBar key={`lesson:${instanceKey}`} lesson={lessonReturn} onCopyForLearn={copyCodeForLearn} onGetHint={hintTarget ? getHint : undefined} />}
 
             {mobileTab === 'history' && (
               <CheckpointPage
@@ -2480,7 +2490,7 @@ export default function App() {
 
             {currentPracticeChallenge && (
               <PracticeSessionPanel
-                key={`${project.id}:${currentPracticeChallenge.id}`}
+                key={`${instanceKey}:${currentPracticeChallenge.id}`}
                 challenge={currentPracticeChallenge}
                 checking={practiceChecking}
                 completed={completedPracticeIds.includes(currentPracticeChallenge.id)}
@@ -2502,7 +2512,7 @@ export default function App() {
               editorTheme={editorThemeFor(resolvedTheme)}
               entryFile={entryFile}
               project={project}
-              runnerInstanceKey={runnerInstanceKeys.get(project.id) ?? project.id}
+              runnerInstanceKey={instanceKey}
               onCreateFile={openCreateFileDialog}
               onDeleteFile={deleteFile}
               onDuplicateFile={openDuplicateFileDialog}
