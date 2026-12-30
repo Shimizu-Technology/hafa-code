@@ -257,16 +257,21 @@ test.each([['nobody signed in', false], ['sign-in still being checked in some of
     const shownBefore = new Map<unknown, Map<string, string[]>>(tabs.map((tab) => [tab, new Map()]))
     const removedVersions = new Set<string>()
     const versionOf = ({ id, updatedAt }: SavedProject) => `${id} at ${updatedAt}`
+    const hiddenOnce = new Set(['73'])
     let made = 2
     for (let step = 0; step < 25; step += 1) {
-      const tab = tabs[random(3)]
+      const place = random(3)
+      const tab = tabs[place]
       const target = tab.library.projects[random(tab.library.projects.length)]
-      const act = random(15)
-      if (act < 5 || act > 12) {
+      const act = random(16)
+      if (act < 5 || act === 13 || act === 14) {
         const earlier = shownBefore.get(tab)!.get(target.id) ?? []
         const again = act > 12 && earlier.length > 0
         const text = again ? earlier[random(earlier.length)] : `game ${game} step ${step}`
         if (target.id === '73' && !again) cloudText.set(text, new Set([tab]))
+        cloudText.get(text)?.add(tab)
+        // In a local project it is local text, which other tabs may show.
+        if (target.id !== '73') cloudText.delete(text)
         tab.type(target.id, text)
         // The text it already had, or the one the cloud project came with, is not new work.
         if (text !== target.files[0].content) {
@@ -293,7 +298,18 @@ test.each([['nobody signed in', false], ['sign-in still being checked in some of
           cloudText.get(content)?.add(tab)
         })
       } else if (act === 12 && checking && step > 12) tab.nobodySignedIn()
-      else tab.hear()
+      else if (act === 15) {
+        // A reload: the tab puts back what is missing as it closes, and opens with all that is stored.
+        tab.hear()
+        const opened = openTab(`tab ${step}`, undefined, checking && place > 0)
+        opened.hear()
+        // As on main: once the tab that typed in the cloud project is gone, a tab that does not hold it can take it off the list.
+        opened.library.projects.forEach(({ id, files: [{ content }] }) => { if (id === '73') lastTyped.delete(content) })
+        texts(opened.library).forEach((text) => cloudText.get(text)?.add(opened))
+        shownBefore.set(opened, shownBefore.get(tab)!)
+        tabs[place] = opened
+      } else tab.hear()
+      stored().apart?.forEach((id) => hiddenOnce.add(id))
       tabs.forEach((shown) => shown.library.projects.forEach(({ id, files: [{ content }] }) => {
         const all = shownBefore.get(shown)!
         if (!all.get(id)?.includes(content)) all.set(id, [...all.get(id) ?? [], content])
@@ -306,9 +322,9 @@ test.each([['nobody signed in', false], ['sign-in still being checked in some of
     for (let round = 0; round < 3; round += 1) tabs.forEach((tab) => tab.hear())
     expect(tabs.reduce((sum, tab) => sum + tab.writes, 0)).toBe(writes)
     expect(localStorage.getItem(KEY)).toBe(settled)
-    const apart = new Set(['73', ...stored().apart ?? []])
+    stored().apart?.forEach((id) => hiddenOnce.add(id))
     // A tab whose last project was deleted shows an empty starter, which is not saved until someone types in it.
-    const shared = ({ projects }: ProjectLibrary) => texts({ activeProjectId: '', projects: projects.filter(({ id, files }) => !apart.has(id) && files[0].content !== starterText) })
+    const shared = ({ projects }: ProjectLibrary) => texts({ activeProjectId: '', projects: projects.filter(({ id, files }) => !hiddenOnce.has(id) && files[0].content !== starterText) })
     tabs.forEach((tab) => expect(shared(tab.library)).toEqual(shared(stored())))
     lastTyped.forEach((text) => { if (!deleted.has(text)) expect(texts(stored())).toContain(text) })
     expect(stored().projects.map(versionOf).filter((version) => removedVersions.has(version))).toEqual([])
