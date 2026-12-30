@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import {
   BookOpen,
   Bug,
@@ -230,7 +231,9 @@ export default function App() {
   const skipRestorePersistenceRef = useRef({ library: false, theme: false, colorMode: false })
   const checkpointMenuRef = useRef<HTMLDetailsElement | null>(null)
   const syncTimersRef = useRef<Map<string, number>>(new Map())
-  const syncingProjectIdsRef = useRef<Set<string>>(new Set())
+  // The save or restore each project is waiting on. One at a time: a save that crosses a restore is
+  // refused by the server and would open a conflict copy over the restored text.
+  const projectRequestsRef = useRef<Map<string, Promise<unknown>>>(new Map())
   const syncRetryCountsRef = useRef<Map<string, number>>(new Map())
   const syncedProjectVersionsRef = useRef<Map<string, string>>(new Map())
   const syncCloudProjectRef = useRef<(projectId: string) => Promise<void>>(async () => {})
@@ -461,7 +464,7 @@ export default function App() {
       window.clearTimeout(pendingTimer)
       syncTimersRef.current.delete(projectId)
     }
-    if (syncingProjectIdsRef.current.has(projectId)) {
+    if (projectRequestsRef.current.has(projectId)) {
       scheduleCloudSave(projectId, 150)
       return
     }
@@ -469,14 +472,14 @@ export default function App() {
     const projectToSave = libraryRef.current.projects.find((candidate) => candidate.id === projectId)
     if (!projectToSave || (projectToSave.owner && projectToSave.owner.id !== user?.id)) return
 
-    syncingProjectIdsRef.current.add(projectId)
     updateCloudSaveStatus(projectId, 'saving')
 
-    const res = isCloudProjectId(projectId)
-      ? await api.updateProject(projectToSave)
-      : await api.createProject(projectToSave)
-
-    syncingProjectIdsRef.current.delete(projectId)
+    const request = isCloudProjectId(projectId)
+      ? api.updateProject(projectToSave)
+      : api.createProject(projectToSave)
+    projectRequestsRef.current.set(projectId, request)
+    const res = await request
+    projectRequestsRef.current.delete(projectId)
 
     if (res.error || !res.data) {
       if (res.code === 'project_conflict') {
@@ -1736,16 +1739,27 @@ export default function App() {
   const restoreCheckpoint = async (checkpoint: ProjectCheckpoint) => {
     if (!canEditProject) return
     if (isSignedIn && isCloudProjectId(project.id) && isCloudProjectId(checkpoint.id)) {
-      const res = await api.restoreCheckpoint(project.id, checkpoint.id)
+      const projectId = project.id
+      while (projectRequestsRef.current.has(projectId)) await projectRequestsRef.current.get(projectId)
+      const request = api.restoreCheckpoint(projectId, checkpoint.id)
+      projectRequestsRef.current.set(projectId, request)
+      const res = await request
       if (res.data) {
+        const restored = res.data
         clearPendingPracticeCheck()
-        restoreRef.current = { projectId: res.data.id, count: restoreRef.current.count + 1 }
-        setTextRevision(restoreRef.current.count)
-        setLibrary((current) => ({
-          activeProjectId: res.data!.id,
-          projects: current.projects.map((candidate) => candidate.id === res.data!.id ? res.data! : candidate),
-        }))
-        setActivePath(res.data.files[0].path)
+        restoreRef.current = { projectId: restored.id, count: restoreRef.current.count + 1 }
+        // Drawn before the next save may go out; otherwise that save could still send the older text.
+        flushSync(() => {
+          setTextRevision(restoreRef.current.count)
+          setLibrary((current) => ({
+            activeProjectId: restored.id,
+            projects: current.projects.map((candidate) => candidate.id === restored.id ? restored : candidate),
+          }))
+          setActivePath(restored.files[0].path)
+        })
+      }
+      projectRequestsRef.current.delete(projectId)
+      if (res.data) {
         setShowArchived(isArchived(res.data))
         changeMobileTab('code')
         setNotice(`Restored ${checkpoint.title}.`)

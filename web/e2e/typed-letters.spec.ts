@@ -306,6 +306,10 @@ test('text from elsewhere still shows at once, also while the learner is typing'
   // Every letter after the restore is there, in order.
   expect(later.endsWith(text.slice('// checkpoint'.length))).toBe(true)
   expect(text.length).toBeGreaterThan('// checkpoint'.length + 10)
+  // And a known ending, typed after the restore for certain, arrives exactly.
+  await typeFast(page, ' and done')
+  await expectText(page, `${text} and done`)
+  await expect(page.getByText('Another tab saved first')).toHaveCount(0)
   expect(errors).toEqual([])
 })
 
