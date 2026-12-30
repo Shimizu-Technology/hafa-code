@@ -19,7 +19,6 @@ const HULL = { long: 1.3, deep: 0.55 }
 const MOORING = 0.7
 const MIDDLE: Point = [17, 18]
 const CHART = { left: 1, right: 31.5, top: 0, bottom: 33.6 }
-export const MAX_LEGS = 60
 export const MOST_MILES = 30
 
 export const FIRST_PROGRAM = `// Sail to Malesso'
@@ -148,6 +147,7 @@ export function plotVoyage(legs: readonly Leg[]): Voyage {
   let [x, y] = HARBOR
   let miles = 0
   let heading = ''
+  let drawn = ''
   const finish = (ending: Ending): Voyage => {
     const arrived = Math.hypot(x - GOAL[0], y - GOAL[1]) <= GOAL_RADIUS
     return {
@@ -171,7 +171,12 @@ export function plotVoyage(legs: readonly Leg[]): Voyage {
     x += way[0] * sailed
     y += way[1] * sailed
     miles += sailed
-    if (sailed > 0) points.push([x, y])
+    if (sailed > 0) {
+      // Steps that carry on the same way, as a loop makes, are one line on the map.
+      if (drawn === heading) points.pop()
+      points.push([x, y])
+      drawn = heading
+    }
     if (sailed < leg.miles) return finish(shoreIn <= edgeIn ? 'ashore' : 'off-chart')
   }
   return finish('at-sea')
@@ -301,7 +306,6 @@ export function readSailCalls(stdout: string): SailCalls {
       return { legs, problem: `After "${direction}", write how many miles, like sail("${direction}", 5).` }
     }
     legs.push({ direction, miles })
-    if (legs.length === MAX_LEGS) break
   }
   return { legs, problem: null }
 }
@@ -353,9 +357,11 @@ const BOAT_JS = `// Everything the page needs to turn sail("west", 10) into a mo
   window.sail = (direction, miles) => {
     const heading = headings[direction]
     if (!heading) throw new Error("Try north, south, east or west, not " + direction)
-    for (let gone = 0; gone < miles && !stopped; gone += 0.05) {
-      const nextX = x + heading[0] * 0.05
-      const nextY = y + heading[1] * 0.05
+    let left = miles
+    while (left > 0 && !stopped) {
+      const step = Math.min(left, 0.05)
+      const nextX = x + heading[0] * step
+      const nextY = y + heading[1] * step
       if (onLand(nextX, nextY) || offMap(nextX, nextY)) {
         stopped = true
         console.log(onLand(nextX, nextY) ? "Land! The trip ends here." : "Off the map. The trip ends here.")
@@ -364,6 +370,7 @@ const BOAT_JS = `// Everything the page needs to turn sail("west", 10) into a mo
       x = nextX
       y = nextY
       trip.push([x, y])
+      left -= step
     }
   }
 

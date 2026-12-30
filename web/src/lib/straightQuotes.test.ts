@@ -18,3 +18,10 @@ test.each([
   expect(straightenQuotes(typed)).toBe(fixed)
   expect(fixed).toHaveLength(typed.length)
 })
+
+test('keeps up with a very long line full of curly quotes', () => {
+  const typed = `print("${'“a” '.repeat(40_000)}")`
+  expect(straightenQuotes(typed)).toBe(typed)
+  const single = `print('${'I’m '.repeat(40_000)}')`
+  expect(straightenQuotes(single)).toBe(single)
+})

@@ -72,6 +72,17 @@ describe('voyages', () => {
     expect(Boolean(result.fix) || result.restart).toBe(true)
   })
 
+  test('a loop of small steps draws the same line as one long step', () => {
+    const inSteps = plotVoyage([...Array.from({ length: 100 }, () => ({ direction: 'west', miles: 0.1 })), ...route(['south', 15], ['east', 4])])
+    const inOne = plotVoyage(route(['west', 10], ['south', 15], ['east', 4]))
+    expect(inSteps.ending).toBe('arrived')
+    expect(inSteps.points).toHaveLength(inOne.points.length)
+    inSteps.points.forEach(([x, y], index) => {
+      expect(x).toBeCloseTo(inOne.points[index][0], 6)
+      expect(y).toBeCloseTo(inOne.points[index][1], 6)
+    })
+  })
+
   test('knows when someone sails all the way round', () => {
     const result = report(['west', 10], ['south', 18], ['east', 25], ['north', 31], ['west', 20], ['south', 12])
     expect(result.title).toBe('You sailed all the way round Guam.')
@@ -117,6 +128,14 @@ describe('reading the program', () => {
     expect(readSailCalls('\u0001sail ["west",3]\n\u0001sail ["we')).toEqual({ legs: [{ direction: 'west', miles: 3 }], problem: null })
   })
 
+  test('reads every call a long loop makes', () => {
+    const calls = (count: number) => '\u0001sail ["west",0.1]\n'.repeat(count)
+    expect(readSailCalls(calls(60)).legs).toHaveLength(60)
+    expect(readSailCalls(calls(61)).legs).toHaveLength(61)
+    expect(readSailCalls(`${calls(100)}\u0001sail ["south",15]\n`).legs[100]).toEqual({ direction: 'south', miles: 15 })
+    expect(readSailCalls(`${calls(60)}\u0001sail ["up",1]\n`).problem).toContain('"north"')
+  })
+
   test('keeps line numbers and explains problems plainly', () => {
     expect(sailProgram('a\nb').split('\n')).toHaveLength(2)
     expect(readSailCalls('\u0001sail ["up",3]\n').problem).toContain('"north"')
@@ -136,6 +155,7 @@ describe('reading the program', () => {
   test.each([
     ['the learner’s own names', 'const boat = 3\nlet x = 1\nfunction draw() {}\nsail("west", boat)', route(['west', 3])],
     ['calls after the boat ran aground', 'sail("west", 10)\nsail("south", 8)\nsail("east", 4)\nsail("north", 5)\nsail("west", 3)', route(['west', 10], ['south', 8], ['east', 4])],
+    ['steps smaller than its own', 'for (let i = 0; i < 50; i++) sail("west", 0.01)\nsail("west", 9.5)\nsail("south", 15)\nsail("east", 4)', route(['west', 10], ['south', 15], ['east', 4])],
     ['calls after the boat left the map', 'sail("north", 30)\nsail("west", 3)', route(['north', 30])],
   ])('the project page handles %s', (_name, program, legs) => {
     const [, , { content: boat }] = sailProjectFiles(program)
