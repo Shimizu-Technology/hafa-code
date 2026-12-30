@@ -1,6 +1,4 @@
-import compilerRelease from '../../vendor/openjdk-8/release.json'
-import compilerUrl from '../../vendor/openjdk-8/tools.jar?url'
-import { downloadJavaCompiler, JavaLoadError } from './javaCompiler'
+import { JavaLoadError, requestJavaCompiler } from './javaCompiler'
 import {
   appendJavaOutput,
   createJavaRunSlot,
@@ -38,7 +36,8 @@ type AbortRequest = {
   type: 'abort'
 }
 
-type RunnerRequest = RunRequest | StdinRequest | AbortRequest
+/** The compiler reply has its own listener, in requestJavaCompiler. */
+type RunnerRequest = RunRequest | StdinRequest | AbortRequest | { type: 'compiler' }
 
 type ActiveRun = JavaOutputState & {
   id: string
@@ -248,10 +247,7 @@ function initializeRuntime(startupTimeoutMs: number) {
       },
     })
 
-    const compiler = await downloadJavaCompiler(
-      { url: compilerUrl, bytes: compilerRelease.bytes },
-      Math.max(1_000, Math.floor(startupTimeoutMs / 2)),
-    )
+    const compiler = await requestJavaCompiler(Math.max(1_000, Math.floor(startupTimeoutMs / 2)))
     cheerpOSAddStringFile(COMPILER_CLASSPATH, compiler)
     cheerpOSAddStringFile(RUNTIME_SOURCE_PATH, encoder.encode(RUNTIME_SOURCE))
     const compilerMessages: string[] = []
@@ -345,6 +341,8 @@ async function runJava(request: RunRequest) {
 // The classic bootstrap loads CheerpJ before importing this bundled module.
 self.onmessage = (event: MessageEvent<RunnerRequest>) => {
   const request = event.data
+  if (request.type === 'compiler') return
+
   if (request.type === 'stdin') {
     inputBridges.get(request.id)?.write(request.value)
     return

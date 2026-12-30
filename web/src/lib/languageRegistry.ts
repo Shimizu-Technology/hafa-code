@@ -1,3 +1,6 @@
+import { bytes, sha256 } from '../../vendor/openjdk-8/release.json'
+import javaCompilerUrl from '../../vendor/openjdk-8/tools.jar?url'
+import { serveJavaCompiler } from '../workers/javaCompiler'
 import javaRunnerModuleUrl from '../workers/javaRunner.worker.ts?worker&url'
 import type { ProjectFile, ProjectFileLanguage, ProjectKind, RunnerLanguage } from './projectTypes'
 
@@ -17,6 +20,7 @@ function directoryName(path: string) {
 
 function createJavaRunnerWorker() {
   const worker = new Worker('/javaRunner.bootstrap.js')
+  serveJavaCompiler(worker, { url: javaCompilerUrl, bytes, sha256 })
   worker.postMessage({
     type: '__hafa_initialize',
     moduleUrl: new URL(javaRunnerModuleUrl, window.location.href).href,

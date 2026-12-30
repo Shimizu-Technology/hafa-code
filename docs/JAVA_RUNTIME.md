@@ -24,8 +24,8 @@ run can therefore take noticeably longer and transfer tens of megabytes. Later
 runs in the same warm worker skip runtime setup, and the browser keeps the
 compiler for later visits.
 
-If CheerpJ or the compiler cannot be loaded, or the compiler file is not the
-expected jar, the output panel says "Java couldn’t load. Your code is safe." and
+If CheerpJ or the compiler cannot be loaded, or the compiler file does not match
+its recorded size and SHA-256, the output panel says "Java couldn’t load. Your code is safe." and
 its button becomes Try again, which starts a new worker. The technical reason is
 in the browser console.
 
@@ -37,13 +37,23 @@ records the download address, the SHA-256 of the archive and of the file, and th
 matching source release. A unit test and the production build both check the
 file. Nothing is downloaded for it at build time.
 
+The page downloads it and hands it to the Java worker, because learner code runs
+in that worker and its security policy allows no request to this site. The page
+checks the size and SHA-256 every time. A damaged copy in the browser's cache is
+fetched again from the server. The service worker leaves the file alone.
+
+Its license, notices and source links are published at `/licenses/java/`, linked
+from the footer. A release in this repository keeps a copy of the source archive.
+
 Hafa Code used to fetch this file from Leaning Technologies' JavaFiddle site. On
 December 30, 2026 that address was found redirecting to a web page, and Java no
 longer ran for anyone.
 
 To update it, download the new Temurin 8 JDK archive for Linux x64, check the
-archive's published SHA-256, replace `tools.jar` and the license files from it,
-update `release.json` and `THIRD_PARTY_NOTICES.md`, and run the check below.
+archive's published SHA-256, replace `tools.jar` and the files in
+`web/public/licenses/java/` from it, publish the matching source archive as a
+release here, update `release.json`, the license page and
+`THIRD_PARTY_NOTICES.md`, and run the check below.
 
 ## Checking real Java
 

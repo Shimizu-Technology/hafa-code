@@ -9,31 +9,62 @@ export class JavaLoadError extends Error {
   }
 }
 
-export interface JavaCompilerFile { url: string; bytes: number }
+export interface JavaCompilerFile { url: string; bytes: number; sha256: string }
 
-/** A jar is a zip file: it opens with "PK\3\4". An error page or a cut-off file is not the compiler. */
-function isCompiler(content: Uint8Array, expectedBytes: number) {
-  return content.byteLength === expectedBytes
-    && content[0] === 0x50 && content[1] === 0x4b && content[2] === 3 && content[3] === 4
+async function isCompiler(content: ArrayBuffer, { bytes, sha256 }: JavaCompilerFile) {
+  if (content.byteLength !== bytes) return false
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', content))
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('') === sha256
 }
 
-/** Downloads the self-hosted Java 8 compiler (web/vendor/openjdk-8) and checks that it is all there. */
-export async function downloadJavaCompiler({ url, bytes }: JavaCompilerFile, timeoutMs: number): Promise<Uint8Array> {
+/** Downloads the self-hosted Java 8 compiler (web/vendor/openjdk-8) and returns it only if it is that exact file. */
+export async function downloadJavaCompiler(file: JavaCompilerFile, timeoutMs: number): Promise<ArrayBuffer> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(new Error(`The Java compiler did not finish downloading in ${timeoutMs / 1000} seconds.`)), timeoutMs)
   try {
-    const attempt = async (address: string, cache?: RequestCache) => {
-      const response = await fetch(address, { signal: controller.signal, cache })
+    const attempt = async (cache: RequestCache) => {
+      const response = await fetch(file.url, { signal: controller.signal, cache })
       if (!response.ok) throw new Error(`The Java compiler download answered ${response.status}.`)
-      return new Uint8Array(await response.arrayBuffer())
+      return response.arrayBuffer()
     }
-    const saved = await attempt(url)
-    if (isCompiler(saved, bytes)) return saved
-    // The browser may have kept a damaged copy, so ask the server itself once.
-    const fresh = await attempt(`${url}?fresh=1`, 'reload')
-    if (isCompiler(fresh, bytes)) return fresh
-    throw new Error(`The Java compiler download was ${fresh.byteLength} bytes and is not the expected jar.`)
+    const saved = await attempt('default')
+    if (await isCompiler(saved, file)) return saved
+    // The browser may have kept a damaged copy. "reload" asks the server and replaces it.
+    const fresh = await attempt('reload')
+    if (await isCompiler(fresh, file)) return fresh
+    throw new Error(`The Java compiler download was ${fresh.byteLength} bytes and is not the expected file.`)
   } finally {
     clearTimeout(timer)
   }
+}
+
+interface CompilerRequest { type: 'compiler_request'; timeoutMs: number }
+interface CompilerReply { type: 'compiler'; content?: ArrayBuffer; reason?: string }
+
+/**
+ * The page fetches the compiler for the Java worker. Learner code runs in that worker, so the
+ * worker's own security policy allows no request to this site.
+ */
+export function serveJavaCompiler(worker: Worker, file: JavaCompilerFile) {
+  worker.addEventListener('message', ({ data }: MessageEvent<CompilerRequest>) => {
+    if (data.type !== 'compiler_request') return
+    downloadJavaCompiler(file, data.timeoutMs).then(
+      (content) => worker.postMessage({ type: 'compiler', content } satisfies CompilerReply, [content]),
+      (error: unknown) => worker.postMessage({ type: 'compiler', reason: String(error) } satisfies CompilerReply),
+    )
+  })
+}
+
+/** The worker's side of serveJavaCompiler. */
+export function requestJavaCompiler(timeoutMs: number): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    const receive = ({ data }: MessageEvent<CompilerReply>) => {
+      if (data.type !== 'compiler') return
+      self.removeEventListener('message', receive)
+      if (data.content) resolve(new Uint8Array(data.content))
+      else reject(new Error(data.reason))
+    }
+    self.addEventListener('message', receive)
+    self.postMessage({ type: 'compiler_request', timeoutMs } satisfies CompilerRequest)
+  })
 }

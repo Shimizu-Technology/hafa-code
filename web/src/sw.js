@@ -28,6 +28,11 @@ function shouldHandleRequest(request, url) {
   if (url.pathname.startsWith('/@')) return false
   if (url.pathname.startsWith('/src/')) return false
   if (url.pathname.startsWith('/node_modules/')) return false
+  // The browser's own cache keeps the 18 MB Java compiler. A copy here could be a damaged one,
+  // and the runner's request for a new one would never reach the server.
+  if (url.pathname.endsWith('.jar')) return false
+  // License pages are not the workspace, which every other page load is saved as.
+  if (url.pathname.startsWith('/licenses/')) return false
   // The Rust Lab is a separate cross-origin-isolated page with its own toolchain cache.
   if (url.pathname.startsWith('/labs/')) return false
   if (url.pathname.startsWith('/assets/rust-toolchain/')) return false

@@ -92,9 +92,10 @@ files can be cached as immutable like the rest of `/assets/`.
 ### Java
 
 Use CheerpJ 4.3 in a classic Web Worker with its Java 8 runtime. On the first
-run, the worker downloads the hosted CheerpJ runtime, and the OpenJDK 8 compiler
-from Hafa Code itself (`web/vendor/openjdk-8/tools.jar`, under a content-hashed
-address the browser keeps for a year). The compiler is copied into CheerpJ's
+run, the worker downloads the hosted CheerpJ runtime, and the page hands it the
+OpenJDK 8 compiler from Hafa Code itself (`web/vendor/openjdk-8/tools.jar`, under
+a content-hashed address the browser keeps for a year, checked by SHA-256 on
+every use). The compiler is copied into CheerpJ's
 transient `/str` filesystem.
 
 - compile `Main.java` and default-package helper classes with `javac`
@@ -104,7 +105,7 @@ transient `/str` filesystem.
 - bridge line-oriented `System.in` reads to the browser terminal
 - keep the initialized worker warm for repeat runs
 - terminate the entire worker for Stop or timeout
-- permit only this site and the CheerpJ host in the Java worker's production CSP
+- permit connections only to the CheerpJ host in the Java worker's production CSP
 
 The first release targets Java 8 language and library behavior. It does not
 provide packages, Maven/Gradle, external JARs, desktop GUI support, or a general

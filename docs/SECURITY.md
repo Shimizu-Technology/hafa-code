@@ -58,8 +58,8 @@ Web Worker. Rails never compiles or runs Java.
 - Output is capped at 256 KiB
 - Runtime startup and project execution have separate time limits
 - Stop terminates the worker, including the JVM and the running program
-- The worker response CSP can contact only the pinned CheerpJ runtime host and this site's own static files, which include the compiler
-- The Java worker cannot contact the Hafa API, Clerk, or any other origin
+- The worker response CSP can contact only the pinned CheerpJ runtime host
+- The Java worker cannot contact this site, the Hafa API, Clerk, or any other origin; the page fetches the compiler and hands it over
 
 CheerpJ and the Java 8 compiler are fetched only for Java runs. This is a
 third-party runtime dependency; deployment eligibility must continue to be
@@ -143,8 +143,8 @@ asset receives a worker-specific policy containing `'unsafe-eval'`. The separate
 that broader exception. The TypeScript, SQL, Python, and Go workers follow the same stricter pattern.
 Like ruby.wasm, CheerpJ requires `'unsafe-eval'` for its trusted JavaScript
 bridge. That exception is limited to the generated Java worker response. The
-Java worker also allows the pinned CheerpJ host and, for the compiler file, this
-site itself; it still excludes the app API and authentication origins. All worker policies block nested workers and do not
+Java worker also allows the pinned CheerpJ host; it excludes this site, the app
+API and authentication origins from its connections. All worker policies block nested workers and do not
 inherit Clerk or other unrelated third-party origins.
 
 `npm run build` verifies that the generated runner filename is covered by the

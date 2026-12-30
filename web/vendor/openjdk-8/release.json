@@ -7,6 +7,7 @@
   "archive": "https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u514-b01/OpenJDK8U-jdk_x64_linux_hotspot_8u514b01.tar.gz",
   "archiveSha256": "27eda854481d20806d918b30cdd417c6bed4fd15882e24f3595dc8ae7fb5d095",
   "sourceArchive": "https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u514-b01/OpenJDK8U-jdk-sources_8u514b01.tar.gz",
+  "sourceMirror": "https://github.com/Shimizu-Technology/hafa-code/releases/download/openjdk-jdk8u514-b01-source/OpenJDK8U-jdk-sources_8u514b01.tar.gz",
   "sourceArchiveSha256": "3c355244f5a06e0eca8fe0d1b63ba200d1491845b907950403b82df9fb27fb58",
   "sourceRepository": "https://github.com/adoptium/jdk8u",
   "license": "GPL-2.0-only WITH Classpath-exception-2.0"

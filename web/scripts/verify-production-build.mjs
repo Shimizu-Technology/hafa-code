@@ -154,8 +154,8 @@ assert(javaRunnerScripts.includes('https://cjrtnc.leaningtech.com'), 'Java runne
 const javaRunnerConnections = directiveSources(javaRunnerPolicy, 'connect-src')
 assert.deepEqual(
   javaRunnerConnections,
-  ["'self'", 'https://cjrtnc.leaningtech.com'],
-  'Java runner CSP connect-src must allow exactly this site (for the compiler) and the CheerpJ host',
+  ['https://cjrtnc.leaningtech.com'],
+  'Java runner CSP connect-src must allow only the CheerpJ host: learner code runs in that worker, so the page fetches the compiler for it',
 )
 for (const applicationOrigin of applicationThirdPartyOrigins) {
   assert(
@@ -232,9 +232,14 @@ assert.equal(
   javaCompiler.sha256,
   'The Java compiler must be the unmodified file from the recorded OpenJDK release',
 )
-assert(!serviceWorker.includes('.jar'), 'The Java compiler must remain lazy and outside the service-worker app shell')
-const javaRunnerSource = await readFile(new URL(assetNames.find((name) => /^javaRunner\.worker-[^.]+\.js$/.test(name)), ASSETS_DIRECTORY), 'utf8')
-assert(javaRunnerSource.includes(javaCompilerNames[0]), `The Java runner must load its compiler from ${javaCompilerPath}`)
+assert(!serviceWorker.includes(javaCompilerNames[0]), 'The Java compiler must remain lazy and outside the service-worker app shell')
+const scriptSources = await Promise.all(assetNames.filter((name) => name.endsWith('.js')).map((name) => readFile(new URL(name, ASSETS_DIRECTORY), 'utf8')))
+assert(scriptSources.some((source) => source.includes(javaCompilerNames[0])), `The workspace must load the Java compiler from ${javaCompilerPath}`)
+const javaLicensePage = await readFile(new URL('licenses/java/index.html', DIST_DIRECTORY), 'utf8')
+for (const [, file] of javaLicensePage.matchAll(/href="([A-Z_]+\.txt)"/g)) await readFile(new URL(`licenses/java/${file}`, DIST_DIRECTORY))
+for (const fact of [javaCompiler.release, javaCompiler.sha256, javaCompiler.sourceArchive, javaCompiler.sourceMirror, javaCompiler.sourceArchiveSha256, 'LICENSE.txt', 'NOTICE.txt', 'ASSEMBLY_EXCEPTION.txt', 'THIRD_PARTY_README.txt']) {
+  assert(javaLicensePage.includes(fact), `The published Java license page must name ${fact}`)
+}
 console.log(`Verified self-hosted Java compiler ${javaCompilerPath} (${javaCompiler.release})`)
 
 const productionScriptNames = assetNames.filter((name) => name.endsWith('.js'))
