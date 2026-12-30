@@ -43,7 +43,7 @@ const STUB_CLERK_SCRIPT = `(() => {
       listener(resources())
       return () => listeners.delete(listener)
     },
-    openSignIn() {},
+    openSignIn() { become('${FIRST}') },
     openSignUp() {},
     mountUserButton(node) {
       node.innerHTML = '<button type="button">Sign out</button><button type="button">Switch student</button>'
@@ -184,3 +184,68 @@ test('two tabs signed in as one student both leave the account, and neither brin
   for (const page of [guest, first, second]) await expectNoTrace(page, title)
   expect(await stored(guest)).not.toContain('private to the first student')
 })
+
+test('when a student comes back in another tab, one they left signed out does not take their newer text', async ({ context, page: other }) => {
+  const title = `First student ${Date.now()}`
+  await serveClerk(context)
+  await open(other)
+  const student = await firstStudent(context, title)
+  await account(student, 'Sign out').click()
+  await expect(account(student, 'Sign in')).toBeVisible()
+  // As before this change, signing out leaves the project here, and a tab opened now shows it as it was.
+  const guest = await context.newPage()
+  await open(guest, '/')
+  await projects(guest).getByRole('button', { name: new RegExp(title) }).click()
+  await expect(editor(guest)).toContainText('private to the first student')
+
+  await student.bringToFront()
+  await account(student, 'Sign in').click()
+  await expect(account(student, 'Sign out')).toBeVisible()
+  await expect(projects(student)).toContainText(title)
+  await projects(student).getByRole('button', { name: new RegExp(title) }).click()
+  await type(student, '// newer private text')
+  await expect.poll(() => stored(guest)).toContain('newer private text')
+  await guest.bringToFront()
+  await guest.waitForTimeout(500)
+  await expect(editor(guest)).not.toContainText('newer private text')
+  await projects(guest).getByRole('button', { name: 'Ruby', exact: true }).click()
+  await type(guest, '# typed by a guest')
+  await projects(guest).getByRole('button', { name: new RegExp(title) }).click()
+  await expect(editor(guest)).toContainText('private to the first student')
+  await expect(editor(guest)).not.toContainText('newer private text')
+})
+
+for (const closes of [true, false]) {
+  test(`a tab that is still checking sign-in keeps what is typed in another one, which ${closes ? 'closes at once' : 'stays open'}`, async ({ context, page: a }) => {
+    await serveClerk(context)
+    await open(a)
+    await type(a, '# before')
+    // This browser was signed in before, and the sign-in code never arrives.
+    await context.addCookies([{ name: '__client_uat', value: String(Math.floor(Date.now() / 1000)), url: test.info().project.use.baseURL! }])
+    await context.route('**/assets/ClerkBridge-*.js', () => {})
+    const b = await context.newPage()
+    await open(b, '/')
+    await expect(b.getByText('Checking your account').first()).toBeVisible()
+    await type(a, '# typed while the other tab checks')
+    if (closes) {
+      await a.waitForTimeout(800)
+      await a.close({ runBeforeUnload: false })
+      await b.waitForTimeout(1_500)
+    } else {
+      await a.waitForTimeout(300)
+      const settled = await stored(a)
+      const saves = await b.evaluate(() => new Promise<number>((resolve) => {
+        let count = 0
+        window.addEventListener('storage', ({ key }) => { if (key === 'hafa-code-projects-v2') count += 1 })
+        window.setTimeout(() => resolve(count), 4_000)
+      }))
+      expect(saves).toBe(0)
+      expect(await stored(a)).toBe(settled)
+    }
+    await expect(b.getByText('Checking your account').first()).toBeVisible()
+    expect(await stored(b)).toContain('# typed while the other tab checks')
+    await expect(editor(b)).toContainText('# typed while the other tab checks')
+    await b.reload()
+    await expect(editor(b)).toContainText('# typed while the other tab checks')
+  })
+}

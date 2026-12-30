@@ -86,3 +86,33 @@ test('a stopped front page program still waits after its helper file is deleted'
   await expect(waiting(page)).toBeVisible()
   await expect(preview(page)).toHaveCount(0)
 })
+
+test('a page that loads in one tab does not clear the note of a loop running in another', async ({ context, page: a }) => {
+  const notes = (page: Page) => page.evaluate(() => localStorage.getItem('hafa-code-unfinished-previews-v1'))
+  await a.goto('/?lang=web')
+  await expect(preview(a)).toHaveCount(1)
+  await edit(a, 'script.js', 'document.body.append("short")')
+  const b = await context.newPage()
+  await b.goto('/')
+  await editor(b).waitFor()
+  await expect(shown(b).getByText('short')).toBeVisible()
+  await expect.poll(() => notes(b), { timeout: 8_000 }).toBeNull()
+  await b.getByRole('button', { name: 'script.js', exact: true }).first().click()
+  await editor(b).click()
+  await b.keyboard.press('ControlOrMeta+a')
+
+  // The first tab's page reports twice: when it has loaded, and once more three seconds after its scripts ended.
+  await a.getByRole('button', { name: 'Refresh' }).click()
+  await b.keyboard.insertText('const start = Date.now(); while (Date.now() - start < 9000) {}')
+  await expect(b.getByText('You have changes the preview has not shown yet.')).toBeVisible()
+  void b.getByRole('button', { name: 'Refresh' }).click({ noWaitAfter: true, timeout: 12_000 }).catch(() => {})
+  // Four seconds into the loop, its note is still there for the next visit.
+  const next = await context.newPage()
+  await next.goto('/preview-frame.html')
+  await next.waitForTimeout(4_000)
+  expect(await notes(next)).not.toBeNull()
+  void b.close().catch(() => {})
+  await next.goto('/')
+  await expect(waiting(next)).toBeVisible({ timeout: 20_000 })
+  await expect(preview(next)).toHaveCount(0)
+})

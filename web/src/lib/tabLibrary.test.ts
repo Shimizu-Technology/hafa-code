@@ -3,6 +3,7 @@ import { PROJECT_LIBRARY_STORAGE_KEY as KEY, createProject, loadProjectLibrary, 
 import type { SavedProject } from './projectTypes'
 import { REMOVED_PROJECTS_STORAGE_KEY, forgetRemoval, readRemovals, rememberRemoval } from './removedProjects'
 import { createTabLibrary, withTypedSince } from './tabLibrary'
+import { mergeWorkspaceLibraries } from './workspaceBackup'
 
 let clock = Date.parse('2027-01-04T00:00:00Z')
 const now = () => new Date(clock += 1_000).toISOString()
@@ -25,7 +26,7 @@ const oldTab = () => {
   return { get library() { return library }, set(next: ProjectLibrary) { library = next; store({ activeProjectId: next.activeProjectId, projects: next.projects }) } }
 }
 
-function openTab(name: string, account?: number) {
+function openTab(name: string, account?: number, checking = false) {
   const own = createTabLibrary(name)
   let library = loadProjectLibrary()
   let writes = 0
@@ -42,8 +43,9 @@ function openTab(name: string, account?: number) {
     removed: [] as string[],
     set(next: ProjectLibrary) {
       library = next
-      if (account !== undefined) return counted(() => own.saveForAccount(library, account))
-      const result = counted(() => own.sync(library, true))
+      const user = account
+      if (user !== undefined) return counted(() => own.saveForAccount(library, user))
+      const result = counted(() => own.sync(library, true, checking))
       tab.take(result)
       return result.saved
     },
@@ -55,7 +57,7 @@ function openTab(name: string, account?: number) {
     /** What the page does after a `storage` event, and a second later if something was overwritten. */
     hear() {
       if (account !== undefined) return
-      const result = counted(() => own.sync(library, false))
+      const result = counted(() => own.sync(library, false, checking))
       tab.take(result)
       if (result.behind) tab.take(counted(() => own.putBack(library)))
     },
@@ -66,6 +68,21 @@ function openTab(name: string, account?: number) {
       if (!/^\d+$/.test(id)) rememberRemoval(target)
       const projects = library.projects.filter((item) => item !== target)
       tab.set({ activeProjectId: projects[0].id, projects })
+    },
+    /** Brings a backup back, as the page does: written in one go first, then saved as this tab's own. */
+    restore(backup: ProjectLibrary) {
+      tab.take({ ...own.merge(library), saved: false, failed: false })
+      library = mergeWorkspaceLibraries(library, backup, readRemovals())
+      store(library)
+      writes += 1
+      forgetRemoval(...library.projects.map(({ id }) => id))
+      own.wroteElsewhere(library)
+      tab.set(library)
+    },
+    nobodySignedIn() {
+      checking = false
+      own.signedOut(library, false)
+      tab.set(library)
     },
     signOut() {
       account = undefined
@@ -222,20 +239,22 @@ describe('two signed-out tabs', () => {
   })
 })
 
-test('any mix of typing, adding and deleting in three tabs settles, and loses no text', () => {
+test.each([['nobody signed in', false], ['sign-in still being checked in some of them', true]])('any mix of typing, adding, deleting and restoring in three tabs settles, and loses no text, %s', (_name, checking) => {
   let seed = 7
   const random = (below: number) => (seed = (seed * 48_271) % 2_147_483_647) % below
   for (let game = 0; game < 300; game += 1) {
     localStorage.clear()
     store(list(project('p0'), project('p1')))
-    const tabs = [openTab('a'), openTab('b'), openTab('c')]
+    const tabs = [openTab('a'), openTab('b', undefined, checking), openTab('c', undefined, checking)]
+    const backups = [tabs[0].library]
+    if (checking) store({ ...stored(), projects: [...stored().projects, cloud('73', 1)] })
     const lastTyped = new Map<string, string>()
     const deleted = new Set<string>()
     let made = 2
     for (let step = 0; step < 25; step += 1) {
       const tab = tabs[random(3)]
       const target = tab.library.projects[random(tab.library.projects.length)]
-      const act = random(10)
+      const act = random(13)
       if (act < 5) {
         const text = `game ${game} step ${step}`
         tab.type(target.id, text)
@@ -243,6 +262,15 @@ test('any mix of typing, adding and deleting in three tabs settles, and loses no
         lastTyped.set(text, text)
       } else if (act === 5) tab.add(project(`p${made++}`))
       else if (act === 6 && tab.library.projects.length > 1) { deleted.add(target.files[0].content); tab.remove(target.id) }
+      else if (act === 10) backups.push(tab.library)
+      else if (act === 11) {
+        tab.hear()
+        const before = texts(tab.library)
+        tab.restore(backups[random(backups.length)])
+        // What the backup replaced is gone on purpose.
+        before.filter((text) => !texts(tab.library).includes(text)).forEach((text) => deleted.add(text))
+        texts(tab.library).forEach((text) => deleted.delete(text))
+      } else if (act === 12 && checking && step > 12) tab.nobodySignedIn()
       else tab.hear()
     }
     for (let round = 0; round < 6; round += 1) tabs.forEach((tab) => tab.hear())
@@ -251,10 +279,45 @@ test('any mix of typing, adding and deleting in three tabs settles, and loses no
     for (let round = 0; round < 3; round += 1) tabs.forEach((tab) => tab.hear())
     expect(tabs.reduce((sum, tab) => sum + tab.writes, 0)).toBe(writes)
     expect(localStorage.getItem(KEY)).toBe(settled)
-    tabs.forEach((tab) => expect(texts(tab.library)).toEqual(texts(stored())))
+    const local = ({ projects }: ProjectLibrary) => texts({ activeProjectId: '', projects: projects.filter(({ id }) => id !== '73') })
+    tabs.forEach((tab) => expect(local(tab.library)).toEqual(local(stored())))
     lastTyped.forEach((text) => { if (!deleted.has(text)) expect(texts(stored())).toContain(text) })
     expect(new Set(stored().projects.map(({ id }) => id)).size).toBe(stored().projects.length)
   }
+})
+
+describe('a backup restored in one of two tabs', () => {
+  test.each([['the restoring tab', true], ['the other tab', false]])('wins in both, when %s typed the text it replaces', (_name, own) => {
+    store(list(project('p', 'version A')))
+    const [a, b] = [openTab('a'), openTab('b')]
+    const backup = a.library
+    ;(own ? a : b).type('p', 'version B')
+    a.hear()
+    b.hear()
+    a.restore(backup)
+    b.hear()
+    a.hear()
+    const writes = a.writes + b.writes
+    for (let round = 0; round < 3; round += 1) { b.hear(); a.hear() }
+    expect(a.writes + b.writes).toBe(writes)
+    for (const library of [a.library, b.library, stored()]) expect(texts(library)).toEqual(['version A'])
+    b.type('p', 'version A, and on')
+    expect(texts(openTab('later').library)).toEqual(['version A, and on'])
+  })
+
+  test('brings a deleted project back in both', () => {
+    store(list(project('p'), project('q')))
+    const [a, b] = [openTab('a'), openTab('b')]
+    const backup = a.library
+    a.type('p', 'typed later')
+    b.hear()
+    a.remove('p')
+    // This one has not heard of the deletion when the backup comes back.
+    a.restore(backup)
+    b.hear()
+    a.hear()
+    for (const library of [a.library, b.library, stored()]) expect(texts(library)).toEqual(['p', 'q'])
+  })
 })
 
 describe('a tab on an older version of the site', () => {
@@ -381,6 +444,41 @@ describe('a shared computer', () => {
     expect(a.library.activeProjectId).toBe('mine')
   })
 
+  test('while sign-in is checked, a tab takes in local work, answers no save, and neither shows nor drops a cloud project', () => {
+    store(list(project('p'), cloud('11', 1)))
+    const a = openTab('a')
+    const slow = openTab('slow', undefined, true)
+    a.hear()
+    const { writes } = slow
+    a.type('p', 'typed in a')
+    slow.hear()
+    expect(slow.writes).toBe(writes)
+    expect(texts(slow.library)).toEqual(['cloud 11', 'typed in a'])
+    // A signed-in tab saves its account's list, and this one knows neither whose it is nor who is here.
+    const student = openTab('student', 1)
+    student.set({ activeProjectId: '12', projects: [cloud('12', 1), project('p', 'typed by the student')] })
+    slow.hear()
+    expect(texts(slow.library)).toEqual(['cloud 11', 'typed by the student'])
+    slow.add(project('new'))
+    expect(texts(slow.library)).toEqual(['cloud 11', 'new', 'typed by the student'])
+    expect(texts(stored())).toEqual(['cloud 11', 'cloud 12', 'new', 'typed by the student'])
+  })
+
+  test('a tab that was signed out of a cloud project keeps the text it had when its owner goes on elsewhere', () => {
+    const first = openTab('first', 1)
+    first.set(list(cloud('73', 1, 'old private text'), project('mine')))
+    first.signOut()
+    const guest = openTab('guest')
+    expect(texts(guest.library)).toEqual(['mine', 'old private text'])
+    const owner = openTab('owner', 1)
+    owner.set({ ...owner.library, projects: [cloud('73', 1, 'new private text'), ...owner.library.projects.slice(1)] })
+    guest.hear()
+    expect(texts(guest.library)).toEqual(['mine', 'old private text'])
+    guest.type('mine', 'typed')
+    expect(texts(guest.library)).toEqual(['old private text', 'typed'])
+    expect(guest.copies).toBe(0)
+  })
+
   test('a project saved to an account leaves the other tab and does not come back twice', () => {
     store(list(project('p'), project('q')))
     const guest = openTab('guest')
@@ -443,4 +541,13 @@ test('letters typed while a merge was on its way are kept, also in a project tha
   expect(texts(shown)).toEqual(['found', 'new', 'p and a letter', 'q and a letter', 'theirs'])
   expect(shown.projects.find(({ id }) => id === 'copy')?.title).toBe('p Conflict Copy')
   expect(shown.activeProjectId).toBe('copy')
+})
+
+test('a starter opens when both projects go in the same moment, each deleted in another tab', () => {
+  const before = list(project('p'), project('q'))
+  const [p, q] = before.projects
+  const shown = withTypedSince({ activeProjectId: 'p', projects: [p] }, before, { activeProjectId: 'q', projects: [q] }, new Map())
+  expect(shown.projects).toHaveLength(1)
+  expect(shown.projects[0].kind).toBe('python')
+  expect(shown.activeProjectId).toBe(shown.projects[0].id)
 })

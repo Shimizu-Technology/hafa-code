@@ -181,12 +181,14 @@ it('marks the sandboxed preview frame and console messages for replay masking wh
 
 describe('a page that did not finish loading last time', () => {
   const files = [{ path: 'index.html', language: 'html' as const, content: '<h1>Test</h1>' }]
-  const connect = () => {
-    const posted: unknown[] = []
-    const port = { close: vi.fn(), postMessage: (message: unknown) => posted.push(message), start: vi.fn(), onmessage: null } as unknown as MessagePort
-    const frame = screen.getByTitle('Web preview') as HTMLIFrameElement
+  const runIn = (html: string) => /'hafa-code-preview-loaded', run: '([^']+)'/.exec(html)?.[1]
+  const connect = (frame = screen.getByTitle('Web preview') as HTMLIFrameElement) => {
+    const posted: Array<{ html: string }> = []
+    const port = { close: vi.fn(), postMessage: (message: { html: string }) => posted.push(message), start: vi.fn(), onmessage: null } as unknown as MessagePort
     act(() => window.dispatchEvent(new MessageEvent('message', { data: { source: 'hafa-code-preview-connect' }, source: frame.contentWindow, ports: [port] })))
-    return { posted, loaded: () => act(() => port.onmessage?.(new MessageEvent('message', { data: { source: 'hafa-code-preview-loaded' } }))) }
+    /** The page that was sent `back` pages before the last one reports that it has loaded. */
+    const loaded = (back = 0) => act(() => port.onmessage?.(new MessageEvent('message', { data: { source: 'hafa-code-preview-loaded', run: runIn(posted[posted.length - 1 - back].html) } })))
+    return { posted, loaded }
   }
 
   it('waits for Run on the next visit, says what to check, and sends the page only then', () => {
@@ -217,6 +219,34 @@ describe('a page that did not finish loading last time', () => {
     act(() => screen.getByRole('button', { name: 'Refresh' }).click())
     expect(previewIsUnfinished('p')).toBe(true)
     expect(previewIsUnfinished('another')).toBe(false)
+  })
+
+  it('is still noted when an earlier run of the same project reports late, here or in another tab', () => {
+    const one = render(<WebPreview projectId="p" entryPath="index.html" files={files} />)
+    const two = render(<WebPreview projectId="p" entryPath="index.html" files={files} />)
+    const a = connect(one.getAllByTitle('Web preview')[0] as HTMLIFrameElement)
+    const b = connect(two.getAllByTitle('Web preview')[1] as HTMLIFrameElement)
+    a.loaded()
+    b.loaded()
+    expect(previewIsUnfinished('p')).toBe(false)
+    act(() => screen.getAllByRole('button', { name: 'Refresh' })[0].click())
+    act(() => screen.getAllByRole('button', { name: 'Refresh' })[1].click())
+    a.loaded()
+    // Three seconds later the first tab's page reports again.
+    a.loaded()
+    b.loaded(1)
+    expect(previewIsUnfinished('p')).toBe(true)
+    b.loaded()
+    expect(localStorage.getItem('hafa-code-unfinished-previews-v1')).toBeNull()
+  })
+
+  it('is forgotten once a later run in the same tab ends well', () => {
+    render(<WebPreview projectId="p" entryPath="index.html" files={files} />)
+    const { loaded } = connect()
+    // Refreshed before the first page had loaded, which therefore never reports.
+    act(() => screen.getByRole('button', { name: 'Refresh' }).click())
+    loaded()
+    expect(previewIsUnfinished('p')).toBe(false)
   })
 
   it('is forgotten under both IDs when the project got a new one meanwhile', () => {

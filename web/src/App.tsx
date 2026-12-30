@@ -91,7 +91,7 @@ import type { RunnerOutcome } from './lib/runnerOutcome'
 import { projectInstanceKey, remapRunnerInstanceKey } from './lib/runnerIdentity'
 import { errorPlace, type ErrorCoachContext, type ErrorPlace } from './lib/errorCoach'
 import { forgetRemoval, readRemovals, rememberRemoval } from './lib/removedProjects'
-import { copyPreviewNote, notePreviewUnfinished } from './lib/unfinishedPreviews'
+import { copyPreviewNote, notePreviewStarted } from './lib/unfinishedPreviews'
 import { createTabLibrary, withTypedSince, type SyncResult } from './lib/tabLibrary'
 import {
   clearProjectPendingCloudSync,
@@ -189,6 +189,7 @@ export default function App() {
   const [fileDialog, setFileDialog] = useState<FileDialogState | null>(null)
   const [fileDialogError, setFileDialogError] = useState('')
   const [shareDialog, setShareDialog] = useState<ShareDialogState>(null)
+  const [promptProject, setPromptProject] = useState<Pick<SavedProject, 'id' | 'title'> | null>(null)
   const [workspaceTransferOpen, setWorkspaceTransferOpen] = useState(false)
   const [activeOrganizationId, setActiveOrganizationId] = useState<string | null>(null)
   const [orgMembers, setOrgMembers] = useState<CloudOrgMember[]>([])
@@ -296,6 +297,23 @@ export default function App() {
   const systemDark = useSystemDarkMode()
   const project = reviewProject ?? library.projects.find((candidate) => candidate.id === library.activeProjectId) ?? library.projects[0]
   const instanceKey = projectInstanceKey(runnerInstanceKeys, project.id)
+  // Every prompt asks about the project that was open when it opened. When another one takes its place,
+  // for instance because another tab deleted it, the prompt goes away with it.
+  const promptOpen = Boolean(confirmAction || fileDialog || shareDialog || copyDialogOpen || projectActionsOpen)
+  const promptIsSettled = copySubmitting || shareDialog?.stage === 'ready'
+  if (!promptOpen && promptProject) setPromptProject(null)
+  if (promptOpen && !promptProject) setPromptProject({ id: project.id, title: project.title })
+  if (promptOpen && promptProject && promptProject.id !== project.id && !promptIsSettled) {
+    setConfirmAction(null)
+    setPendingCheckpoint(null)
+    setFileDialog(null)
+    setFileDialogError('')
+    setShareDialog(null)
+    setCopyDialogOpen(false)
+    setProjectActionsOpen(false)
+    setPromptProject(null)
+    setNotice(`“${promptProject.title}” is no longer open here, so nothing was changed.`)
+  }
   // The guide follows the open project's language; a topic from another language only lasts until the project changes.
   if (languageGuideProjectKind !== project.kind) {
     setLanguageGuideProjectKind(project.kind)
@@ -580,6 +598,7 @@ export default function App() {
       replacedProjectIdsRef.current.set(projectId, savedProject.id)
       rememberRemoval(projectToSave, savedProject.id)
       copyPreviewNote(projectId, savedProject.id)
+      setPromptProject((current) => current?.id === projectId ? { ...current, id: savedProject.id } : current)
       setRunnerInstanceKeys((current) => remapRunnerInstanceKey(current, projectId, savedProject.id))
       if (lastRunRef.current?.projectId === projectId) lastRunRef.current = { ...lastRunRef.current, projectId: savedProject.id }
       if (runStartRef.current?.projectId === projectId) runStartRef.current = { ...runStartRef.current, projectId: savedProject.id }
@@ -660,8 +679,8 @@ export default function App() {
   }
 
   /** Shows what a look at storage changed, and says so when it touched this tab's own work. */
-  const takeSyncResult = useCallback((before: ProjectLibrary, { library: next, copies, removed, saved, behind }: SyncResult) => {
-    settledLibraryRef.current = saved || !behind ? next : null
+  const takeSyncResult = useCallback((before: ProjectLibrary, { library: next, copies, removed, saved, failed }: SyncResult) => {
+    settledLibraryRef.current = failed ? null : next
     if (saved) savedLibraryRef.current = next
     if (next === before) return
     libraryRef.current = next
@@ -692,7 +711,7 @@ export default function App() {
   /** Brings in what other tabs have saved, before the caller changes the list. */
   const takeStoredProjects = useCallback(() => {
     const before = libraryRef.current
-    takeSyncResult(before, { ...tabLibrary.merge(before), saved: false, behind: true })
+    takeSyncResult(before, { ...tabLibrary.merge(before), saved: false, failed: true })
   }, [tabLibrary, takeSyncResult])
 
   /** Saves the library, and says whether another tab's save still has to be put right. */
@@ -701,15 +720,21 @@ export default function App() {
     const previousMode = accountModeRef.current
     accountModeRef.current = mode
     // Signed in, the cloud settles what tabs do.
-    if (mode !== 'guest') {
-      const saved = tabLibrary.saveForAccount(current, mode === 'account' ? user?.id ?? true : undefined)
+    if (mode === 'account') {
+      if (previousMode === 'waiting') {
+        // Another tab's last letters may not have arrived yet.
+        const merged = tabLibrary.merge(current)
+        takeSyncResult(current, { ...merged, saved: false, failed: false })
+        current = merged.library
+      }
+      const saved = tabLibrary.saveForAccount(current, user?.id ?? true)
       if (saved) savedLibraryRef.current = current
       setLocalBackupAvailable(saved)
       return false
     }
-    if (previousMode !== 'guest') tabLibrary.signedOut(current, previousMode === 'account')
-    const hasNews = previousMode !== 'guest' || current !== settledLibraryRef.current
-    const result = tabLibrary.sync(current, hasNews)
+    if (mode === 'guest' && previousMode !== 'guest') tabLibrary.signedOut(current, previousMode === 'account')
+    const hasNews = previousMode !== mode || current !== settledLibraryRef.current
+    const result = tabLibrary.sync(current, hasNews, mode === 'waiting')
     takeSyncResult(current, result)
     if (hasNews || result.copies.size > 0) setLocalBackupAvailable(result.saved)
     return result.behind
@@ -1106,7 +1131,7 @@ export default function App() {
     const made: SavedProject = { ...createProject(kind, title), visibility: 'private', entryPath, files }
     // Browser Back can bring this page back after the same program was opened once: that copy opens again.
     const { project: next, reused } = addImportedProject(libraryRef.current, made)
-    if (unfinished) notePreviewUnfinished(next.id)
+    if (unfinished) notePreviewStarted(next.id, 'front page')
     clearPendingPracticeCheck()
     setReviewProject(null)
     setActiveOrganizationId(null)
@@ -1756,6 +1781,10 @@ export default function App() {
   const submitFileDialog = () => {
     if (!fileDialog) return
 
+    if (fileDialog.sourcePath && !project.files.some((file) => file.path === fileDialog.sourcePath)) {
+      setFileDialogError(`${fileDialog.sourcePath} is no longer in this project.`)
+      return
+    }
     const nextPath = normalizeWorkspacePath(fileDialog.path)
     const error = validateWorkspacePath(nextPath, project, fileDialog.mode === 'rename' ? fileDialog.sourcePath : undefined)
     if (error) {
@@ -2112,7 +2141,7 @@ export default function App() {
     try {
       const backup = parseWorkspaceBackup(await file.text())
       if (!isSignedIn) takeStoredProjects()
-      const nextLibrary = mergeWorkspaceLibraries(libraryRef.current, backup.data.library)
+      const nextLibrary = mergeWorkspaceLibraries(libraryRef.current, backup.data.library, readRemovals())
       const nextCheckpoints = mergeCheckpointLibraries(loadCheckpointLibrary(), backup.data.checkpoints)
       const nextPracticeProgress = mergePracticeProgress(loadPracticeProgress(), backup.data.practiceProgress)
       const nextLessonLinks = mergeLessonLinks(loadLessonLinks(), backup.data.lessonLinks, nextLibrary.projects.map((candidate) => candidate.id))
@@ -2215,6 +2244,7 @@ export default function App() {
       <AppBar
         canEditProject={canEditProject}
         guideLabel={`${projectKindDefinition(project.kind).shortLabel} guide`}
+        projectKey={instanceKey}
         projectTitle={project.title}
         saveLabel={workspaceSaveLabel}
         shareDisabled={Boolean(project.organizationId)}

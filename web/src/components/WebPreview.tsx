@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Globe, Play, RefreshCw } from 'lucide-react'
 import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
-import { buildHtmlPreview, type ProjectFile } from '../lib/codeRunner'
+import { buildHtmlPreview, previewForRun, type ProjectFile } from '../lib/codeRunner'
 import { coachRunnerError, type ErrorCoachContext } from '../lib/errorCoach'
-import { notePreviewFinished, notePreviewUnfinished, previewIsUnfinished } from '../lib/unfinishedPreviews'
+import { notePreviewEnded, notePreviewStarted, previewIsUnfinished } from '../lib/unfinishedPreviews'
 
 interface PreviewConsoleMessage {
   source: 'hafa-code-preview-console'
@@ -27,13 +27,13 @@ type WebPreviewProps = {
 export function WebPreview({ projectId, files, entryPath, onErrorAdviceChange }: WebPreviewProps) {
   // Looked up once, when the preview opens. Until Run is pressed it shows nothing.
   const [waiting, setWaiting] = useState(() => previewIsUnfinished(projectId))
-  const startedRef = useRef(new Set<string>())
+  const waitedRef = useRef(false)
+  const runRef = useRef('')
   const draftPreview = useMemo(() => buildHtmlPreview(files, entryPath), [entryPath, files])
   const [renderedPreview, setRenderedPreview] = useState(() => draftPreview)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const previewPortRef = useRef<MessagePort | null>(null)
   const filesRef = useRef(files)
-  const projectIdRef = useRef(projectId)
   const [consoleMessages, setConsoleMessages] = useState<PreviewConsoleMessage[]>([])
   const previewFrameUrl = useMemo(() => `/preview-frame.html?parent=${encodeURIComponent(window.location.origin)}`, [])
   const previewIsStale = draftPreview !== renderedPreview
@@ -51,37 +51,39 @@ export function WebPreview({ projectId, files, entryPath, onErrorAdviceChange }:
 
   useEffect(() => {
     filesRef.current = files
-    projectIdRef.current = projectId
-  }, [files, projectId])
+  }, [files])
 
   const sendPreviewToFrame = useCallback((html: string) => {
     if (!previewPortRef.current) return
-    startedRef.current.add(projectId)
-    notePreviewUnfinished(projectId)
+    const run = crypto.randomUUID()
+    // This page takes the place of the one before it, which will not report any more.
+    notePreviewEnded(runRef.current)
+    notePreviewStarted(projectId, run, waitedRef.current)
+    runRef.current = run
+    waitedRef.current = false
     previewPortRef.current.postMessage({
       source: 'hafa-code-preview-update',
-      html,
+      html: previewForRun(html, run),
     })
   }, [projectId])
 
   const refreshPreview = useCallback(() => {
+    if (waiting) waitedRef.current = true
     setWaiting(false)
     setRenderedPreview(draftPreview)
     setConsoleMessages([])
     sendPreviewToFrame(draftPreview)
-  }, [draftPreview, sendPreviewToFrame])
+  }, [draftPreview, sendPreviewToFrame, waiting])
 
   const connectPreviewPort = useCallback((port: MessagePort) => {
     previewPortRef.current?.close()
     previewPortRef.current = port
 
     port.onmessage = (event) => {
-      const message = event.data as Partial<Omit<PreviewConsoleMessage, 'source'>> & { source?: string }
+      const message = event.data as Partial<Omit<PreviewConsoleMessage, 'source'>> & { source?: string; run?: string }
       if (message.source === 'hafa-code-preview-loaded') {
-        // Its first save to the cloud may have given the project another ID meanwhile.
-        startedRef.current.forEach(notePreviewFinished)
-        notePreviewFinished(projectIdRef.current)
-        startedRef.current.clear()
+        // Only its own run: the same project may be running in another tab.
+        if (typeof message.run === 'string') notePreviewEnded(message.run)
         return
       }
       if (message.source !== 'hafa-code-preview-console' || !message.level || !message.message) return
