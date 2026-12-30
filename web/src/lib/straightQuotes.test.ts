@@ -26,6 +26,8 @@ test.each([
   ['a string that was never closed', 'x = "hello\nsail(“west”, 1)', 'x = "hello\nsail("west", 1)'],
   ['a pattern', 'const r = /[/“”]\\/“/; r.test("“")', 'const r = /[/“”]\\/“/; r.test("“")'],
   ['a pattern after return', 'return /“/.test(a)', 'return /“/.test(a)'],
+  ['a pattern after a condition', 'if (ready) /[“”]/u.test(“a”)', 'if (ready) /[“”]/u.test("a")'],
+  ['a division after a bracket and one more', 'x = (a) / f(“b”) / 2', 'x = (a) / f("b") / 2'],
   ['a division', 'x = a / 2; sail(“west”, b / 2)', 'x = a / 2; sail("west", b / 2)'],
   ['a division after a bracket', 'x = (a) / 2; sail(“west”, f(b) / 2)', 'x = (a) / 2; sail("west", f(b) / 2)'],
 ])('%s', (_name, typed, fixed) => {
@@ -40,4 +42,6 @@ test('keeps up with a very long line full of curly quotes', () => {
   expect(straightenQuotes(single)).toBe(single)
   const patterns = '= /['.repeat(40_000)
   expect(straightenQuotes(patterns)).toBe(patterns)
+  const afterBrackets = ') /['.repeat(40_000)
+  expect(straightenQuotes(afterBrackets)).toBe(afterBrackets)
 })

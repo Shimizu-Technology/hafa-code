@@ -41,6 +41,9 @@ const OPENS_WORD = /[\s"'([{][“‘][\p{L}\p{N}]/u
 /** A slash after one of these starts a pattern such as /“/; anywhere else it divides. */
 const BEFORE_PATTERN = /(?:^|[=(,:[!&|?{};+*%~^<>-]|\b(?:return|typeof|case))\s*$/
 const PATTERN = /\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\//y
+/** After a bracket, as in `if (ready) /“/.test(name)`, a slash usually divides. Only a pattern is tested. */
+const AFTER_BRACKET = /\)\s*$/
+const IS_TESTED = /[a-z]*\.(?:test|exec)\(/y
 
 /** Far more patterns than anyone writes on one line. */
 const MOST_LOOKS = 100
@@ -96,11 +99,14 @@ export function straightenQuotes(source: string) {
       }
       if (!open && pair === '//') return fixed + line.slice(index)
       if (!open && pair === '/*') { comment = true; fixed += pair; index += 1; continue }
-      if (!open && character === '/' && looks < MOST_LOOKS && BEFORE_PATTERN.test(line.slice(Math.max(0, index - 24), index))) {
+      const before = !open && character === '/' && looks < MOST_LOOKS ? line.slice(Math.max(0, index - 24), index) : null
+      const bracket = before !== null && AFTER_BRACKET.test(before)
+      if (before !== null && (bracket || BEFORE_PATTERN.test(before))) {
         looks += 1
         PATTERN.lastIndex = index
         const pattern = PATTERN.exec(line)?.[0]
-        if (pattern) { fixed += pattern; index += pattern.length - 1; continue }
+        IS_TESTED.lastIndex = index + (pattern?.length ?? 0)
+        if (pattern && (!bracket || IS_TESTED.test(line))) { fixed += pattern; index += pattern.length - 1; continue }
       }
       const quote = FAMILIES[character]
       if (!quote || (open && open !== quote)) {
