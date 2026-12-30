@@ -44,6 +44,7 @@ import {
   parseImportedProject,
   snapshotToProject,
   type ProjectLibrary,
+  readStoredLibrary,
 } from './lib/projectStorage'
 import { useAuthContext } from './contexts/AuthContext'
 import { api, type CloudAuditEvent, type CloudOrgInvitation, type CloudOrgMember } from './lib/api'
@@ -2140,7 +2141,7 @@ export default function App() {
     try {
       const backup = parseWorkspaceBackup(await file.text())
       if (!isSignedIn) takeStoredProjects()
-      const nextLibrary = mergeWorkspaceLibraries(libraryRef.current, backup.data.library, readRemovals())
+      const nextLibrary = mergeWorkspaceLibraries(libraryRef.current, backup.data.library, readRemovals(), readStoredLibrary())
       const nextCheckpoints = mergeCheckpointLibraries(loadCheckpointLibrary(), backup.data.checkpoints)
       const nextPracticeProgress = mergePracticeProgress(loadPracticeProgress(), backup.data.practiceProgress)
       const nextLessonLinks = mergeLessonLinks(loadLessonLinks(), backup.data.lessonLinks, nextLibrary.projects.map((candidate) => candidate.id))

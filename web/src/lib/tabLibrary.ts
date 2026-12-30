@@ -119,21 +119,20 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
   const taken = versions()
   /** The version of each project that storage last held. */
   const stored = versions()
-  /** Every version this tab has seen, so that an old one coming back is not taken for news. A cloud version it never showed is not among them. */
+  /** Every version this tab has seen, so that an old one coming back is not taken for news. Of a cloud project, only those it has shown. */
   const known = new Map(loaded?.projects.map(({ id, updatedAt }) => [id, new Set([updatedAt])]))
 
   const typedInCloud = ({ id, updatedAt }: SavedProject) => untouched.has(id) && untouched.get(id)!.updatedAt !== updatedAt
 
-  const know = (project: SavedProject) => {
-    const { id, updatedAt } = project
+  const know = ({ id, updatedAt }: SavedProject, shown = false) => {
     stored.set(id, updatedAt)
-    if (savedSince.get(id) === project) return
+    if (isCloudProjectId(id) && !shown) return
     const seenVersions = known.get(id)
     if (seenVersions) seenVersions.add(updatedAt)
     else known.set(id, new Set([updatedAt]))
   }
 
-  const write = (list: StoredList) => {
+  const write = (list: StoredList, shown: ProjectLibrary) => {
     const raw = JSON.stringify(list)
     try {
       localStorage.setItem(PROJECT_LIBRARY_STORAGE_KEY, raw)
@@ -142,7 +141,8 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
     }
     seen = raw
     behind = false
-    list.projects.forEach(know)
+    const own = new Set(shown.projects)
+    list.projects.forEach((project) => know(project, own.has(project)))
     return true
   }
 
@@ -158,7 +158,7 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
       tabs: nextTabs,
       ...(account === undefined ? {} : { account }),
       ...(kept.length > 0 ? { apart: kept } : {}),
-    })
+    }, library)
     if (saved) {
       sawSignOut = false
       writes += 1
@@ -224,6 +224,7 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
             if (!typed) savedSince.set(mine.id, null)
             return [mine]
           }
+          untouched.delete(mine.id)
           removed.push(mine)
           return []
         }
@@ -283,7 +284,7 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
         if (!isCloudProjectId(project.id)) apart.add(project.id)
       }
     })
-    list.projects.forEach(know)
+    list.projects.forEach((project) => know(project))
 
     const changed = found.length > 0 || projects.length !== library.projects.length || projects.some((project, index) => project !== library.projects[index])
     if (!changed) return { ...same, behind }
@@ -304,6 +305,8 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
     sync(library: ProjectLibrary, hasNews: boolean, signInUnknown = false): SyncResult {
       checking = signInUnknown
       const result = merge(library)
+      // One that this tab lets go of starts afresh if a backup brings it back.
+      if (hasNews) untouched.forEach((_, id) => { if (!result.library.projects.some((project) => project.id === id)) untouched.delete(id) })
       if (!hasNews && result.copies.size === 0) return { ...result, saved: !result.behind, failed: false }
       // Cloud projects this tab does not hold leave the list, as they always have: a tab opened next must not show
       // them. Only someone's own change here does that, not an answer to another tab.
@@ -336,7 +339,7 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
       savedSince.clear()
       library.projects.forEach(({ id }) => { if (!isCloudProjectId(id)) apart.add(id) })
       const kept = library.projects.filter(({ id }) => apart.has(id)).map(({ id }) => id)
-      return write({ ...library, account, ...(kept.length > 0 ? { apart: kept } : {}) })
+      return write({ ...library, account, ...(kept.length > 0 ? { apart: kept } : {}) }, library)
     },
 
     /** Nobody is signed in. If someone was, nothing this tab shows was typed in it as a guest. */
@@ -356,7 +359,7 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
     wroteElsewhere(library: ProjectLibrary) {
       seen = read().raw
       library.projects.forEach((project) => {
-        know(project)
+        know(project, true)
         if (isCloudProjectId(project.id) && !untouched.has(project.id)) untouched.set(project.id, project)
       })
     },

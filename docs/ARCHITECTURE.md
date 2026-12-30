@@ -244,7 +244,7 @@ One browser keeps one project list, `hafa-code-projects-v2`, and every tab write
 - Extra fields in the list say who wrote it: `tabs`, `account` and `apart`. Older versions ignore them. A signed-out tab never takes in a cloud project, newer text for one it still shows, or a local project it first saw from a signed-in tab. Its own saves leave out cloud projects it does not hold.
 - A cloud project left here after sign-out keeps the newest text typed in it: a tab that did not change it saves that text, not its own older one, and still shows the older one. When two tabs both type in it, the second one's text goes to a Conflict Copy, which other open tabs do not show.
 - While sign-in is still being checked, a tab does the same for local projects. It shows no new cloud project, takes none off the list, and does not put back one that another tab took off. Learning that nobody is signed in makes it look at the list again, not save it.
-- A restored backup gives a project that differs from what is here a new time of change, so other tabs take it for news.
+- A restored backup gives a project that differs from what is here, or from one in the list that this tab does not show, a new time of change, so other tabs take it for news.
 - Every prompt belongs to the project that was open when it opened. It closes, with a notice, when another project takes its place.
 - The stored text is compared with what this tab last read or wrote. Only different text is parsed and merged.
 

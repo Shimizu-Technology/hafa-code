@@ -150,18 +150,20 @@ export function parseWorkspaceBackup(raw: string): WorkspaceBackup {
 }
 
 /**
- * Projects from a backup replace the ones that are here. A project that differs from what is here now, or
- * was deleted, gets a new time of change: other tabs know the old version and would not take it for news.
+ * Projects from a backup replace the ones that are here. A project that differs from what is here now, was
+ * deleted, or is in storage without being shown (`stored`) gets a new time of change: other tabs know the old
+ * version and would not take it for news.
  */
-export function mergeWorkspaceLibraries(current: ProjectLibrary, imported: ProjectLibrary, removals: Removals = {}): ProjectLibrary {
+export function mergeWorkspaceLibraries(current: ProjectLibrary, imported: ProjectLibrary, removals: Removals = {}, stored: ProjectLibrary = current): ProjectLibrary {
   const restore = (project: SavedProject): SavedProject => {
     const here = currentById.get(project.id)
     if (isCloudProjectId(project.id)) return here ?? project
     if (here && sameProjectContent(here, project) && here.title === project.title && here.archivedAt === project.archivedAt && here.visibility === project.visibility) return here
-    const before = [here?.updatedAt, removals[project.id]?.at].map((at) => Date.parse(at ?? '')).filter(Number.isFinite)
+    const before = [(here ?? storedById.get(project.id))?.updatedAt, removals[project.id]?.at].map((at) => Date.parse(at ?? '')).filter(Number.isFinite)
     return before.length === 0 ? project : { ...project, updatedAt: new Date(Math.max(Date.now(), ...before.map((at) => at + 1))).toISOString() }
   }
   const currentById = new Map(current.projects.map((project) => [project.id, project]))
+  const storedById = new Map(stored.projects.map((project) => [project.id, project]))
   const importedIds = new Set(imported.projects.map((project) => project.id))
   return {
     activeProjectId: imported.activeProjectId,

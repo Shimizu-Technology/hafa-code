@@ -12,6 +12,7 @@ const project = (id: string, content = id): SavedProject => {
   const at = now()
   return { ...made, id, createdAt: at, updatedAt: at, files: [{ ...made.files[0], content }] }
 }
+const starterText = createProject('python').files[0].content
 const cloud = (id: string, owner: number, content = `cloud ${id}`): SavedProject => ({ ...project(id, content), owner: { id: owner, fullName: 'Test Student' } })
 const list = (...projects: SavedProject[]): ProjectLibrary => ({ activeProjectId: projects[0].id, projects })
 const edit = (library: ProjectLibrary, id: string, content: string): ProjectLibrary => ({
@@ -72,7 +73,7 @@ function openTab(name: string, account?: number, checking = false) {
     /** Brings a backup back, as the page does: written in one go first, then saved as this tab's own. */
     restore(backup: ProjectLibrary) {
       tab.take({ ...own.merge(library), saved: false, failed: false })
-      library = mergeWorkspaceLibraries(library, backup, readRemovals())
+      library = mergeWorkspaceLibraries(library, backup, readRemovals(), readStoredLibrary())
       store(library)
       writes += 1
       forgetRemoval(...library.projects.map(({ id }) => id))
@@ -273,7 +274,13 @@ test.each([['nobody signed in', false], ['sign-in still being checked in some of
         const before = stored().projects.filter(({ id }) => id !== '73' && backup.projects.some((project) => project.id === id)).map(({ files }) => files[0].content)
         tab.restore(backup)
         before.filter((text) => !texts(tab.library).includes(text)).forEach((text) => deleted.add(text))
-        texts(tab.library).forEach((text) => { deleted.delete(text); cloudText.get(text)?.add(tab) })
+        // A cloud project it brings back can still leave the list, as any that a tab only shows.
+        // A Conflict Copy it brings back is a local project like any other, which every tab shows.
+        tab.library.projects.forEach(({ id, files: [{ content }] }) => {
+          if (id !== '73') cloudText.delete(content)
+          if (!cloudText.has(content)) deleted.delete(content)
+          cloudText.get(content)?.add(tab)
+        })
       } else if (act === 12 && checking && step > 12) tab.nobodySignedIn()
       else tab.hear()
       tabs.forEach((shown) => texts(shown.library).forEach((text) => expect(cloudText.get(text)?.has(shown) ?? true).toBe(true)))
@@ -285,7 +292,8 @@ test.each([['nobody signed in', false], ['sign-in still being checked in some of
     expect(tabs.reduce((sum, tab) => sum + tab.writes, 0)).toBe(writes)
     expect(localStorage.getItem(KEY)).toBe(settled)
     const apart = new Set(['73', ...stored().apart ?? []])
-    const shared = ({ projects }: ProjectLibrary) => texts({ activeProjectId: '', projects: projects.filter(({ id }) => !apart.has(id)) })
+    // A tab whose last project was deleted shows an empty starter, which is not saved until someone types in it.
+    const shared = ({ projects }: ProjectLibrary) => texts({ activeProjectId: '', projects: projects.filter(({ id, files }) => !apart.has(id) && files[0].content !== starterText) })
     tabs.forEach((tab) => expect(shared(tab.library)).toEqual(shared(stored())))
     lastTyped.forEach((text) => { if (!deleted.has(text)) expect(texts(stored())).toContain(text) })
     expect(new Set(stored().projects.map(({ id }) => id)).size).toBe(stored().projects.length)
@@ -350,6 +358,22 @@ describe('a cloud project left here after sign-out, shown in two tabs', () => {
     expect(texts(openTab('later').library)).toEqual(['p', 'typed in a', 'typed in b, and on'])
   })
 
+  test('settles when one tab deletes it and restores it from a backup, and the other has typed since', () => {
+    const [a, b] = start(false)
+    a.type('73', 'first')
+    const backup = a.library
+    b.remove('73')
+    a.hear()
+    a.type('73', 'second')
+    b.hear()
+    b.restore(backup)
+    for (let round = 0; round < 3; round += 1) { a.hear(); b.hear() }
+    const writes = a.writes + b.writes
+    for (let round = 0; round < 3; round += 1) { a.hear(); b.hear() }
+    expect(a.writes + b.writes).toBe(writes)
+    expect(texts(stored())).toContain('second')
+  })
+
   test('puts an edit back that an older version of the site wrote over, or that was deleted unseen', () => {
     const [a, b] = start(false)
     const old = oldTab()
@@ -381,6 +405,22 @@ describe('a backup restored in one of two tabs', () => {
     for (const library of [a.library, b.library, stored()]) expect(texts(library)).toEqual(['version A'])
     b.type('p', 'version A, and on')
     expect(texts(openTab('later').library)).toEqual(['version A, and on'])
+  })
+
+  test('wins over newer text that is in the list but not shown in the restoring tab, and then settles', () => {
+    store(list(project('p'), cloud('73', 1)))
+    const [a, b] = [openTab('a'), openTab('b')]
+    a.type('73', 'typed in a')
+    b.type('73', 'typed in b')
+    const copy = b.library.projects.find(({ files }) => files[0].content === 'typed in b')!
+    const backup = b.library
+    b.type(copy.id, 'typed in b later')
+    a.restore(backup)
+    for (let round = 0; round < 3; round += 1) { b.hear(); a.hear() }
+    const writes = a.writes + b.writes
+    for (let round = 0; round < 3; round += 1) { b.hear(); a.hear() }
+    expect(a.writes + b.writes).toBe(writes)
+    expect(texts(stored())).toEqual(['p', 'typed in a', 'typed in b'])
   })
 
   test('brings a deleted project back in both', () => {
