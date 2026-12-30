@@ -479,6 +479,24 @@ describe('a shared computer', () => {
     expect(guest.copies).toBe(0)
   })
 
+  test.each([['puts back what was written over', false], ['still checks sign-in', true]])('the owner’s newer text stays in the list when a tab with an older copy %s', (_name, checking) => {
+    store(list(cloud('73', 1, 'old private text'), project('mine')))
+    const tab = openTab('tab', undefined, checking)
+    tab.type('mine', 'typed')
+    const owner = openTab('owner', 1)
+    owner.set({ activeProjectId: '73', projects: [cloud('73', 1, 'new private text'), project('theirs')] })
+    tab.hear()
+    if (checking) tab.type('mine', 'typed on')
+    expect(texts(stored())).toEqual(['new private text', 'theirs', checking ? 'typed on' : 'typed'])
+    expect(texts(tab.library)).toEqual(['old private text', checking ? 'typed on' : 'typed'])
+    // It was the owner's save, so this tab lets go of the project when the list does.
+    if (checking) return
+    const other = openTab('other')
+    other.set({ activeProjectId: 'theirs', projects: other.library.projects.filter(({ id }) => id !== '73') })
+    tab.hear()
+    expect(texts(tab.library)).not.toContain('old private text')
+  })
+
   test('a project saved to an account leaves the other tab and does not come back twice', () => {
     store(list(project('p'), project('q')))
     const guest = openTab('guest')
