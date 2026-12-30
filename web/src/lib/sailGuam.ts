@@ -280,7 +280,7 @@ export function reportVoyage(source: string, legs: readonly Leg[], voyage: Voyag
 }
 
 const CALL_MARK = '\u0001sail '
-export const TOO_MANY_COMMANDS = 'The boat got too many commands, so it stopped. Check for a loop that never ends.'
+export const TOO_MANY_COMMANDS = 'The boat got too many commands. Check for a loop that never ends.'
 
 /** Whether a program that was stopped for its output was mostly moving the boat, not printing. */
 export function mostlySailing(stdout: string) {

@@ -181,7 +181,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
         <h1 id="welcome-title" data-over-chart>Write code.<br />Watch it go.</h1>
         <p className="door-about" data-over-chart>Free coding in your browser, made on Guam.</p>
         <div className={`door-program ${REPLAY_MASK_OUTPUT_CLASSES}`} data-over-chart>
-          <span className="door-code-name">JavaScript</span>
+          {source.split('\n', 1)[0].length <= 20 && <span className="door-code-name" aria-hidden="true">JavaScript</span>}
           <CodeField
             ref={fieldRef}
             id="door-code"
