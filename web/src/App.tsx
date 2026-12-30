@@ -91,7 +91,7 @@ import {
 import type { RunnerOutcome } from './lib/runnerOutcome'
 import { projectInstanceKey, remapRunnerInstanceKey } from './lib/runnerIdentity'
 import { errorPlace, type ErrorCoachContext, type ErrorPlace } from './lib/errorCoach'
-import { forgetRemoval, readRemovals, rememberRemoval } from './lib/removedProjects'
+import { forgetRemoval, readRemovals, rememberRemoval, removalOf } from './lib/removedProjects'
 import { copyPreviewNote, notePreviewStarted } from './lib/unfinishedPreviews'
 import { createTabLibrary, withTypedSince, type SyncResult } from './lib/tabLibrary'
 import {
@@ -696,7 +696,8 @@ export default function App() {
     const open = removed.find(({ id }) => id === before.activeProjectId)
     if (copies.size > 0) setNotice('Another tab changed the same project. Your version is safe in a new Conflict Copy.')
     else if (open) {
-      const inAccount = isCloudProjectId(open.id) || readRemovals()[open.id]?.movedTo
+      const removal = removalOf(open, readRemovals())
+      const inAccount = removal ? removal.movedTo : isCloudProjectId(open.id)
       setNotice(inAccount ? `“${open.title}” is in an account now. Sign in to open it.` : `“${open.title}” was deleted in another tab.`)
     }
   }, [clearPendingPracticeCheck])
@@ -1506,7 +1507,7 @@ export default function App() {
       return
     }
     const target = library.projects.find((candidate) => candidate.id === projectId)
-    if (target && !isCloudProjectId(projectId)) rememberRemoval(target)
+    if (target) rememberRemoval(target)
     const remaining = library.projects.filter((candidate) => candidate.id !== projectId)
     if (projectId === library.activeProjectId) {
       activateFallbackProject(remaining)
@@ -2156,7 +2157,7 @@ export default function App() {
         colorMode: backup.data.preferences.colorMode,
       })
       if (localRestoreAvailable) savedLibraryRef.current = nextLibrary
-      forgetRemoval(...nextLibrary.projects.map(({ id }) => id))
+      forgetRemoval(...nextLibrary.projects)
       setLocalBackupAvailable(localRestoreAvailable)
       skipRestorePersistenceRef.current.library = true
       skipRestorePersistenceRef.current.theme = themePreference !== backup.data.preferences.theme

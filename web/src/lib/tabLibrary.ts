@@ -9,7 +9,7 @@ import {
   type ProjectLibrary,
 } from './projectStorage'
 import type { SavedProject } from './projectTypes'
-import { forgetRemoval, isRemoved, readRemovals } from './removedProjects'
+import { forgetRemoval, isRemoved, readRemovals, removalOf } from './removedProjects'
 
 /**
  * One browser holds one project list, and every tab writes all of it. Signed out, a tab therefore
@@ -210,17 +210,19 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
       others.delete(mine.id)
       const unsaved = stored.get(mine.id) !== mine.updatedAt
       const typedHere = unsaved || taken.get(mine.id) !== mine.updatedAt
+      // Text typed in a cloud project is this tab's to keep, until someone who sees that very version deletes it.
+      const deleted = Boolean(removalOf(mine, removals))
+      const typed = typedInCloud(mine) && !deleted
 
       if (!other) {
         if (isCloudProjectId(mine.id)) {
           const someoneElses = typeof list.account === 'number' && mine.owner && mine.owner.id !== list.account
-          const typed = typedInCloud(mine)
           if (typed && !someoneElses) {
             behind = true
             return [mine]
           }
-          if (!someoneElses && (!stored.has(mine.id) || !untouched.has(mine.id) || pending.has(mine.id))) return [mine]
-          if (checking) {
+          if (!someoneElses && !deleted && (!stored.has(mine.id) || !untouched.has(mine.id) || pending.has(mine.id))) return [mine]
+          if (checking && !deleted) {
             if (!typed) savedSince.set(mine.id, null)
             return [mine]
           }
@@ -232,7 +234,7 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
         if (!removal) return keep(mine)
         // Text the tab that removed it had not seen stays.
         if (unsaved || (typedHere && !follows && mine.updatedAt !== removal.version)) {
-          forgetRemoval(mine.id)
+          forgetRemoval(mine)
           return keep(mine)
         }
         removed.push(mine)
@@ -243,13 +245,15 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
       if (isCloudProjectId(mine.id)) {
         const before = untouched.get(mine.id)
         if (other.updatedAt === mine.updatedAt || !before) return [mine]
-        if (!typedInCloud(mine)) {
+        if (!typed) {
           savedSince.set(mine.id, other)
-          return [mine]
+          return [before]
         }
-        const matches = (project: SavedProject) => other.title === project.title && sameProjectContent(other, project)
-        if (matches(mine)) return [mine]
-        if (known.get(mine.id)?.has(other.updatedAt) || matches(before)) {
+        if (other.title === mine.title && sameProjectContent(other, mine)) {
+          know(other, true)
+          return [other]
+        }
+        if (known.get(mine.id)?.has(other.updatedAt)) {
           behind = true
           return [mine]
         }
@@ -268,6 +272,7 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
       if (unsaved || (typedHere && !follows)) {
         const copy = createConflictCopy(mine)
         copies.set(mine.id, copy.id)
+        if (apart.has(mine.id)) apart.add(copy.id)
         behind = true
         return [copy, ...take(other)]
       }
@@ -305,6 +310,9 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
     sync(library: ProjectLibrary, hasNews: boolean, signInUnknown = false): SyncResult {
       checking = signInUnknown
       const result = merge(library)
+      // The version this tab has just deleted leaves the list, also when another tab has saved it again meanwhile.
+      const removals = hasNews && hidden.some(({ id }) => untouched.has(id)) ? readRemovals() : {}
+      hidden = hidden.filter((project) => !untouched.has(project.id) || !removalOf(project, removals))
       // One that this tab lets go of starts afresh if a backup brings it back.
       if (hasNews) untouched.forEach((_, id) => { if (!result.library.projects.some((project) => project.id === id)) untouched.delete(id) })
       if (!hasNews && result.copies.size === 0) return { ...result, saved: !result.behind, failed: false }

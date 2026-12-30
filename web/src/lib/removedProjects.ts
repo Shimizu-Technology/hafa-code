@@ -1,9 +1,13 @@
+import { isCloudProjectId } from './cloudProjectId'
 import type { SavedProject } from './projectTypes'
 
 /**
  * Projects deleted for good in this browser, or saved to an account under a new ID. Without this note
  * another tab that still holds one would bring it back. It is an entry of its own, because a tab on an
  * older version of the site keeps only the fields it knows when it saves the project list.
+ *
+ * A cloud project taken out of this browser is noted by its version, not its ID. The note stops another tab
+ * from putting back that text, and never hides the project from its owner.
  */
 export const REMOVED_PROJECTS_STORAGE_KEY = 'hafa-code-removed-projects-v1'
 const KEEP_MS = 30 * 24 * 60 * 60_000
@@ -17,6 +21,13 @@ interface Removal {
 }
 
 export type Removals = Record<string, Removal>
+
+const noteFor = ({ id, updatedAt }: SavedProject) => isCloudProjectId(id) ? `${id}@${updatedAt}` : id
+
+/** What is noted about this project, or about this version of a cloud project. */
+export function removalOf(project: SavedProject, removals: Removals): Removal | undefined {
+  return removals[noteFor(project)]
+}
 
 export function readRemovals(): Removals {
   try {
@@ -39,17 +50,19 @@ function writeRemovals(removals: Removals) {
   }
 }
 
-export function rememberRemoval({ id, updatedAt }: SavedProject, movedTo?: string) {
+export function rememberRemoval(project: SavedProject, movedTo?: string) {
+  const { updatedAt } = project
   // The computer's clock may have been set back since the last edit.
   const at = new Date(Math.max(Date.now(), Date.parse(updatedAt) || 0)).toISOString()
-  writeRemovals({ ...readRemovals(), [id]: { at, version: updatedAt, ...(movedTo ? { movedTo } : {}) } })
+  writeRemovals({ ...readRemovals(), [noteFor(project)]: { at, version: updatedAt, ...(movedTo ? { movedTo } : {}) } })
 }
 
 /** The project is wanted again: someone edited or restored it. */
-export function forgetRemoval(...ids: string[]) {
+export function forgetRemoval(...projects: SavedProject[]) {
   const removals = readRemovals()
-  if (!ids.some((id) => removals[id])) return
-  writeRemovals(Object.fromEntries(Object.entries(removals).filter(([id]) => !ids.includes(id))))
+  const notes = projects.map(noteFor)
+  if (!notes.some((note) => removals[note])) return
+  writeRemovals(Object.fromEntries(Object.entries(removals).filter(([note]) => !notes.includes(note))))
 }
 
 /** Whether a stored copy is one that was removed, not one edited since. */

@@ -295,3 +295,61 @@ for (const both of [false, true]) {
     await expect(editor(a)).toContainText('typed in the second tab')
   })
 }
+
+/** The first student signs out in their tab, and the project stays there. A second signed-out tab shows it too. */
+async function leftAfterSignOut(context: BrowserContext, title: string, edit: (page: Page) => Promise<void>) {
+  await serveClerk(context)
+  const a = await firstStudent(context, title)
+  await projects(a).getByRole('button', { name: 'Ruby', exact: true }).click()
+  await type(a, '# another project')
+  await account(a, 'Sign out').click()
+  await expect(account(a, 'Sign in')).toBeVisible()
+  await projects(a).getByRole('button', { name: new RegExp(title) }).click()
+  await editor(a).click()
+  await a.keyboard.press('ControlOrMeta+End')
+  await edit(a)
+  const b = await context.newPage()
+  await open(b, '/')
+  await projects(b).getByRole('button', { name: new RegExp(title) }).click()
+  return { a, b }
+}
+
+test('a letter deleted in one signed-out tab and typed again in another stays, and then nothing more is saved', async ({ context }) => {
+  const { a, b } = await leftAfterSignOut(context, `First student ${Date.now()}`, (page) => page.keyboard.press('Backspace'))
+  await expect(editor(b)).toHaveText('// private to the first studen')
+  await editor(b).click()
+  await b.keyboard.press('ControlOrMeta+End')
+  await b.keyboard.type('t')
+  await b.waitForTimeout(1_500)
+  const settled = await stored(b)
+  await b.waitForTimeout(3_000)
+  expect(await stored(b)).toBe(settled)
+  const contents = (JSON.parse(settled) as { projects: Array<{ files: Array<{ content: string }> }> }).projects.map(({ files }) => files[0].content)
+  expect(contents.filter((text) => text.startsWith('// private')).sort()).toEqual(['// private to the first studen', '// private to the first student'])
+  await b.close()
+  await a.waitForTimeout(1_500)
+  expect(await stored(a)).toBe(settled)
+})
+
+test('a left-over project deleted in one signed-out tab stays deleted, and its owner still has it', async ({ context }) => {
+  const title = `First student ${Date.now()}`
+  const { a, b } = await leftAfterSignOut(context, title, (page) => page.keyboard.type(' and more'))
+  await expect(editor(b)).toContainText('and more')
+  await b.getByRole('button', { name: 'More project actions' }).click()
+  await b.getByRole('button', { name: 'Delete' }).click()
+  await b.getByRole('alertdialog').getByRole('button', { name: 'Delete project' }).click()
+  await expect(projects(a)).not.toContainText(title)
+  await b.waitForTimeout(2_500)
+  expect(await stored(b)).not.toContain(title)
+  await b.reload()
+  await expect(account(b, 'Sign in')).toBeVisible()
+  await expect(projects(b)).not.toContainText(title)
+
+  await account(b, 'Sign in').click()
+  await expect(account(b, 'Sign out')).toBeVisible()
+  await projects(b).getByRole('button', { name: new RegExp(title) }).click()
+  await expect(editor(b)).toContainText('private to the first student')
+  await expect.poll(() => stored(b)).toContain(title)
+  await b.reload()
+  await expect(projects(b)).toContainText(title)
+})

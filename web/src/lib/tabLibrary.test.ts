@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { PROJECT_LIBRARY_STORAGE_KEY as KEY, createProject, loadProjectLibrary, readStoredLibrary, type ProjectLibrary } from './projectStorage'
 import type { SavedProject } from './projectTypes'
-import { REMOVED_PROJECTS_STORAGE_KEY, forgetRemoval, readRemovals, rememberRemoval } from './removedProjects'
+import { REMOVED_PROJECTS_STORAGE_KEY, forgetRemoval, readRemovals, rememberRemoval, removalOf } from './removedProjects'
 import { createTabLibrary, withTypedSince } from './tabLibrary'
 import { mergeWorkspaceLibraries } from './workspaceBackup'
 
@@ -66,7 +66,7 @@ function openTab(name: string, account?: number, checking = false) {
     add(...added: SavedProject[]) { tab.set({ activeProjectId: added[0].id, projects: [...added, ...library.projects] }) },
     remove(id: string) {
       const target = library.projects.find((item) => item.id === id)!
-      if (!/^\d+$/.test(id)) rememberRemoval(target)
+      rememberRemoval(target)
       const projects = library.projects.filter((item) => item !== target)
       tab.set({ activeProjectId: projects[0].id, projects })
     },
@@ -76,7 +76,7 @@ function openTab(name: string, account?: number, checking = false) {
       library = mergeWorkspaceLibraries(library, backup, readRemovals(), readStoredLibrary())
       store(library)
       writes += 1
-      forgetRemoval(...library.projects.map(({ id }) => id))
+      forgetRemoval(...library.projects)
       own.wroteElsewhere(library)
       tab.set(library)
     },
@@ -253,19 +253,29 @@ test.each([['nobody signed in', false], ['sign-in still being checked in some of
     const deleted = new Set<string>()
     /** Text typed in the cloud project, and the tabs that may show it. */
     const cloudText = new Map<string, Set<unknown>>()
+    /** What each tab has shown in each project, to type again. */
+    const shownBefore = new Map<unknown, Map<string, string[]>>(tabs.map((tab) => [tab, new Map()]))
+    const removedVersions = new Set<string>()
+    const versionOf = ({ id, updatedAt }: SavedProject) => `${id} at ${updatedAt}`
     let made = 2
     for (let step = 0; step < 25; step += 1) {
       const tab = tabs[random(3)]
       const target = tab.library.projects[random(tab.library.projects.length)]
-      const act = random(13)
-      if (act < 5) {
-        const text = `game ${game} step ${step}`
-        if (target.id === '73') cloudText.set(text, new Set([tab]))
+      const act = random(15)
+      if (act < 5 || act > 12) {
+        const earlier = shownBefore.get(tab)!.get(target.id) ?? []
+        const again = act > 12 && earlier.length > 0
+        const text = again ? earlier[random(earlier.length)] : `game ${game} step ${step}`
+        if (target.id === '73' && !again) cloudText.set(text, new Set([tab]))
         tab.type(target.id, text)
-        lastTyped.delete(target.files[0].content)
-        lastTyped.add(text)
+        // The text it already had, or the one the cloud project came with, is not new work.
+        if (text !== target.files[0].content) {
+          lastTyped.delete(target.files[0].content)
+          if (text !== 'cloud 73') lastTyped.add(text)
+          deleted.delete(text)
+        }
       } else if (act === 5) tab.add(project(`p${made++}`))
-      else if (act === 6 && tab.library.projects.length > 1) { deleted.add(target.files[0].content); tab.remove(target.id) }
+      else if (act === 6 && tab.library.projects.length > 1) { deleted.add(target.files[0].content); removedVersions.add(versionOf(target)); tab.remove(target.id) }
       else if (act === 10) backups.push(tab.library)
       else if (act === 11) {
         tab.hear()
@@ -276,6 +286,7 @@ test.each([['nobody signed in', false], ['sign-in still being checked in some of
         before.filter((text) => !texts(tab.library).includes(text)).forEach((text) => deleted.add(text))
         // A cloud project it brings back can still leave the list, as any that a tab only shows.
         // A Conflict Copy it brings back is a local project like any other, which every tab shows.
+        tab.library.projects.forEach((project) => removedVersions.delete(versionOf(project)))
         tab.library.projects.forEach(({ id, files: [{ content }] }) => {
           if (id !== '73') cloudText.delete(content)
           if (!cloudText.has(content)) deleted.delete(content)
@@ -283,6 +294,10 @@ test.each([['nobody signed in', false], ['sign-in still being checked in some of
         })
       } else if (act === 12 && checking && step > 12) tab.nobodySignedIn()
       else tab.hear()
+      tabs.forEach((shown) => shown.library.projects.forEach(({ id, files: [{ content }] }) => {
+        const all = shownBefore.get(shown)!
+        if (!all.get(id)?.includes(content)) all.set(id, [...all.get(id) ?? [], content])
+      }))
       tabs.forEach((shown) => texts(shown.library).forEach((text) => expect(cloudText.get(text)?.has(shown) ?? true).toBe(true)))
     }
     for (let round = 0; round < 6; round += 1) tabs.forEach((tab) => tab.hear())
@@ -296,13 +311,15 @@ test.each([['nobody signed in', false], ['sign-in still being checked in some of
     const shared = ({ projects }: ProjectLibrary) => texts({ activeProjectId: '', projects: projects.filter(({ id, files }) => !apart.has(id) && files[0].content !== starterText) })
     tabs.forEach((tab) => expect(shared(tab.library)).toEqual(shared(stored())))
     lastTyped.forEach((text) => { if (!deleted.has(text)) expect(texts(stored())).toContain(text) })
+    expect(stored().projects.map(versionOf).filter((version) => removedVersions.has(version))).toEqual([])
     expect(new Set(stored().projects.map(({ id }) => id)).size).toBe(stored().projects.length)
   }
 })
 
 describe('a cloud project left here after sign-out, shown in two tabs', () => {
+  const untouchedCloud = cloud('73', 1)
   const start = (checking: boolean) => {
-    store(list(cloud('73', 1), project('p')))
+    store(list(untouchedCloud, project('p')))
     return [openTab('a'), openTab('b', undefined, checking)]
   }
 
@@ -323,7 +340,7 @@ describe('a cloud project left here after sign-out, shown in two tabs', () => {
     a.remove('73')
     b.hear()
     if (types) b.type('p', 'typed in b')
-    expect(b.library.projects.map(({ id }) => id)).toContain('73')
+    expect(b.library.projects.map(({ id }) => id)).toEqual(['p'])
     b.nobodySignedIn()
     expect(stored().projects.map(({ id }) => id)).toEqual(['p'])
     expect(b.library.projects.map(({ id }) => id)).toEqual(['p'])
@@ -356,6 +373,80 @@ describe('a cloud project left here after sign-out, shown in two tabs', () => {
     expect(texts(a.library)).toEqual(['p', 'typed in a'])
     expect(texts(b.library)).toEqual(['cloud 73', 'p', 'typed in b, and on'])
     expect(texts(openTab('later').library)).toEqual(['p', 'typed in a', 'typed in b, and on'])
+  })
+
+  test.each([['the same text', 'cloud 73'], ['another text', 'typed in b']])('keeps both and settles when a tab opened later types %s over the first one’s edit', (_name, text) => {
+    store(list(cloud('73', 1), project('p')))
+    const a = openTab('a')
+    a.type('73', 'typed in a')
+    const b = openTab('b')
+    b.type('73', text)
+    for (let round = 0; round < 3; round += 1) { a.hear(); b.hear() }
+    const writes = a.writes + b.writes
+    for (let round = 0; round < 3; round += 1) { a.hear(); b.hear() }
+    expect(a.writes + b.writes).toBe(writes)
+    expect(a.copies + b.copies).toBe(1)
+    expect(texts(stored())).toEqual(['p', 'typed in a', text].sort())
+    expect(stored().projects.find(({ id }) => id === '73')!.files[0].content).toBe(text)
+  })
+
+  test.each([['nobody signed in', false], ['sign-in still being checked there', true]])('stays deleted when the version deleted is the one the other tab typed, %s', (_name, checking) => {
+    store(list(cloud('73', 1), project('p')))
+    const a = openTab('a', undefined, checking)
+    a.type('73', 'typed in a')
+    const b = openTab('b')
+    b.remove('73')
+    for (let round = 0; round < 3; round += 1) { a.hear(); b.hear() }
+    a.type('p', 'typed elsewhere')
+    if (checking) a.nobodySignedIn()
+    b.hear()
+    for (const library of [a.library, b.library, stored()]) expect(texts(library)).toEqual(['typed elsewhere'])
+  })
+
+  test('comes back when the tab that deleted it had not seen the last edit', () => {
+    store(list(cloud('73', 1), project('p')))
+    const a = openTab('a')
+    a.type('73', 'typed in a')
+    const b = openTab('b')
+    a.type('73', 'typed on')
+    b.remove('73')
+    a.hear()
+    expect(texts(stored())).toEqual(['p', 'typed on'])
+  })
+
+  test('stays deleted in a tab that checks sign-in and had not heard of the last save', () => {
+    store(list(cloud('73', 1), project('p')))
+    const [a, b] = [openTab('a', undefined, true), openTab('b', undefined, true)]
+    a.type('73', 'typed in a')
+    b.type('p', 'typed in b')
+    a.remove('73')
+    b.hear()
+    expect(texts(stored())).toEqual(['typed in b'])
+  })
+
+  test('a copy of its Conflict Copy does not show in other open tabs either', () => {
+    const [a, b] = start(false)
+    a.type('73', 'typed in a')
+    b.type('73', 'typed in b')
+    const copy = b.library.projects.find(({ files }) => files[0].content === 'typed in b')!
+    const later = openTab('later')
+    later.type(copy.id, 'typed later')
+    b.type(copy.id, 'typed in b, and on')
+    for (const tab of [a, later, b]) tab.hear()
+    expect(texts(stored())).toEqual(['p', 'typed in a', 'typed in b, and on', 'typed later'])
+    expect(texts(a.library)).toEqual(['p', 'typed in a'])
+  })
+
+  test('is still in the list for its owner, who signs in after the version here was deleted', () => {
+    const [a, b] = start(false)
+    a.remove('73')
+    b.hear()
+    const owner = openTab('owner', 1)
+    // The server sends the very version that was deleted from this browser.
+    owner.set({ activeProjectId: '73', projects: [untouchedCloud, ...owner.library.projects] })
+    for (let round = 0; round < 3; round += 1) { a.hear(); b.hear() }
+    expect(texts(stored())).toEqual(['cloud 73', 'p'])
+    expect(texts(openTab('later', 1).library)).toEqual(['cloud 73', 'p'])
   })
 
   test('settles when one tab deletes it and restores it from a backup, and the other has typed since', () => {
@@ -656,9 +747,23 @@ describe('removed projects', () => {
     const removals = JSON.parse(localStorage.getItem(REMOVED_PROJECTS_STORAGE_KEY)!) as Record<string, { at: string }>
     removals.goes.at = new Date(Date.now() - 31 * 86_400_000).toISOString()
     localStorage.setItem(REMOVED_PROJECTS_STORAGE_KEY, JSON.stringify(removals))
-    rememberRemoval(project('later'))
+    const later = project('later')
+    rememberRemoval(later)
     expect(Object.keys(readRemovals())).toEqual(['later'])
-    forgetRemoval('later')
+    forgetRemoval(later)
+    expect(localStorage.getItem(REMOVED_PROJECTS_STORAGE_KEY)).toBeNull()
+  })
+
+  test('hide no version of a cloud project from its owner, only name the one that was deleted', () => {
+    const seen = cloud('73', 1)
+    const edited = { ...seen, updatedAt: now() }
+    rememberRemoval(seen)
+    expect(removalOf(seen, readRemovals())).toBeTruthy()
+    expect(removalOf(edited, readRemovals())).toBeUndefined()
+    store(list(seen, project('p')))
+    expect(texts(loadProjectLibrary())).toEqual(['cloud 73', 'p'])
+    expect(texts(readStoredLibrary())).toEqual(['cloud 73', 'p'])
+    forgetRemoval(seen)
     expect(localStorage.getItem(REMOVED_PROJECTS_STORAGE_KEY)).toBeNull()
   })
 

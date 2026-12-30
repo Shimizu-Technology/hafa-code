@@ -367,6 +367,24 @@ describe('App language guide practice projects', () => {
         expect(storedLibrary().projects.map(({ title }) => title)).toEqual(['Stays'])
       })
 
+      it('notes the version of a cloud project deleted here, which another tab then lets go of, and its owner still gets it', async () => {
+        const [left, stays] = [{ ...createProject('python', 'Left here'), id: '73', owner: { id: 1, fullName: 'Student One' }, lockVersion: 0 }, createProject('ruby', 'Stays')]
+        const both = { activeProjectId: '73', projects: [left, stays] }
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(both))
+        const { rerender } = render(<App />)
+        rememberRemoval(left)
+        saveInAnotherTab(() => ({ activeProjectId: stays.id, projects: [stays] }))
+        await heard()
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Stays')
+        expect(screen.getByText('“Left here” was deleted in another tab.')).toBeTruthy()
+
+        vi.spyOn(api, 'getProjects').mockResolvedValue({ data: [left], error: null })
+        authHarness.value = { ...authHarness.value, isLoading: false, isSignedIn: true, user: { id: 1, email: 'student@example.com', first_name: 'Student', last_name: 'One', full_name: 'Student One', role: 'user' } }
+        rerender(<App />)
+        await waitFor(() => expect(storedLibrary().projects.map(({ id }) => id)).toContain('73'))
+        expect(document.querySelector('.sidebar-content')?.textContent).toContain('Left here')
+      })
+
       it('deletes for good', async () => {
         const [open, left] = [createProject('python', 'Goes away'), createProject('ruby', 'Stays')]
         localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: open.id, projects: [open, left] }))
@@ -613,7 +631,7 @@ describe('App language guide practice projects', () => {
           expect(saves()).toBe(before)
         }
         // Quiet now: this tab's work goes back beside theirs.
-        await waitFor(() => expect(storedLibrary().projects.map(({ id }) => id).sort()).toEqual(['11', mine.id]), { timeout: 2_000 })
+        await waitFor(() => expect(storedLibrary().projects.map(({ id }) => id).sort()).toEqual(['11', mine.id].sort()), { timeout: 2_000 })
       })
 
       it('puts it back before the page goes away', () => {
