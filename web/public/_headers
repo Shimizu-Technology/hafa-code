@@ -24,10 +24,10 @@
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'none'; connect-src 'self';
 
 /assets/javaRunner.worker-*.js
-  Content-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' https://cjrtnc.leaningtech.com; worker-src 'none'; connect-src https://cjrtnc.leaningtech.com https://javafiddle.leaningtech.com;
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' https://cjrtnc.leaningtech.com; worker-src 'none'; connect-src 'self' https://cjrtnc.leaningtech.com;
 
 /javaRunner.bootstrap.js
-  Content-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' https://cjrtnc.leaningtech.com; worker-src 'none'; connect-src https://cjrtnc.leaningtech.com https://javafiddle.leaningtech.com;
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' https://cjrtnc.leaningtech.com; worker-src 'none'; connect-src 'self' https://cjrtnc.leaningtech.com;
 
 # Rust Lab (experimental, docs/RUST_LAB.md). Cross-origin isolation is completed only here: /*
 # already sends COOP same-origin, and COEP is added for the lab alone, because the in-browser rustc

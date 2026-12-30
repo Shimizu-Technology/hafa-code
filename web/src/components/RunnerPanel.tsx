@@ -31,6 +31,7 @@ interface RunState {
   failurePhase?: RunnerOutcome['failurePhase']
   outputLimited?: boolean
   fullTraceback?: string
+  loadFailed?: true
 }
 
 type TerminalChunk = Omit<TerminalLine, 'id'>
@@ -243,9 +244,9 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunStart, onRun
     ]))
     setRunState({ status: 'running', stdout: '', stderr: '', durationMs: null })
 
-    const finish = (outcome: RunnerOutcome, fullTraceback?: string) => {
+    const finish = (outcome: RunnerOutcome, details: Pick<RunState, 'fullTraceback' | 'loadFailed'> = {}) => {
       flushTerminal()
-      setRunState(fullTraceback ? { ...outcome, fullTraceback } : outcome)
+      setRunState({ ...outcome, ...details })
       // A project can change id when it first syncs to the cloud; one runner celebrates at most once.
       const firstSuccess = outcome.status === 'success' && !hadSuccessRef.current && claimFirstSuccess(project.id)
       if (outcome.status === 'success') hadSuccessRef.current = true
@@ -362,6 +363,8 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunStart, onRun
       runIdRef.current = null
       setAwaitingInput(false)
       setRunPhase('idle')
+      const { fullTraceback, loadFailed } = event.data
+      if (loadFailed) stopWorker()
 
       if (!streamedOutputSeenRef.current.stdout && event.data.stdout) queueTerminal({ kind: 'stdout', text: event.data.stdout })
       if (!streamedOutputSeenRef.current.stderr && event.data.stderr) queueTerminal({ kind: 'stderr', text: event.data.stderr })
@@ -377,7 +380,7 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunStart, onRun
         stdout,
         stderr,
         durationMs: event.data.durationMs ?? Math.round(performance.now() - startedAt),
-      }, event.data.fullTraceback)
+      }, { ...(fullTraceback ? { fullTraceback } : {}), ...(loadFailed ? { loadFailed } : {}) })
     }
 
     const handleWorkerError = (event: ErrorEvent) => {
@@ -487,7 +490,7 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunStart, onRun
         : runState.status === 'success'
           ? milestone === 'fixed' ? 'Fixed. It runs now.' : `Ran in ${runState.durationMs ?? 0} ms`
           : runState.status === 'error'
-            ? 'Error'
+            ? runState.loadFailed ? `${runner?.runLabel} did not load` : 'Error'
             : runState.status === 'timeout'
               ? runState.failurePhase === 'startup' ? 'Runtime did not load' : 'Stopped at the time limit'
               : 'Stopped'
@@ -572,7 +575,7 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunStart, onRun
           </button>
         ) : (
           <button className="primary" onClick={run} disabled={entryIsEmpty} aria-describedby={entryIsEmpty ? emptyHintId : undefined} data-hafa-run-button>
-            <Play size={16} aria-hidden="true" /> {runState.status === 'idle' ? `Run ${runner?.runLabel}` : 'Run again'}
+            <Play size={16} aria-hidden="true" /> {runState.status === 'idle' ? `Run ${runner?.runLabel}` : runState.loadFailed ? 'Try again' : 'Run again'}
           </button>
         )}
       </div>

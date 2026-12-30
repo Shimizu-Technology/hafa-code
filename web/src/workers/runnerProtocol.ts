@@ -46,6 +46,8 @@ export interface RunnerResponse {
   durationMs?: number
   exitCode?: number
   errorKind?: 'validation'
+  /** The language itself never started. This worker cannot recover, so the next run needs a new one. */
+  loadFailed?: true
   /** Unfiltered traceback when the visible error hides runtime-internal frames. */
   fullTraceback?: string
 }

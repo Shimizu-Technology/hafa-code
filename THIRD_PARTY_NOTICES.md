@@ -90,12 +90,24 @@ CheerpJ is commercial software made available under its own license terms.
 Eligibility for the Community License depends on the user and deployment. An
 appropriate commercial agreement is required for uses outside that scope.
 
-## JavaFiddle compiler archive
+## OpenJDK 8 compiler (`tools.jar`)
 
-The Java runner downloads the Java 8 `tools.jar` used by Leaning Technologies'
-JavaFiddle service from `https://javafiddle.leaningtech.com/tools.jar` and places
-it in CheerpJ's transient browser filesystem for compilation. The archive is
-not committed to or redistributed by this repository.
+The Java runner's compiler, `web/vendor/openjdk-8/tools.jar`, is redistributed
+unmodified from Eclipse Temurin OpenJDK 8, release `jdk8u514-b01`.
+
+- Binary: <https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u514-b01/OpenJDK8U-jdk_x64_linux_hotspot_8u514b01.tar.gz>
+  (SHA-256 `27eda854481d20806d918b30cdd417c6bed4fd15882e24f3595dc8ae7fb5d095`), file `lib/tools.jar`
+  (SHA-256 `bd5b4704b1e4321f3837b700086c2d1eaad7a9b1f2912e09e537e01093c0da6d`)
+- Complete source for that release: <https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u514-b01/OpenJDK8U-jdk-sources_8u514b01.tar.gz>
+  (SHA-256 `3c355244f5a06e0eca8fe0d1b63ba200d1491845b907950403b82df9fb27fb58`)
+- License: GNU General Public License, version 2, with the Classpath Exception. The full text is in
+  [`web/vendor/openjdk-8/LICENSE`](web/vendor/openjdk-8/LICENSE), with OpenJDK's
+  [assembly exception](web/vendor/openjdk-8/ASSEMBLY_EXCEPTION),
+  [notice](web/vendor/openjdk-8/NOTICE) and
+  [third-party notices](web/vendor/openjdk-8/THIRD_PARTY_README) beside it.
+
+OpenJDK is a trademark of Oracle America, Inc. Hafa Code is not affiliated with
+Oracle or the Eclipse Foundation.
 
 ## Rust Lab toolchain (experimental)
 

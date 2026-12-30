@@ -154,8 +154,8 @@ assert(javaRunnerScripts.includes('https://cjrtnc.leaningtech.com'), 'Java runne
 const javaRunnerConnections = directiveSources(javaRunnerPolicy, 'connect-src')
 assert.deepEqual(
   javaRunnerConnections,
-  ['https://cjrtnc.leaningtech.com', 'https://javafiddle.leaningtech.com'],
-  'Java runner CSP connect-src must allow exactly the CheerpJ and JavaFiddle hosts',
+  ["'self'", 'https://cjrtnc.leaningtech.com'],
+  'Java runner CSP connect-src must allow exactly this site (for the compiler) and the CheerpJ host',
 )
 for (const applicationOrigin of applicationThirdPartyOrigins) {
   assert(
@@ -222,6 +222,20 @@ assert(!serviceWorker.includes('/assets/pyodide/'), 'Pyodide runtime assets must
 const pythonRunnerSource = await readFile(new URL(assetNames.find((name) => /^pythonRunner\.worker-[^.]+\.js$/.test(name)), ASSETS_DIRECTORY), 'utf8')
 assert(pythonRunnerSource.includes(pyodidePath.slice(1)), `The Python runner must load Pyodide from ${pyodidePath}`)
 console.log(`Verified self-hosted Pyodide runtime in ${pyodidePath}: ${pyodideAssets.join(', ')}`)
+
+const javaCompiler = JSON.parse(await readFile(new URL('../vendor/openjdk-8/release.json', import.meta.url), 'utf8'))
+const javaCompilerNames = assetNames.filter((name) => name.endsWith('.jar'))
+assert.equal(javaCompilerNames.length, 1, 'Expected exactly one self-hosted Java compiler')
+const javaCompilerPath = `/assets/${javaCompilerNames[0]}`
+assert.equal(
+  createHash('sha256').update(await readFile(new URL(javaCompilerNames[0], ASSETS_DIRECTORY))).digest('hex'),
+  javaCompiler.sha256,
+  'The Java compiler must be the unmodified file from the recorded OpenJDK release',
+)
+assert(!serviceWorker.includes('.jar'), 'The Java compiler must remain lazy and outside the service-worker app shell')
+const javaRunnerSource = await readFile(new URL(assetNames.find((name) => /^javaRunner\.worker-[^.]+\.js$/.test(name)), ASSETS_DIRECTORY), 'utf8')
+assert(javaRunnerSource.includes(javaCompilerNames[0]), `The Java runner must load its compiler from ${javaCompilerPath}`)
+console.log(`Verified self-hosted Java compiler ${javaCompilerPath} (${javaCompiler.release})`)
 
 const productionScriptNames = assetNames.filter((name) => name.endsWith('.js'))
 const productionScripts = await Promise.all(productionScriptNames.map((name) => readFile(new URL(name, ASSETS_DIRECTORY), 'utf8')))
