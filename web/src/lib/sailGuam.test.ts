@@ -1,3 +1,4 @@
+import { createContext, runInContext } from 'node:vm'
 import { describe, expect, test, vi } from 'vitest'
 import {
   FIRST_PROGRAM, GOAL, GOAL_NAME, HARBOR, explainSailError, isLand, plotVoyage, readSailCalls, reportVoyage, sailNumbers, sailProgram, sailProjectFiles, suggestFix,
@@ -99,6 +100,8 @@ describe('reading the program', () => {
     expect(suggestFix(source(legs), legs)).toMatchObject({ from: 8, to: 15 })
     expect(suggestFix('sail("south", 8)\nsail("west", 10)\nsail("east", 4)', legs)).toBeNull()
     expect(suggestFix(`function go() { sail("west", 10) }\n${source(legs.slice(1))}`, legs)).toBeNull()
+    const skipped = 'false && sail("west", 10)\nsail("west", 5 + 5)\nfalse && sail("south", 8)\nsail("south", 4 + 4)\nsail("east", 4)'
+    expect(suggestFix(skipped, legs)).toBeNull()
     expect(suggestFix(`// west first, if you can\n${source(legs)}`, legs)).not.toBeNull()
   })
 
@@ -123,23 +126,37 @@ describe('reading the program', () => {
   })
 
   test.each([
-    ['the learner’s own names', 'const boat = 3\nlet x = 1\nfunction draw() {}\nsail("west", boat)', false, 12.2],
-    ['a trip that ends on land', 'sail("south", 5)\nsail("west", 10)', false, null],
-    ['a trip off the map', 'sail("north", 30)\nsail("west", 3)', true, 15.2],
-  ])('the project page handles %s', (_name, program, open, endX) => {
+    ['the learner’s own names', 'const boat = 3\nlet x = 1\nfunction draw() {}\nsail("west", boat)', route(['west', 3])],
+    ['calls after the boat ran aground', 'sail("west", 10)\nsail("south", 8)\nsail("east", 4)\nsail("north", 5)\nsail("west", 3)', route(['west', 10], ['south', 8], ['east', 4])],
+    ['calls after the boat left the map', 'sail("north", 30)\nsail("west", 3)', route(['north', 30])],
+  ])('the project page handles %s', (_name, program, legs) => {
     const [, , { content: boat }] = sailProjectFiles(program)
     const attributes: Record<string, string> = {}
-    const shape = { isPointInFill: ({ x, y }: { x: number; y: number }) => !open && isLand([x, y]), createSVGPoint: () => ({ x: 0, y: 0 }), setAttribute: (name: string, value: string) => { attributes[name] = value } }
+    const shape = {
+      createSVGPoint: () => ({ x: 0, y: 0 }),
+      isPointInFill: ({ x, y }: { x: number; y: number }) => isLand([x, y]),
+      setAttribute: (name: string, value: string) => { attributes[name] = value },
+    }
     let load = () => {}
-    const page = { addEventListener: (_event: string, listener: () => void) => { load = listener }, sail: undefined as unknown }
-    const scripts = new Function('window', 'document', 'matchMedia', 'requestAnimationFrame', 'console', `${boat}\nconst sail = window.sail\n;(() => {${program}\n})()`)
-    const later = vi.fn()
-    scripts(page, { querySelector: () => shape, querySelectorAll: () => [shape] }, () => ({ matches: true }), later, { log: vi.fn() })
+    const requestAnimationFrame = vi.fn()
+    const page: Record<string, unknown> = {
+      addEventListener: (_event: string, listener: () => void) => { load = listener },
+      console: { log: vi.fn() },
+      document: { querySelector: () => shape, querySelectorAll: () => [shape] },
+      matchMedia: () => ({ matches: true }),
+      requestAnimationFrame,
+    }
+    page.window = page
+    // Two classic scripts that share one global scope, as on the page.
+    createContext(page)
+    runInContext(boat, page)
+    runInContext(program, page)
     load()
     const [x, y] = attributes.transform.match(/[\d.]+/g)!.map(Number)
+    const { points } = plotVoyage(legs)
+    const [endX, endY] = points[points.length - 1]
+    expect(Math.hypot(x - endX, y - endY)).toBeLessThan(0.15)
     // Reduced motion: the first drawing is the finished trip.
-    expect(later).not.toHaveBeenCalled()
-    expect(x).toBeCloseTo(endX ?? HARBOR[0], 0)
-    expect(y).toBeGreaterThanOrEqual(0)
+    expect(requestAnimationFrame).not.toHaveBeenCalled()
   })
 })

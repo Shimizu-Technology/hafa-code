@@ -187,9 +187,9 @@ export function sailNumbers(source: string): SailNumber[] {
   })
 }
 
-/** Loops, choices and functions can run a call out of order, or not at all. */
+/** Only `sail(...)` calls and comments, so each call ran once, in the order it is written. */
 function runsTopToBottom(source: string) {
-  return !/\b(?:function|for|while|do|if|switch)\b|=>|\?/.test(source.replace(TEXT_OR_CALL, ' '))
+  return /^[\s;)]*$/.test(source.replace(TEXT_OR_CALL, ''))
 }
 
 export interface NumberFix { from: number; to: number; start: number; end: number }
