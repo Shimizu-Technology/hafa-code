@@ -18,10 +18,13 @@ import { buildStarterLink } from './lib/starterLinks'
 import { decodeHintHandoff } from './test/hintHandoff'
 import { resetLessonLinksCache } from './lib/lessonLinks'
 
+const editorHarness = vi.hoisted(() => ({ onChange: undefined as undefined | ((value: string) => void) }))
+
 vi.mock('@monaco-editor/react', () => ({
-  default: ({ value, onChange }: { value?: string; onChange?: (value: string) => void }) => (
-    <textarea aria-label="Code editor" value={value ?? ''} onChange={(event) => onChange?.(event.target.value)} />
-  ),
+  default: ({ path, value, onChange }: { path?: string; value?: string; onChange?: (value: string) => void }) => {
+    editorHarness.onChange = onChange
+    return <textarea aria-label="Code editor" data-document={path} value={value ?? ''} onChange={(event) => onChange?.(event.target.value)} />
+  },
 }))
 
 const runnerHarness = vi.hoisted(() => ({
@@ -306,6 +309,81 @@ describe('App language guide practice projects', () => {
     expect(screen.getByRole('button', { name: 'Test run active' })).toBeTruthy()
     expect(runnerHarness.mountCount).toBe(1)
     expect(runnerHarness.unmountCount).toBe(0)
+  })
+
+  describe('the first cloud save', () => {
+    const cloudUser = { id: 7, email: 'student@example.com', first_name: 'Student', last_name: 'One', full_name: 'Student One', role: 'user' }
+    const editor = () => screen.getByLabelText<HTMLTextAreaElement>('Code editor')
+
+    /** Renders a signed-in workspace and stops with its first save sent but not answered. */
+    async function renderUntilFirstSave() {
+      authHarness.value = { isSignedIn: true, isLoading: false, user: cloudUser, organizations: [], syncSession: vi.fn(), cloudAuth: TEST_CLOUD_AUTH }
+      vi.spyOn(api, 'getProjects').mockResolvedValue({ data: [], error: null })
+      vi.spyOn(api, 'getCheckpoints').mockResolvedValue({ data: [], error: null })
+      vi.spyOn(api, 'getProjectComments').mockResolvedValue({ data: { comments: [], unread_count: 0 }, error: null })
+      vi.spyOn(api, 'updateProject').mockImplementation(async (project) => ({ data: project, error: null, status: 200, code: null, conflictProject: null }))
+      let answer!: (result: Awaited<ReturnType<typeof api.createProject>>) => void
+      const create = vi.spyOn(api, 'createProject').mockReturnValue(new Promise((resolve) => { answer = resolve }))
+      render(<App />)
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1), { timeout: 2_000 })
+      const sent = create.mock.calls[0][0]
+      return {
+        sent,
+        answer: () => answer({ data: { ...sent, id: '42', owner: { id: 7, fullName: 'Student One' }, lockVersion: 0 }, error: null, status: 201, code: null, conflictProject: null }),
+      }
+    }
+
+    it('keeps the same editor document', async () => {
+      const save = await renderUntilFirstSave()
+      const before = editor().dataset.document
+      await act(async () => save.answer())
+      await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
+      expect(editor().dataset.document).toBe(before)
+    })
+
+    it('keeps a letter typed just before the answer is drawn', async () => {
+      const save = await renderUntilFirstSave()
+      await act(async () => {
+        editorHarness.onChange!('typed as the save returned')
+        save.answer()
+      })
+      await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
+      expect(editor().value).toBe('typed as the save returned')
+    })
+
+    it('keeps a letter typed after the answer, before the page has caught up', async () => {
+      const save = await renderUntilFirstSave()
+      await act(async () => {
+        const typeInOldRender = editorHarness.onChange!
+        save.answer()
+        for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+        typeInOldRender('typed right after')
+      })
+      await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
+      expect(editor().value).toBe('typed right after')
+      await waitFor(() => expect(api.updateProject).toHaveBeenCalledWith(expect.objectContaining({ id: '42', files: [expect.objectContaining({ content: 'typed right after' })] })), { timeout: 2_000 })
+    })
+
+    it('gives a project restored under its old local ID a document of its own', async () => {
+      const user = userEvent.setup()
+      const save = await renderUntilFirstSave()
+      const savedDocument = editor().dataset.document
+      await act(async () => save.answer())
+      await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
+
+      const backup = serializeWorkspaceBackup(createWorkspaceBackup({
+        library: { activeProjectId: save.sent.id, projects: [{ ...save.sent, title: 'From the backup' }] },
+        theme: 'light',
+        colorMode: 'default',
+      }))
+      await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Workspace backup' }))
+      fireEvent.change(document.querySelector('.workspace-transfer-sheet input[type="file"]')!, { target: { files: [{ text: async () => backup }] } })
+
+      expect(await screen.findByText(/Workspace restored/)).toBeTruthy()
+      expect(storedLibrary().activeProjectId).toBe(save.sent.id)
+      expect(storedLibrary().projects.map(({ id }) => id)).toContain('42')
+      expect(editor().dataset.document).not.toBe(savedDocument)
+    })
   })
 
   it('still saves a new project when the signed-in user arrives during the save delay', async () => {
