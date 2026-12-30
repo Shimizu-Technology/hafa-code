@@ -94,8 +94,8 @@ files can be cached as immutable like the rest of `/assets/`.
 Use CheerpJ 4.3 in a classic Web Worker with its Java 8 runtime. On the first
 run, the worker downloads the hosted CheerpJ runtime, and the page hands it the
 OpenJDK 8 compiler from Hafa Code itself (`web/vendor/openjdk-8/tools.jar`, under
-a content-hashed address the browser keeps for a year, checked by SHA-256 on
-every use). The compiler is copied into CheerpJ's
+a content-hashed address, checked by SHA-256 on every use and saved in the
+browser after the first good download). The compiler is copied into CheerpJ's
 transient `/str` filesystem.
 
 - compile `Main.java` and default-package helper classes with `javac`

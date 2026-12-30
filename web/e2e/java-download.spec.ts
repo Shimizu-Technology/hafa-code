@@ -26,14 +26,21 @@ for (const [damage, answer] of [
     await output.getByRole('button', { name: 'Try again' }).click()
     await expect(output.locator('.run-status')).toContainText('Java did not load', { timeout: 20_000 })
 
+    const saved = () => page.evaluate(async () => {
+      const names = await caches.keys()
+      return (await Promise.all(names.map(async (name) => (await (await caches.open(name)).keys()).filter(({ url }) => url.endsWith('.jar')).map(() => name)))).flat()
+    })
+    expect(await saved()).toEqual([])
+
     await context.unroute(JAR)
     await output.getByRole('button', { name: 'Try again' }).click()
     await expect(output).toHaveAttribute('data-run-status', 'success', { timeout: 20_000 })
-    const stored = await page.evaluate(async () => {
-      const names = await caches.keys()
-      const found = await Promise.all(names.map(async (name) => (await (await caches.open(name)).keys()).map(({ url }) => url)))
-      return found.flat().filter((url) => url.endsWith('.jar'))
-    })
-    expect(stored).toEqual([])
+    await expect.poll(saved).toEqual(['hafa-code-java-compiler'])
+
+    // The saved copy is enough from now on, even with the address gone.
+    await context.route(JAR, (route) => route.abort())
+    await page.reload()
+    await page.getByRole('button', { name: 'Run Java' }).click()
+    await expect(output).toHaveAttribute('data-run-status', 'success', { timeout: 20_000 })
   })
 }

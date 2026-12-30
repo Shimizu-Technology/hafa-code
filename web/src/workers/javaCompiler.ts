@@ -17,22 +17,47 @@ async function isCompiler(content: ArrayBuffer, { bytes, sha256 }: JavaCompilerF
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('') === sha256
 }
 
-/** Downloads the self-hosted Java 8 compiler (web/vendor/openjdk-8) and returns it only if it is that exact file. */
-export async function downloadJavaCompiler(file: JavaCompilerFile, timeoutMs: number): Promise<ArrayBuffer> {
+/** Not named like the service worker's caches, which it clears after each release. */
+export const JAVA_COMPILER_STORE = 'hafa-code-java-compiler'
+
+async function savedCompiler({ url }: JavaCompilerFile) {
+  try {
+    return await (await (await caches.open(JAVA_COMPILER_STORE)).match(url))?.arrayBuffer()
+  } catch {
+    // Storage is blocked: download it.
+    return undefined
+  }
+}
+
+async function saveCompiler(url: string, copy: Response) {
+  try {
+    const store = await caches.open(JAVA_COMPILER_STORE)
+    for (const older of await store.keys()) await store.delete(older)
+    await store.put(url, copy)
+  } catch (error) {
+    console.warn('The Java compiler could not be saved for next time:', error)
+  }
+}
+
+/**
+ * Returns the self-hosted Java 8 compiler (web/vendor/openjdk-8), and only that exact file. Safari
+ * keeps no file this big in its ordinary cache, so a checked copy is saved here; a damaged download
+ * is never saved, and the next try asks the server again.
+ */
+export async function loadJavaCompiler(file: JavaCompilerFile, timeoutMs: number): Promise<ArrayBuffer> {
+  const saved = await savedCompiler(file)
+  if (saved && await isCompiler(saved, file)) return saved
+
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(new Error(`The Java compiler did not finish downloading in ${timeoutMs / 1000} seconds.`)), timeoutMs)
   try {
-    const attempt = async (cache: RequestCache) => {
-      const response = await fetch(file.url, { signal: controller.signal, cache })
-      if (!response.ok) throw new Error(`The Java compiler download answered ${response.status}.`)
-      return response.arrayBuffer()
-    }
-    const saved = await attempt('default')
-    if (await isCompiler(saved, file)) return saved
-    // The browser may have kept a damaged copy. "reload" asks the server and replaces it.
-    const fresh = await attempt('reload')
-    if (await isCompiler(fresh, file)) return fresh
-    throw new Error(`The Java compiler download was ${fresh.byteLength} bytes and is not the expected file.`)
+    const response = await fetch(file.url, { signal: controller.signal, cache: 'no-store' })
+    if (!response.ok) throw new Error(`The Java compiler download answered ${response.status}.`)
+    const content = await response.arrayBuffer()
+    if (!await isCompiler(content, file)) throw new Error(`The Java compiler download was ${content.byteLength} bytes and is not the expected file.`)
+    // A copy: the caller gives this memory away to the worker, and Safari would then save an empty file.
+    void saveCompiler(file.url, new Response(content.slice(0)))
+    return content
   } finally {
     clearTimeout(timer)
   }
@@ -48,7 +73,7 @@ interface CompilerReply { type: 'compiler'; content?: ArrayBuffer; reason?: stri
 export function serveJavaCompiler(worker: Worker, file: JavaCompilerFile) {
   worker.addEventListener('message', ({ data }: MessageEvent<CompilerRequest>) => {
     if (data.type !== 'compiler_request') return
-    downloadJavaCompiler(file, data.timeoutMs).then(
+    loadJavaCompiler(file, data.timeoutMs).then(
       (content) => worker.postMessage({ type: 'compiler', content } satisfies CompilerReply, [content]),
       (error: unknown) => worker.postMessage({ type: 'compiler', reason: String(error) } satisfies CompilerReply),
     )

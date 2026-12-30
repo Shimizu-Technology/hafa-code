@@ -39,8 +39,10 @@ file. Nothing is downloaded for it at build time.
 
 The page downloads it and hands it to the Java worker, because learner code runs
 in that worker and its security policy allows no request to this site. The page
-checks the size and SHA-256 every time. A damaged copy in the browser's cache is
-fetched again from the server. The service worker leaves the file alone.
+checks the size and SHA-256 every time, and saves the file in its own cache only
+after that check passes, because Safari keeps no file this big in its ordinary
+cache. A damaged download is never saved, so Try again asks the server. The
+service worker leaves the file alone.
 
 Its license, notices and source links are published at `/licenses/java/`, linked
 from the footer. A release in this repository keeps a copy of the source archive.
