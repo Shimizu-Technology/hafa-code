@@ -63,12 +63,15 @@ test('typing in the same project in turns keeps one project and every letter, an
 
   // Neither tab answers the other's save with one of its own.
   const settled = await a.evaluate(() => localStorage.getItem('hafa-code-projects-v2'))
-  const events = b.evaluate(() => new Promise<number>((resolve) => {
-    let count = 0
-    window.addEventListener('storage', () => { count += 1 })
-    window.setTimeout(() => resolve(count), 2_500)
+  const heard = await b.evaluate(() => new Promise<string[]>((resolve) => {
+    const saves: string[] = []
+    // Other notes, such as "Python has been downloaded", may arrive at any time.
+    window.addEventListener('storage', ({ key, oldValue, newValue }) => {
+      if (key?.includes('projects')) saves.push(`${key}: ${oldValue} → ${newValue}`)
+    })
+    window.setTimeout(() => resolve(saves), 2_500)
   }))
-  expect(await events).toBe(0)
+  expect(heard).toEqual([])
   expect(await a.evaluate(() => localStorage.getItem('hafa-code-projects-v2'))).toBe(settled)
 })
 
