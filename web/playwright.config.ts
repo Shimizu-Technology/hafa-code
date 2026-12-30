@@ -29,6 +29,8 @@ const desktop = browserName === 'webkit' ? devices['Desktop Safari'] : {
 // These files use anonymous browser-local state only. Keep all tests that use
 // seeded classroom personas together on one worker: they mutate shared records.
 const anonymousFiles = /(?:learner-polish|pilot-readiness|rust-lab)\.spec\.ts/
+// Tests that need the production build and its service worker.
+const productionFiles = /(?:deferred-sign-in|java-download)\.spec\.ts/
 const parallelCI = Boolean(process.env.CI) && browserName === 'chromium' && !process.env.E2E_SERIAL_CI
 
 export default defineConfig({
@@ -50,7 +52,7 @@ export default defineConfig({
     {
       name: browserName,
       workers: 1,
-      testIgnore: parallelCI ? [anonymousFiles, /deferred-sign-in\.spec\.ts/] : browserName === 'webkit' ? /(?:deferred-sign-in|rust-lab)\.spec\.ts/ : /deferred-sign-in\.spec\.ts/,
+      testIgnore: parallelCI ? [anonymousFiles, productionFiles] : browserName === 'webkit' ? /(?:deferred-sign-in|java-download|rust-lab)\.spec\.ts/ : productionFiles,
       use: { ...desktop },
     },
     ...(parallelCI ? [{
@@ -62,7 +64,7 @@ export default defineConfig({
       name: `${browserName}-clerk-build`,
       // The returning-user case also uses a seeded classroom persona.
       dependencies: parallelCI ? ['chromium'] : [],
-      testMatch: /deferred-sign-in\.spec\.ts/,
+      testMatch: productionFiles,
       use: { ...desktop, baseURL: clerkWebUrl },
     },
     ...(browserName === 'webkit' ? [{

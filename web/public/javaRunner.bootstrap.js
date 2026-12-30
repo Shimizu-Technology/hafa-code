@@ -8,7 +8,9 @@ function reportRunFailure(request) {
     id: request.id,
     type: 'result',
     stdout: '',
-    stderr: `The Java browser runtime could not start.\n${bootstrapFailure}`,
+    // The same words as JAVA_LOAD_FAILED in src/workers/javaCompiler.ts.
+    stderr: 'Java couldn’t load. Your code is safe.\nCheck your connection, then choose Try again.',
+    loadFailed: true,
     exitCode: 1,
     durationMs: 0,
   })
@@ -39,6 +41,7 @@ self.onmessage = async function bootstrapJavaRunner(event) {
     queuedMessages.length = 0
   } catch (error) {
     bootstrapFailure = error instanceof Error ? error.message : String(error)
+    console.warn('Java could not load:', bootstrapFailure)
     for (const queuedEvent of queuedMessages) reportRunFailure(queuedEvent.data)
     queuedMessages.length = 0
   }

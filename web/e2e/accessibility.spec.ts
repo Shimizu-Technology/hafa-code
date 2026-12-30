@@ -70,7 +70,7 @@ async function expectColorSafePalette(page: Page, theme: 'Light' | 'Dark') {
     .toHaveCSS('background-color', theme === 'Dark' ? 'rgb(86, 180, 233)' : 'rgb(0, 114, 178)')
 }
 
-test('personal and classroom workspaces pass automated WCAG checks', async ({ page }) => {
+test('the personal workspace passes automated WCAG checks in both themes', async ({ page }) => {
   await openPersona(page, 'student')
   await expectNoWcagViolations(page)
 
@@ -87,6 +87,10 @@ test('personal and classroom workspaces pass automated WCAG checks', async ({ pa
   await closeSettings(page)
   await expect(page.locator('main.app-shell')).toHaveAttribute('data-theme', 'light')
   await expect(page.locator('main.app-shell')).toHaveAttribute('data-color-mode', 'default')
+})
+
+test('a student’s classroom passes automated WCAG checks in both themes', async ({ page }) => {
+  await openPersona(page, 'student')
   await switchToClassroom(page)
   await expectNoWcagViolations(page)
 
@@ -96,10 +100,12 @@ test('personal and classroom workspaces pass automated WCAG checks', async ({ pa
   await expect(page.locator('main.app-shell')).toHaveAttribute('data-color-mode', 'colorblind')
   await expectColorSafePalette(page, 'Dark')
   await expectNoWcagViolations(page)
+})
 
+test('a teacher’s classroom panels pass automated WCAG checks', async ({ page }) => {
   await openPersona(page, 'teacher')
   await switchToClassroom(page)
-  await setDisplay(page, 'Light')
+  await setDisplay(page, 'Light', false)
   await closeSettings(page)
   await expect(page.locator('main.app-shell')).toHaveAttribute('data-theme', 'light')
   await expect(page.locator('main.app-shell')).toHaveAttribute('data-color-mode', 'default')
@@ -262,13 +268,12 @@ test('zoom-equivalent and mobile layouts keep content and primary targets usable
   await expect(page.locator('.editor-panel')).toBeHidden()
 })
 
-test('light and dark themes keep every mobile workspace destination readable', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 })
-  await openPersona(page, 'student')
+for (const theme of ['Light', 'Dark'] as const) {
+  test(`the ${theme.toLowerCase()} theme keeps every mobile workspace destination readable`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await openPersona(page, 'student')
 
-  const navigation = page.getByRole('navigation', { name: 'Workspace sections' })
-
-  for (const theme of ['Light', 'Dark'] as const) {
+    const navigation = page.getByRole('navigation', { name: 'Workspace sections' })
     await navigation.getByRole('button', { name: 'Projects' }).click()
     await setDisplay(page, theme, false)
     await closeSettings(page)
@@ -304,8 +309,8 @@ test('light and dark themes keep every mobile workspace destination readable', a
     await (await openSettings(page)).getByRole('button', { name: 'Color-safe', exact: true }).click()
     await expect(page.locator('main.app-shell')).toHaveAttribute('data-color-mode', 'default')
     await closeSettings(page)
-  }
-})
+  })
+}
 
 test('a hovered project card keeps its date readable in both themes', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })

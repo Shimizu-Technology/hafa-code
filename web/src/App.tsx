@@ -2656,6 +2656,10 @@ export default function App() {
           Java powered by CheerpJ
         </a>
         <span aria-hidden="true">·</span>
+        <a href="/licenses/java/" target="_blank" rel="noreferrer">
+          Java licenses
+        </a>
+        <span aria-hidden="true">·</span>
         <a href="mailto:support@shimizu-technology.com">
           Help &amp; Contact: support@shimizu-technology.com
         </a>
