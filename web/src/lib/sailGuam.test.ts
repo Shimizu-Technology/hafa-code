@@ -156,6 +156,23 @@ describe('reading the program', () => {
     expect(files[0].content).toBe('sail("west", 3)\n')
   })
 
+  test('stays on the map for a distance too small to move the boat', () => {
+    for (const legs of [route(['west', 1e-16]), route(['west', 3], ['west', 1e-16]), route(['west', 3], ['south', 1e-16])]) {
+      const { course } = plotVoyage(legs)
+      expect(course.flat().every(Number.isFinite), JSON.stringify(course)).toBe(true)
+    }
+  })
+
+  test.each(['"3"', '-2', 'NaN', 'Infinity', 'undefined'])('the project page refuses %s miles, as the front page does', (miles) => {
+    const [, , { content: boat }] = sailProjectFiles('')
+    const page: Record<string, unknown> = { addEventListener: () => {}, document: { querySelector: () => null, querySelectorAll: () => [] }, matchMedia: () => ({ matches: true }) }
+    page.window = page
+    createContext(page)
+    runInContext(boat, page)
+    expect(() => runInContext(`sail("west", ${miles})`, page)).toThrow('Write the miles as a number')
+    expect(() => runInContext('sail("west", 0)', page)).not.toThrow()
+  })
+
   test.each([
     ['the learner’s own names', 'const boat = 3\nlet x = 1\nfunction draw() {}\nsail("west", boat)', route(['west', 3])],
     ['calls after the boat ran aground', 'sail("west", 10)\nsail("south", 8)\nsail("east", 4)\nsail("north", 5)\nsail("west", 3)', route(['west', 10], ['south', 8], ['east', 4])],

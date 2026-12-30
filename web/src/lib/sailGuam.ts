@@ -168,10 +168,12 @@ export function plotVoyage(legs: readonly Leg[]): Voyage {
     const shoreIn = milesToShore([x, y], way) - 0.05
     const edgeIn = way[0] ? (way[0] > 0 ? CHART.right - x : x - CHART.left) : (way[1] > 0 ? CHART.bottom - y : y - CHART.top)
     const sailed = Math.max(0, Math.min(leg.miles, shoreIn, edgeIn))
+    const [fromX, fromY] = [x, y]
     x += way[0] * sailed
     y += way[1] * sailed
     miles += sailed
-    if (sailed > 0) {
+    // A distance too small to change the position is not a line on the map.
+    if (x !== fromX || y !== fromY) {
       // Steps that carry on the same way, as a loop makes, are one line on the map.
       if (drawn === heading) points.pop()
       points.push([x, y])
@@ -360,6 +362,9 @@ const BOAT_JS = `// Everything the page needs to turn sail("west", 10) into a mo
   window.sail = (direction, miles) => {
     const heading = headings[direction]
     if (!heading) throw new Error("Try north, south, east or west, not " + direction)
+    if (typeof miles !== "number" || !(miles >= 0 && miles < Infinity)) {
+      throw new Error("Write the miles as a number that is not less than zero, like 5")
+    }
     let left = miles
     while (left > 0 && !stopped) {
       const step = Math.min(left, 0.05)

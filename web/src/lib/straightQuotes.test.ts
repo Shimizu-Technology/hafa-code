@@ -14,6 +14,16 @@ test.each([
   ['a comment', '// Sail to Malesso’', '// Sail to Malesso’'],
   ['a comment over two lines', '/* “a\nb” */ sail(“west”, 1)', '/* “a\nb” */ sail("west", 1)'],
   ['a template', 'print(`“hi”`)', 'print(`“hi”`)'],
+  ['a template inside a template', 'print(`a ${`“b”`} “c”`)', 'print(`a ${`“b”`} “c”`)'],
+  ['a string and an object inside a template', 'print(`“a” ${f({ x: “b” })} “c”`)', 'print(`“a” ${f({ x: "b" })} “c”`)'],
+  ['a comment block with an apostrophe after the call', "sail(‘west’, 10) /* don't change this */", "sail('west', 10) /* don't change this */"],
+  ['two comment blocks after the call', "sail(‘west’, 10) /* don't */ /*/ can't */", "sail('west', 10) /* don't */ /*/ can't */"],
+  ['a string carried on to the next line', 'x = "hello\\\n“world”"', 'x = "hello\\\n“world”"'],
+  ['a string that was never closed', 'x = "hello\nsail(“west”, 1)', 'x = "hello\nsail("west", 1)'],
+  ['a pattern', 'const r = /[/“”]\\/“/; r.test("“")', 'const r = /[/“”]\\/“/; r.test("“")'],
+  ['a pattern after return', 'return /“/.test(a)', 'return /“/.test(a)'],
+  ['a division', 'x = a / 2; sail(“west”, b / 2)', 'x = a / 2; sail("west", b / 2)'],
+  ['a division after a bracket', 'x = (a) / 2; sail(“west”, f(b) / 2)', 'x = (a) / 2; sail("west", f(b) / 2)'],
 ])('%s', (_name, typed, fixed) => {
   expect(straightenQuotes(typed)).toBe(fixed)
   expect(fixed).toHaveLength(typed.length)
