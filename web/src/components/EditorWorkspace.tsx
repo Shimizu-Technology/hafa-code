@@ -117,6 +117,8 @@ export function EditorWorkspace({
   const editorRuntime = useEditorRuntime()
   const entryBlocksRun = runnable && entryFileIsEmpty(entryFile)
   const mobileEmptyHintId = useId()
+  // With one file there is nothing to tell apart.
+  const showEntry = project.files.length > 1
   const modifierLabel = isApplePlatform() ? '⌘' : 'Ctrl'
 
   useEffect(() => {
@@ -208,7 +210,7 @@ export function EditorWorkspace({
               {project.files.map((file) => (
                 <button key={file.path} className={file.path === activeFile.path ? 'active' : ''} onClick={() => onSelectFile(file.path)}>
                   {file.path}
-                  {file.path === project.entryPath && <span className="entry-dot">entry</span>}
+                  {showEntry && file.path === project.entryPath && <span className="entry-dot">entry</span>}
                 </button>
               ))}
             </div>
@@ -241,7 +243,7 @@ export function EditorWorkspace({
           <details className="file-browser" aria-label="Project files">
             <summary>
               <span><Files size={15} /> Files</span>
-              <small>{project.files.length} {project.files.length === 1 ? 'file' : 'files'} · entry {project.entryPath}</small>
+              <small>{project.files.length} {showEntry ? `files · entry ${project.entryPath}` : 'file'}</small>
             </summary>
             <div className="file-browser-actions">
               <button className="secondary compact" type="button" onClick={onCreateFile} disabled={!canEditProject}>
@@ -253,7 +255,7 @@ export function EditorWorkspace({
                 <div key={file.path} className={`file-row ${file.path === activeFile.path ? 'active' : ''}`}>
                   <button type="button" className="file-row-main" onClick={() => onSelectFile(file.path)}>
                     <span>{file.path}</span>
-                    <small>{formatFileLanguage(file)}{file.path === project.entryPath ? ' · entry' : ''}</small>
+                    <small>{formatFileLanguage(file)}{showEntry && file.path === project.entryPath ? ' · entry' : ''}</small>
                   </button>
                   <div className="file-row-actions">
                     {file.path !== project.entryPath && (
@@ -275,7 +277,7 @@ export function EditorWorkspace({
               ))}
             </div>
           </details>
-          <div className="mobile-code-runbar">
+          <div className="mobile-code-runbar" data-kind={project.kind}>
             <button className="secondary" type="button" onClick={onOpenPractice} aria-label={`Open ${projectKindDefinition(project.kind).label} practice lab`}>
               <Dumbbell size={16} /> Practice
             </button>

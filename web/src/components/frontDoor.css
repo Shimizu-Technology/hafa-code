@@ -22,6 +22,7 @@
   --door-gold: #ffd166;
   --door-coral: #ff9a80;
   --door-edge: clamp(16px, 4vw, 56px);
+  --syntax-gutter: #8894b5;
 
   color: var(--door-on-ink);
   background: var(--door-ink);
@@ -110,15 +111,16 @@
   background: var(--door-sea);
 }
 
-.guam-chart { position: relative; aspect-ratio: 29.5 / 32.6; }
+.guam-chart { --chart-text: 1.45px; position: relative; aspect-ratio: 29.5 / 32.6; transform-origin: 0 0; transition: transform 600ms var(--ease-out); }
 .guam-chart svg { position: absolute; inset: 0; display: block; width: 100%; height: 100%; overflow: visible; }
 .chart-paper { position: absolute; max-width: none; }
 .chart-wake { fill: none; stroke: var(--door-white); stroke-width: 0.26; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 0.02 0.62; }
 .chart-place { fill: var(--door-white); }
-.guam-chart text { font-size: 1.45px; font-weight: 600; letter-spacing: -0.01em; }
+.guam-chart text { font-size: calc(var(--chart-text) / var(--chart-scale, 1)); font-weight: 600; letter-spacing: -0.01em; }
 .chart-place text { paint-order: stroke; stroke: color-mix(in srgb, var(--door-ink) 55%, transparent); stroke-width: 0.22; stroke-linejoin: round; }
 .chart-flag { fill: var(--door-gold); stroke: var(--door-white); stroke-width: 0.12; stroke-linejoin: round; }
 .chart-scale { fill: var(--door-white); }
+.guam-chart[data-no-scale] .chart-scale { display: none; }
 .chart-scale path { fill: none; stroke: var(--door-white); stroke-width: 0.1; }
 .chart-boat { transform: scale(0.86); }
 .chart-shade { fill: color-mix(in srgb, var(--door-ink) 40%, transparent); }
@@ -129,13 +131,25 @@
 .front-door .welcome-hero h1 {
   position: absolute;
   z-index: 1;
-  top: 70px;
+  top: 62px;
   left: var(--door-edge);
   font-size: 2.125rem;
-  line-height: 1.04;
+  line-height: 1;
 }
 
-.door-chart { padding-top: 34px; }
+/* Beside the boat's first leg, where the water is empty. */
+.front-door .door-about {
+  position: absolute;
+  z-index: 1;
+  top: 138px;
+  left: var(--door-edge);
+  max-width: 7.6em;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.door-chart { padding-top: 37px; }
 .door-chart .guam-chart { width: 288px; margin: 0 -4px 0 auto; }
 
 .door-program {
@@ -143,6 +157,19 @@
   z-index: 2;
   padding: 13px var(--door-edge) 18px;
   background: var(--door-ink);
+}
+
+.door-code-name {
+  position: absolute;
+  z-index: 1;
+  top: 13px;
+  right: var(--door-edge);
+  padding-left: 12px;
+  background: var(--door-ink);
+  color: var(--door-on-ink-muted);
+  font-size: 0.875rem;
+  line-height: 2;
+  pointer-events: none;
 }
 
 .code-field {
@@ -228,7 +255,7 @@
 }
 
 /* The dial for a picked number takes the report's place, so Run stays where it was. */
-.door-slot { min-height: 112px; margin-top: 12px; }
+.door-slot { min-height: 134px; margin-top: 12px; }
 .door-report[hidden] { display: none; }
 .door-dial { display: grid; grid-template-columns: 48px 1fr 48px; align-items: center; gap: 10px 14px; }
 .door-dial label { grid-column: 1 / -1; color: var(--door-on-ink); font-weight: 600; }
@@ -236,7 +263,7 @@
 .front-door .door-dial button { width: 48px; padding: 0; border: 1px solid var(--door-ink-line); background: var(--door-ink-raised); color: var(--door-on-ink); }
 .door-dial input { width: 100%; min-width: 0; height: 48px; margin: 0; accent-color: var(--door-gold); touch-action: pan-y; }
 
-/* Two lines of words and one button keep their place, so nothing moves when the boat lands. */
+/* Three lines of words and one button keep their place, so nothing moves when the boat lands. */
 .door-report { display: grid; align-content: start; justify-items: start; gap: 10px; color: var(--door-on-ink-muted); line-height: 1.45; }
 .door-report strong { color: var(--door-on-ink); font-weight: 600; }
 .door-report[data-tone="arrived"] strong { color: var(--door-run); }
@@ -246,13 +273,13 @@
 /* ---- Languages ---- */
 
 .door-languages {
-  padding: clamp(64px, 9vw, 112px) var(--door-edge);
+  padding: clamp(56px, 7vw, 80px) var(--door-edge);
   background: var(--door-cream);
   color: var(--door-cream-ink);
 }
 
 .door-languages > p { margin-top: 12px; color: var(--door-cream-muted); font-size: 1.125rem; }
-.door-languages ul { display: grid; gap: 10px; margin: 32px 0 0; padding: 0; list-style: none; }
+.door-languages ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 32px 0 0; padding: 0; list-style: none; }
 
 .front-door .door-languages li button {
   display: grid;
@@ -269,17 +296,15 @@
   text-align: left;
 }
 
-.door-language-name { display: flex; align-items: center; justify-content: space-between; font-size: 1.1875rem; font-weight: 600; letter-spacing: -0.01em; }
+.door-language-name { display: flex; gap: 8px; align-items: center; justify-content: space-between; font-size: 1.1875rem; font-weight: 600; letter-spacing: -0.01em; }
 .door-language-name svg { color: var(--door-on-ink-muted); transition: transform var(--duration-ui) var(--ease-out); }
-.door-languages code { color: var(--text-on-code); font-size: 0.875rem; font-weight: 400; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-wrap; font-variant-ligatures: none; }
-.door-languages code > span { display: block; }
-.door-languages code > span + span { display: none; }
+.door-languages code { display: none; color: var(--text-on-code); font-size: 0.875rem; font-weight: 400; line-height: 1.55; white-space: pre; font-variant-ligatures: none; }
 .front-door .door-lab { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 24px; font-size: 1.0625rem; }
 .door-lab a { display: inline-flex; align-items: center; min-height: 44px; }
 
 /* ---- Errors ---- */
 
-.door-coach { padding: clamp(64px, 9vw, 112px) var(--door-edge); background: var(--door-ink); }
+.door-coach { padding: clamp(56px, 7vw, 80px) var(--door-edge); background: var(--door-ink); }
 .door-coach-copy p { max-width: 26em; margin: 14px 0 24px; color: var(--door-on-ink-muted); font-size: 1.125rem; }
 .door-coach-demo { margin-top: 36px; border: 1px solid var(--door-ink-line); border-radius: 18px; overflow: hidden; background: var(--door-ink-raised); }
 .door-bug { margin: 0; padding: 18px 0; background: var(--door-ink); color: var(--text-on-code); font-size: 1rem; line-height: 1.9; font-variant-ligatures: none; }
@@ -296,7 +321,7 @@
 
 /* ---- Class ---- */
 
-.door-class { padding: clamp(64px, 9vw, 104px) var(--door-edge); background: var(--door-leaf); color: var(--door-cream-ink); }
+.door-class { padding: clamp(56px, 7vw, 80px) var(--door-edge); background: var(--door-leaf); color: var(--door-cream-ink); }
 .door-class dl { display: grid; margin: 32px 0 0; }
 .door-class dl > div { padding: 20px 0; border-top: 1px solid var(--door-leaf-line); }
 .door-class dt { font-size: 1.25rem; font-weight: 600; letter-spacing: -0.01em; }
@@ -336,23 +361,27 @@
 }
 
 @media (min-width: 640px) {
-  .door-languages ul { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-  .door-languages code > span + span { display: block; }
+  .door-languages ul { gap: 14px; }
+  .door-languages code { display: block; }
   .door-languages li { display: grid; }
-  .front-door .door-languages li button { align-content: start; gap: 14px; min-height: 190px; padding: 18px 18px 22px; }
+  .front-door .door-languages li button { align-content: start; gap: 12px; padding: 16px 18px 18px; }
   .door-class dl { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px; }
 }
 
 /* Tablets keep the stack, with a bigger island and headline. */
 @media (min-width: 640px) and (max-width: 1099px) {
+  .door-chart { padding-top: 46px; }
   .door-chart .guam-chart { width: 500px; }
-  .guam-chart text { font-size: 0.95px; }
+  .guam-chart { --chart-text: 0.95px; }
   .front-door .welcome-hero h1 { top: 112px; font-size: clamp(3rem, 7.4vw, 4.25rem); }
   .door-program { padding-block: 24px 28px; }
   .code-field { font-size: 1.125rem; }
+  .front-door .door-about { top: calc(128px + 2 * clamp(3rem, 7.4vw, 4.25rem)); max-width: 14em; font-size: 1.125rem; }
+  .door-code-name { top: 24px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .guam-chart,
   .door-language-name svg { transition: none; }
   .front-door .door-languages li button:hover .door-language-name svg { transform: none; }
 }
@@ -361,16 +390,17 @@
 @media (max-width: 639px) {
   .door-bar { gap: 8px; }
   /* Room for a finger on each line's number. */
-  .code-field { line-height: 2.125; }
-  .code-field pre { min-height: 2.125em; }
-  .code-field-numbers button::after { inset-block: -7px; }
-  .code-field-numbers button::before { inset-block: 3px; }
+  .code-field { line-height: 2.75; }
+  .code-field pre { min-height: 2.75em; }
+  .code-field-numbers button::after { inset-block: 0; }
+  .code-field-numbers button::before { inset-block: 8px; }
   /* Tight enough that the answer and its button fit under Run on a small phone. */
-  .door-chart .guam-chart { width: 280px; }
-  .door-program { padding-top: 8px; }
-  .door-actions,
+  .door-chart .guam-chart { width: 270px; margin-bottom: -6px; }
+  .door-program { padding-top: 0; }
+  .door-code-name { top: 0; line-height: 44px; }
+  .door-actions { margin-top: 4px; }
   .door-slot { margin-top: 8px; }
-  .door-report { gap: 6px; }
+  .door-report { gap: 6px; line-height: 1.4; }
   .door-bar .door-brand { font-size: 1.0625rem; gap: 8px; }
   .front-door .door-bar button { min-height: 44px; padding: 0 12px; font-size: 1rem; }
   .door-bar .auth-actions svg,
@@ -382,7 +412,22 @@
 }
 
 @media (max-width: 379px) {
+  .front-door .door-about { font-size: 0.8125rem; }
+  .front-door .door-languages li button { padding-inline: 12px; }
+  .door-language-name { font-size: 1.0625rem; }
+  .door-language-name svg { display: none; }
   .door-bar .door-brand { flex: 0 0 36px; width: 36px; gap: 36px; }
+}
+
+/* The narrowest phones: the answer stays right under Run, and the water has no room for the line. */
+@media (max-width: 349px) {
+  .front-door .door-about { position: relative; max-width: none; top: auto; left: auto; padding: 10px var(--door-edge) 0; background: var(--door-ink); color: var(--door-on-ink-muted); font-size: 0.8125rem; text-wrap: balance; }
+  .door-program { display: grid; }
+  .door-actions { display: contents; }
+  .door-program > .code-field { min-width: 0; }
+  .front-door .door-run { justify-self: start; margin-top: 8px; }
+  .front-door .door-actions .door-second { order: 1; justify-self: start; }
+  .door-slot { min-height: 158px; }
 }
 
 @media (min-width: 900px) {
@@ -402,11 +447,14 @@
   .front-door .welcome-hero { min-height: 760px; }
   .door-chart { position: absolute; inset: 0 max(0px, calc(50% - 700px)) 0 auto; display: grid; place-items: center end; padding: 0 12px 0 0; }
   .door-chart .guam-chart { width: 640px; margin: 0; }
-  .guam-chart text { font-size: 0.74px; }
+  .guam-chart { --chart-text: 0.74px; }
+  .door-code-name { top: 24px; right: 24px; }
   .chart-place text { stroke-width: 0.14; }
-  .front-door .welcome-hero h1 { position: relative; top: auto; margin: 0; padding-top: 136px; font-size: clamp(3.75rem, 6vw, 5rem); }
+  .front-door .welcome-hero h1 { position: relative; top: auto; width: fit-content; margin: 0; padding-top: 112px; font-size: clamp(3.75rem, 6vw, 5rem); }
+  .front-door .door-about { position: relative; top: auto; width: fit-content; max-width: none; margin-top: 18px; font-size: 1.25rem; }
   .front-door .welcome-hero h1,
+  .front-door .door-about,
   .door-program { left: max(var(--door-edge), calc(50% - 640px)); }
-  .door-program { width: 460px; margin-top: 36px; padding: 24px; border-radius: 20px; box-shadow: 0 28px 60px color-mix(in srgb, var(--door-ink) 45%, transparent); }
+  .door-program { width: 460px; margin-top: 28px; padding: 24px; border-radius: 20px; box-shadow: 0 28px 60px color-mix(in srgb, var(--door-ink) 45%, transparent); }
   .code-field { font-size: 1.125rem; }
 }

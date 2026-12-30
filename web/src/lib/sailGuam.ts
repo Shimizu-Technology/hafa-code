@@ -42,12 +42,16 @@ const PLACES: ReadonlyArray<readonly [string, number, number]> = [
   ['Ritidian Point', 23, 3.2], ['Yigo', 27.8, 10.4],
 ]
 
-/** What lies beyond each edge of the map. Distances are from Guam, to the nearest hundred miles or so. */
+/**
+ * What lies beyond each edge of the map. Distances are great circles from Hagåtña to the nearest
+ * hundred miles: Manila 1,594, Ifalik 431, Ujelang (the closest of the Marshall Islands) 1,121 and
+ * Enewetak 1,194. Rota is 36 miles from Ritidian Point and 53 from Hagåtña to its harbor.
+ */
 const BEYOND: Record<string, string> = {
   north: 'Rota is about 40 miles northeast of Guam.',
   south: 'Ifalik atoll is about 400 miles that way.',
   east: 'The Marshall Islands are about 1,200 miles that way.',
-  west: 'Manila is about 1,500 miles that way.',
+  west: 'Manila is about 1,600 miles that way.',
 }
 
 interface Shore { ring: Point[]; box: { left: number; right: number; top: number; bottom: number } }
@@ -276,6 +280,13 @@ export function reportVoyage(source: string, legs: readonly Leg[], voyage: Voyag
 }
 
 const CALL_MARK = '\u0001sail '
+export const TOO_MANY_COMMANDS = 'The boat got too many commands, so it stopped. Check for a loop that never ends.'
+
+/** Whether a program that was stopped for its output was mostly moving the boat, not printing. */
+export function mostlySailing(stdout: string) {
+  const lines = stdout.split('\n').filter(Boolean)
+  return lines.filter((line) => line.startsWith(CALL_MARK)).length > lines.length / 2
+}
 
 /** One line with no newline, so error line numbers still match what the learner typed. */
 const PRELUDE = `function sail(d,m){print(${JSON.stringify(CALL_MARK)}+JSON.stringify([d,m]))};`
@@ -332,6 +343,8 @@ export function explainSailError(stderr: string): string {
   const line = stack.match(/route\.js:(\d+)/)?.[1]
   const at = line ? `Line ${line}: ` : ''
   const missing = message.match(/^'?([\w$]+)'? is not defined$/)
+  const direction = missing?.[1].toLowerCase()
+  if (direction && Object.hasOwn(DIRECTIONS, direction)) return `${at}Put quotes around ${direction}, like sail("${direction}", 10).`
   if (missing) return `${at}“${missing[1]}” isn’t a word this program knows. The one that moves the boat is sail.`
   if (name === 'SyntaxError') return `${at}something is missing or extra. Check the quotes, the comma and the brackets.`
   return `${at}${message}`
@@ -430,7 +443,7 @@ svg {
 
 text {
   fill: white;
-  font: 600 1.1px system-ui, sans-serif;
+  font: 600 1.5px system-ui, sans-serif;
 }
 `
 

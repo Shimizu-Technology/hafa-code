@@ -137,7 +137,7 @@ import {
   type FileDialogState,
   type MobileTab,
 } from './lib/workspace'
-import { aboutOnArrival, clearAboutAddress, forgetFrontPage, frontPageOnArrival } from './lib/frontPage'
+import { aboutOnArrival, clearAboutAddress, forgetFrontPage, frontPageOnArrival, isUntouchedStarter } from './lib/frontPage'
 import { isLegacySiteHost, PUBLIC_SITE_URL } from './lib/siteConfig'
 import { LESSON_LINKS_STORAGE_KEY, allowDevReturnOrigins, lessonAllowsHint, lessonReturnForProject, loadLessonLinks, mergeLessonLinks, recordLessonLink, replaceLessonProjectId, saveLessonLinks, type LessonLinks } from './lib/lessonLinks'
 import { projectKindCanRun } from './lib/languageRegistry'
@@ -992,9 +992,16 @@ export default function App() {
     setNotice(`${next.title} created.`)
   }
 
+  /** A new visitor leaves by opening a project, which the caller adds next, so the untouched starter behind the page goes. */
   const leaveFrontDoor = () => {
     // The page may have been open for a while.
     if (!isSignedIn) takeStoredProjects()
+    if (welcomeVisible && !workspaceArchived) {
+      const starters = new Set(initial.library.projects.map(({ id }) => id))
+      const { activeProjectId, projects } = libraryRef.current
+      libraryRef.current = { activeProjectId, projects: projects.filter((candidate) => !starters.has(candidate.id) || !isUntouchedStarter(candidate)) }
+      setLibrary(libraryRef.current)
+    }
     forgetFrontPage()
     setWelcomeVisible(false)
     setAboutOpen(false)
@@ -2079,17 +2086,15 @@ export default function App() {
         <FrontDoor
           account={cloudEnabled ? <AuthControls cloudEnabled sessionLoading={authLoading} /> : null}
           returning={!welcomeVisible}
-          onLeave={() => {
-            leaveFrontDoor()
-            if (welcomeVisible) changeMobileTab('code')
-          }}
+          onLeave={leaveFrontDoor}
           onNewProject={(kind) => {
             leaveFrontDoor()
             addProject(kind)
           }}
           onOpenPractice={() => {
             leaveFrontDoor()
-            changeMobileTab('code')
+            if (welcomeVisible) addProject('python')
+            else changeMobileTab('code')
             openPracticeLab()
           }}
           onOpenProject={openDoorProject}
@@ -2755,7 +2760,7 @@ export default function App() {
         <a href="/?about" rel="noopener" onClick={keepUnsavedWork}>About Hafa Code</a>
         <span aria-hidden="true">·</span>
         <a href="https://github.com/Shimizu-Technology/hafa-code" target="_blank" rel="noreferrer">
-          Open source on GitHub
+          Code on GitHub
         </a>
         <span aria-hidden="true">·</span>
         <a href="https://cheerpj.com/" target="_blank" rel="noreferrer">

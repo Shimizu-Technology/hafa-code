@@ -1,4 +1,5 @@
 import { createProject } from './projectStorage'
+import type { SavedProject } from './projectTypes'
 import type { InitialWorkspace } from './workspace'
 
 const FRONT_PAGE_KEY = 'hafa-code-front-page'
@@ -17,7 +18,7 @@ export function frontPageOnArrival(initial: InitialWorkspace): boolean {
       return true
     }
     const waiting = localStorage.getItem(FRONT_PAGE_KEY) !== null
-    if (waiting && !initial.arrivedByLink && onlyUntouchedStarter(initial)) return true
+    if (waiting && !initial.arrivedByLink && initial.library.projects.length === 1 && isUntouchedStarter(initial.library.projects[0])) return true
     if (waiting) localStorage.removeItem(FRONT_PAGE_KEY)
   } catch {
     // Storage is blocked: the visit itself decides.
@@ -50,9 +51,8 @@ export function clearAboutAddress() {
   window.history.replaceState(null, '', url)
 }
 
-function onlyUntouchedStarter({ library }: InitialWorkspace) {
-  if (library.projects.length !== 1) return false
-  const [project] = library.projects
+/** A starter project nobody has changed, as loading the page makes it. */
+export function isUntouchedStarter(project: SavedProject) {
   const starter = createProject(project.kind)
   return !project.archivedAt && project.files.length === starter.files.length
     && project.files.every((file, index) => file.path === starter.files[index].path && file.content === starter.files[index].content)

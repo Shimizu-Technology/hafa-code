@@ -124,7 +124,7 @@ it('hands the compiler, or the reason it is missing, to the Java worker that ask
 
 it('is left alone by the service worker, like the license pages', () => {
   const listeners: Record<string, (event: object) => void> = {}
-  const source = readFileSync(join(root, 'src/sw.js'), 'utf8').replace('__HAFA_CODE_APP_SHELL__', '[]')
+  const source = readFileSync(join(root, 'src/sw.js'), 'utf8').replace('__HAFA_CODE_APP_SHELL__', '[]').replace('__HAFA_CODE_OFFLINE_PICTURES__', '[]')
   const answer = async () => new Response('')
   runInNewContext(source, {
     URL, fetch: answer, caches: { match: answer, open: async () => ({ put: () => {} }) },

@@ -6,19 +6,25 @@ import { useEffect, useState } from 'react'
  */
 export const LEARNING_SIDECAR_OVERLAY_QUERY = '(max-width: 1599px)'
 
-export function useOverlaySidecar() {
-  const [overlay, setOverlay] = useState(() => (
-    typeof window.matchMedia === 'function' && window.matchMedia(LEARNING_SIDECAR_OVERLAY_QUERY).matches
+/** The phone layouts in App.css, where the drawer fills the screen. */
+const FULL_SCREEN_SIDECAR_QUERY = '(max-width: 640px), (max-height: 500px) and (max-width: 950px) and (orientation: landscape)'
+
+function useMediaQuery(media: string) {
+  const [matches, setMatches] = useState(() => (
+    typeof window.matchMedia === 'function' && window.matchMedia(media).matches
   ))
 
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return
-    const query = window.matchMedia(LEARNING_SIDECAR_OVERLAY_QUERY)
-    const update = () => setOverlay(query.matches)
+    const query = window.matchMedia(media)
+    const update = () => setMatches(query.matches)
     update()
     query.addEventListener('change', update)
     return () => query.removeEventListener('change', update)
-  }, [])
+  }, [media])
 
-  return overlay
+  return matches
 }
+
+export const useOverlaySidecar = () => useMediaQuery(LEARNING_SIDECAR_OVERLAY_QUERY)
+export const useFullScreenSidecar = () => useMediaQuery(FULL_SCREEN_SIDECAR_QUERY)

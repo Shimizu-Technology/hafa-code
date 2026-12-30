@@ -299,7 +299,7 @@ for (const theme of ['Light', 'Dark'] as const) {
     await expectNoWcagViolations(page)
     await page.getByRole('tab', { name: 'Practice' }).click()
     await expectNoWcagViolations(page)
-    await page.getByRole('button', { name: 'Close learning sidecar' }).click()
+    await page.getByRole('button', { name: 'Back to code' }).click()
 
     await navigation.getByRole('button', { name: 'Projects' }).click()
     await (await openSettings(page)).getByRole('button', { name: 'Color-safe', exact: true }).click()

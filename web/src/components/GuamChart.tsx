@@ -1,6 +1,7 @@
-import { useCallback, useImperativeHandle, useRef, type Ref } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useRef, type Ref } from 'react'
+import { AS_DRAWN, fitChart, type Box } from '../lib/chartFit'
 import { PAPER_MAP } from '../lib/guamCoast'
-import { GOAL_NAME, HARBOR, type Point } from '../lib/sailGuam'
+import { GOAL, GOAL_NAME, HARBOR, type Point } from '../lib/sailGuam'
 
 export interface GuamChartHandle {
   /** Sails the route and resolves when the boat stops; a new call replaces the one under way. */
@@ -9,6 +10,11 @@ export interface GuamChartHandle {
 
 /** The part of the map on the page, in miles. The paper picture runs past it on every side. */
 const VIEW = { left: 1.5, top: 0.8, width: 29.5, height: 32.6 }
+/** How far the boat and the goal's name reach from their points, in miles. */
+const BOAT = { side: 1.45, up: 2.8, down: 0.9 }
+const GOAL_LABEL = { side: 0.4, right: 7, up: 3, down: 0.6 }
+/** Open water to leave around the words, and to the edge of the picture. */
+const GAP = 6
 const SECONDS_PER_MILE = 0.12
 const MAX_SECONDS = 5
 
@@ -21,6 +27,43 @@ export function GuamChart({ ref }: { ref: Ref<GuamChartHandle> }) {
   const boatRef = useRef<SVGGElement>(null)
   const wakeRef = useRef<SVGPolylineElement>(null)
   const voyageRef = useRef(0)
+  const chartRef = useRef<HTMLDivElement>(null)
+  const routeRef = useRef<readonly Point[]>([HARBOR])
+
+  /** Slides or shrinks the map until the route is clear of everything marked `data-over-chart`. */
+  const fit = useCallback(() => {
+    const chart = chartRef.current
+    const frame = chart?.closest('section')?.getBoundingClientRect()
+    if (!chart || !frame || !chart.offsetWidth) return
+    // Where the chart sits before any fit, from its layout box instead of the moving picture.
+    const parent = chart.offsetParent!.getBoundingClientRect()
+    const originX = parent.left + chart.offsetLeft - frame.left
+    const originY = parent.top + chart.offsetTop - frame.top
+    const mile = chart.offsetWidth / VIEW.width
+    const box = (left: number, top: number, right: number, bottom: number): Box => ({
+      left: (left - VIEW.left) * mile, top: (top - VIEW.top) * mile, right: (right - VIEW.left) * mile, bottom: (bottom - VIEW.top) * mile,
+    })
+    const route = routeRef.current
+    const parts = route.map(([x, y], leg) => {
+      const [fromX, fromY] = route[Math.max(0, leg - 1)]
+      return box(Math.min(x, fromX) - BOAT.side, Math.min(y, fromY) - BOAT.up, Math.max(x, fromX) + BOAT.side, Math.max(y, fromY) + BOAT.down)
+    })
+    parts.push(box(GOAL[0] - GOAL_LABEL.side, GOAL[1] - GOAL_LABEL.up, GOAL[0] + GOAL_LABEL.right, GOAL[1] + GOAL_LABEL.down))
+    const words = [...chart.closest('section')!.parentElement!.querySelectorAll('[data-over-chart]')].map((element) => {
+      const { left, top, right, bottom } = element.getBoundingClientRect()
+      return { left: left - frame.left - originX - GAP, top: top - frame.top - originY - GAP, right: right - frame.left - originX + GAP, bottom: bottom - frame.top - originY + GAP }
+    })
+    const { x, y, scale } = route.length > 1 ? fitChart(parts, { left: -originX, top: -originY, right: frame.width - originX, bottom: frame.height - originY }, words) : AS_DRAWN
+    chart.style.transform = scale === 1 && !x && !y ? '' : `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) scale(${scale.toFixed(4)})`
+    chart.style.setProperty('--chart-scale', scale.toFixed(4))
+    // The names keep their size, so the scale bar gives up its place to them, or to the page's edge.
+    chart.toggleAttribute('data-no-scale', scale < 0.8 || y > 12)
+  }, [])
+
+  useEffect(() => {
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [fit])
 
   const place = useCallback((at: Point, trail: readonly Point[], east: boolean) => {
     boatRef.current?.setAttribute('transform', boatTransform(at, east))
@@ -30,6 +73,8 @@ export function GuamChart({ ref }: { ref: Ref<GuamChartHandle> }) {
   useImperativeHandle(ref, () => ({
     sail(points) {
       const voyage = ++voyageRef.current
+      routeRef.current = points
+      fit()
       const last = points.length - 1
       const miles = points.reduce((sum, [x, y], leg) => (leg ? sum + Math.hypot(x - points[leg - 1][0], y - points[leg - 1][1]) : 0), 0)
       const goesEast = (leg: number) => leg > 0 && points[leg][0] > points[leg - 1][0]
@@ -64,11 +109,11 @@ export function GuamChart({ ref }: { ref: Ref<GuamChartHandle> }) {
         window.requestAnimationFrame(frame)
       })
     },
-  }), [place])
+  }), [fit, place])
 
   const { left, top, width, height } = PAPER_MAP
   return (
-    <div className="guam-chart">
+    <div ref={chartRef} className="guam-chart">
       <img
         className="chart-paper"
         src="/images/guam-paper-1116.webp"

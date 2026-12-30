@@ -39,7 +39,7 @@ function props(overrides: Partial<LearningSidecarProps> = {}): LearningSidecarPr
 function setOverlay(matches: boolean) {
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
-    value: vi.fn((query: string) => ({ matches, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })),
+    value: vi.fn((query: string) => ({ matches: matches && query === '(max-width: 1599px)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() })),
   })
 }
 

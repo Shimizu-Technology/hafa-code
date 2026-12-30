@@ -130,6 +130,117 @@ test('the numbers to tap sit on the numbers in the code, tabs and all', async ({
   }
 })
 
+test('the error on the front page is what Python and the coach really say', async ({ page }) => {
+  test.setTimeout(120_000)
+  await page.goto('/')
+  const shown = await page.locator('.door-error').innerText()
+  const advice = await page.locator('.door-advice h3').innerText()
+  const line = Number(await page.locator('.door-bug [data-bug] i').innerText())
+  await page.getByRole('button', { name: 'Fix this one yourself' }).click()
+  await page.getByRole('button', { name: 'Run Python' }).first().click()
+  await expect(page.locator('.run-error-headline strong')).toHaveText(shown, { timeout: 90_000 })
+  await expect(page.locator('.run-error-headline span')).toHaveText(`main.py · line ${line}`)
+  await expect(page.locator('.run-error-help b')).toHaveText(`${advice}.`)
+})
+
+test('"Start again" can be taken back with Undo and with the keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.goto('/')
+  const code = page.getByLabel('Your first program')
+  await code.fill('sail("west", 10)\nsail("south"')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await page.getByRole('button', { name: 'Start again' }).click()
+  await expect(code).toHaveValue(/Sail to Malesso/)
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(code).toHaveValue('sail("west", 10)\nsail("south"')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await page.getByRole('button', { name: 'Start again' }).click()
+  await page.getByRole('button', { name: 'Undo' }).click()
+  await expect(code).toHaveValue('sail("west", 10)\nsail("south"')
+})
+
+test('an edited route waits for a later visit, and "Open editor" opens it', async ({ page: first, context }) => {
+  await first.goto('/')
+  await first.getByLabel('Your first program').fill('sail("west", 3)')
+  await first.close()
+  const page = await context.newPage()
+  await page.goto('/')
+  await expect(page.getByLabel('Your first program')).toHaveValue('sail("west", 3)')
+  await page.getByRole('button', { name: 'Open editor' }).click()
+  await expect(page.getByLabel('Project name')).toHaveValue('Sail Guam')
+  await expect(page.locator('.sidebar-content .project-card')).toHaveCount(1)
+})
+
+test('a trip round the island stays clear of the headline and the buttons', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/')
+  for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [1280, 720]]) {
+    await page.setViewportSize({ width, height })
+    await page.getByLabel('Your first program').fill('sail("west", 12)\nsail("south", 18.7)\nsail("east", 27)\nsail("north", 32)\nsail("west", 13)\nsail("south", 12)')
+    await page.getByRole('button', { name: 'Run', exact: true }).click()
+    await expect(page.locator('.door-run[aria-busy]')).toHaveCount(0)
+    const hidden = await page.evaluate(() => {
+      const wake = document.querySelector<SVGPolylineElement>('.chart-wake')!
+      const toPage = wake.getScreenCTM()!
+      const words = [...document.querySelectorAll('[data-over-chart]')].map((element) => element.getBoundingClientRect())
+      const hero = document.querySelector('.welcome-hero')!.getBoundingClientRect()
+      const length = wake.getTotalLength()
+      return length < 100 ? ['no trip'] : Array.from({ length: 200 }, (_, step) => wake.getPointAtLength((length * step) / 199).matrixTransform(toPage))
+        .filter(({ x, y }) => x < 0 || x > innerWidth || y > hero.bottom || words.some((box) => x > box.left && x < box.right && y > box.top && y < box.bottom))
+        .map(({ x, y }) => `${Math.round(x)},${Math.round(y)}`)
+    })
+    expect(hidden, `${width}x${height}`).toEqual([])
+  }
+})
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+
+  test('numbers and code buttons are big enough to tap, and an error stays with its code', async ({ page }) => {
+    test.setTimeout(120_000)
+    await page.goto('/')
+    // The highest and lowest points a finger can use on each number, stacked as they are.
+    const reach = await page.locator('.code-field-numbers button').evaluateAll((buttons) => buttons.map((button) => {
+      const { left, top, width, height } = button.getBoundingClientRect()
+      const hits = (y: number) => button.contains(document.elementFromPoint(left + width / 2, y))
+      let up = top + height / 2
+      let down = up
+      while (hits(up - 1)) up -= 1
+      while (hits(down + 1)) down += 1
+      return Math.round(down - up) + 1
+    }))
+    expect(reach).toHaveLength(3)
+    for (const height of reach) expect(height).toBeGreaterThanOrEqual(43)
+
+    await page.getByRole('button', { name: 'Fix this one yourself' }).click()
+    for (const name of ['Create file', 'Copy code']) {
+      const box = (await page.getByRole('button', { name }).boundingBox())!
+      expect(box.width, name).toBeGreaterThanOrEqual(44)
+      expect(box.height, name).toBeGreaterThanOrEqual(44)
+    }
+    expect(await page.getByLabel('Project name').evaluate((field) => field.scrollWidth <= field.clientWidth)).toBe(true)
+    await page.getByRole('button', { name: 'Run Python' }).click()
+    const fix = page.getByRole('button', { name: 'Fix this error' })
+    await expect(fix).toBeVisible({ timeout: 90_000 })
+    await page.getByRole('navigation', { name: 'Workspace sections' }).getByRole('button', { name: 'Home' }).click()
+    await expect(fix).toBeHidden()
+    await page.getByRole('navigation', { name: 'Workspace sections' }).getByRole('button', { name: 'Output' }).click()
+    await fix.click()
+    await expect(page.getByText('Stays beside your code')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Back to code' }).click()
+    await expect(page.locator('.learning-sidecar')).toHaveCount(0)
+  })
+})
+
+test('a tablet has Run above the code and Output in view below it', async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 })
+  await openPython(page)
+  const run = (await page.locator('.editor-panel').getByRole('button', { name: 'Run Python' }).boundingBox())!
+  const code = (await page.locator('.monaco-editor').first().boundingBox())!
+  expect(run.y + run.height).toBeLessThanOrEqual(code.y)
+  expect((await page.locator('.output-panel .terminal').boundingBox())!.y).toBeLessThan(1024 - 60)
+})
+
 test('keyboard focus is visible with the focus-ring token', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await openPython(page)

@@ -1,4 +1,4 @@
-import { useMemo, useRef, type ChangeEvent, type KeyboardEvent, type MouseEvent } from 'react'
+import { useImperativeHandle, useMemo, useRef, type ChangeEvent, type KeyboardEvent, type MouseEvent, type Ref } from 'react'
 import { tintCode } from '../lib/codeTint'
 import type { ProjectFileLanguage } from '../lib/projectTypes'
 import { straightenQuotes } from '../lib/straightQuotes'
@@ -12,7 +12,16 @@ export function TintedCode({ source, language }: { source: string; language: Pro
 /** A number in the source that can be picked with a tap instead of typed. */
 export interface FieldNumber { start: number; end: number; label: string }
 
+export interface CodeFieldHandle {
+  /**
+   * Replaces part of the text as if it were typed, so Ctrl+Z or ⌘Z brings the old text back. On a
+   * touch screen that would open the keyboard, so there it answers false and changes nothing.
+   */
+  type: (start: number, end: number, text: string) => boolean
+}
+
 type CodeFieldProps = {
+  ref?: Ref<CodeFieldHandle>
   id: string
   label: string
   value: string
@@ -29,8 +38,17 @@ type CodeFieldProps = {
  * A few lines of editable, colored code that work before Monaco has loaded. The text the
  * learner edits is a plain textarea laid exactly over its colored copy.
  */
-export function CodeField({ id, label, value, language, onChange, onRun, numbers = [], pickedNumber = null, onPickNumber }: CodeFieldProps) {
+export function CodeField({ ref, id, label, value, language, onChange, onRun, numbers = [], pickedNumber = null, onPickNumber }: CodeFieldProps) {
   const fieldRef = useRef<HTMLTextAreaElement>(null)
+  useImperativeHandle(ref, () => ({
+    type(start, end, text) {
+      const field = fieldRef.current
+      if (!field || typeof document.execCommand !== 'function' || !window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) return false
+      field.focus({ preventScroll: true })
+      field.setSelectionRange(start, end)
+      return document.execCommand('insertText', false, text)
+    },
+  }), [])
   const lines = value.split('\n').length
   const change = ({ target }: ChangeEvent<HTMLTextAreaElement>) => {
     const fixed = straightenQuotes(target.value)

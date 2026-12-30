@@ -61,6 +61,8 @@ export interface ProjectKindDefinition {
   shortLabel: string
   starterTitle: string
   entryPath: string
+  /** Two or three short lines for the front page's card. Up to 24 characters each, so none wraps. */
+  sample: string
   starterFiles: readonly ProjectFile[]
   preferredEntryPaths: readonly string[]
   defaultFileLanguage: ProjectFileLanguage
@@ -149,6 +151,7 @@ export const PROJECT_KIND_DEFINITIONS = {
     shortLabel: 'Ruby',
     starterTitle: 'Ruby Playground',
     entryPath: 'main.rb',
+    sample: '3.times do\n  puts "Hafa adai"\nend',
     starterFiles: [
       { path: 'main.rb', language: 'ruby', content: 'puts "Hafa adai, Ruby!"\n\n3.times do |i|\n  puts "Line #{i + 1}"\nend\n' },
     ],
@@ -170,6 +173,7 @@ export const PROJECT_KIND_DEFINITIONS = {
     shortLabel: 'JS',
     starterTitle: 'JavaScript Playground',
     entryPath: 'main.js',
+    sample: 'const hi = "Hafa adai"\nconsole.log(hi)',
     starterFiles: [
       { path: 'main.js', language: 'javascript', content: 'console.log("Hafa adai, JavaScript!")\n\nfor (let i = 1; i <= 3; i++) {\n  console.log(`Line ${i}`)\n}\n' },
     ],
@@ -191,6 +195,7 @@ export const PROJECT_KIND_DEFINITIONS = {
     shortLabel: 'TS',
     starterTitle: 'TypeScript Playground',
     entryPath: 'main.ts',
+    sample: 'const miles: number = 29\nconsole.log(miles)',
     starterFiles: [
       { path: 'main.ts', language: 'typescript', content: 'import { greeting } from "./greeting"\n\nconst learner: string = "Lina"\nconst lessons: number = 3\nconsole.log(greeting(learner, lessons))\n' },
       { path: 'greeting.ts', language: 'typescript', content: 'export function greeting(name: string, lessons: number): string {\n  return `Hafa adai, ${name}! Lessons: ${lessons}`\n}\n' },
@@ -213,6 +218,7 @@ export const PROJECT_KIND_DEFINITIONS = {
     shortLabel: 'Python',
     starterTitle: 'Python Playground',
     entryPath: 'main.py',
+    sample: 'name = "Guam"\nprint("Hafa adai", name)',
     starterFiles: [
       { path: 'main.py', language: 'python', content: 'print("Hafa adai, Python!")\n\nfor line in range(1, 4):\n    print(f"Line {line}")\n' },
     ],
@@ -239,6 +245,7 @@ export const PROJECT_KIND_DEFINITIONS = {
     shortLabel: 'Java',
     starterTitle: 'Java Playground',
     entryPath: 'Main.java',
+    sample: 'String hi = "Hafa adai";\nSystem.out.println(hi);',
     starterFiles: [
       { path: 'Main.java', language: 'java', content: 'public class Main {\n  public static void main(String[] args) {\n    System.out.println("Hafa adai, Java!");\n\n    for (int line = 1; line <= 3; line++) {\n      System.out.println("Line " + line);\n    }\n  }\n}\n' },
     ],
@@ -266,6 +273,7 @@ export const PROJECT_KIND_DEFINITIONS = {
     shortLabel: 'Go',
     starterTitle: 'Go Playground',
     entryPath: 'main.go',
+    sample: 'hi := "Hafa adai"\nfmt.Println(hi)',
     starterFiles: [
       { path: 'main.go', language: 'go', content: 'package main\n\nimport "fmt"\n\nfunc main() {\n\tfmt.Println("Hafa adai, Go!")\n\n\tfor line := 1; line <= 3; line++ {\n\t\tfmt.Println("Line", line)\n\t}\n}\n' },
     ],
@@ -291,6 +299,7 @@ export const PROJECT_KIND_DEFINITIONS = {
     shortLabel: 'SQL',
     starterTitle: 'SQL Data Playground',
     entryPath: 'main.sql',
+    sample: 'SELECT name, village\nFROM learners;',
     starterFiles: [
       { path: 'main.sql', language: 'sql', content: 'SELECT name, village, completed_lessons\nFROM learners\nORDER BY completed_lessons DESC;\n' },
       { path: 'schema.sql', language: 'sql', content: 'CREATE TABLE learners (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL,\n  village TEXT NOT NULL,\n  completed_lessons INTEGER NOT NULL DEFAULT 0\n);\n' },
@@ -314,6 +323,7 @@ export const PROJECT_KIND_DEFINITIONS = {
     shortLabel: 'Web',
     starterTitle: 'Web Page Playground',
     entryPath: 'index.html',
+    sample: '<h1>Hafa adai</h1>\n<p>Made on Guam</p>',
     starterFiles: [
       { path: 'index.html', language: 'html', content: '<!doctype html>\n<html>\n  <head>\n    <meta charset="utf-8" />\n    <meta name="viewport" content="width=device-width, initial-scale=1" />\n    <title>Hafa Code Page</title>\n    <link rel="stylesheet" href="style.css" />\n  </head>\n  <body>\n    <main>\n      <h1>Hafa adai!</h1>\n      <p>Edit HTML, CSS, and JS to build a page.</p>\n      <button id="hello">Click me</button>\n    </main>\n    <script src="script.js"></script>\n  </body>\n</html>\n' },
       { path: 'style.css', language: 'css', content: 'body {\n  font-family: system-ui, sans-serif;\n  margin: 0;\n  padding: 2rem;\n  background: #0f172a;\n  color: white;\n}\n\nmain {\n  max-width: 680px;\n  margin: auto;\n}\n\nbutton {\n  border: 0;\n  border-radius: 999px;\n  padding: 0.75rem 1rem;\n  background: #ef4444;\n  color: white;\n  font-weight: 700;\n}\n' },

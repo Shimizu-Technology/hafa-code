@@ -12,6 +12,8 @@ import {
   plotVoyage,
   readSailCalls,
   reportVoyage,
+  TOO_MANY_COMMANDS,
+  mostlySailing,
   sailNumbers,
   sailProgram,
   sailProjectFiles,
@@ -19,7 +21,7 @@ import {
 } from '../lib/sailGuam'
 import { PRACTICE_CHALLENGE_COUNT } from '../lib/practiceTotals'
 import { useQuickRun } from '../hooks/useQuickRun'
-import { CodeField, TintedCode } from './CodeField'
+import { CodeField, TintedCode, type CodeFieldHandle } from './CodeField'
 import { GuamChart, type GuamChartHandle } from './GuamChart'
 import './frontDoor.css'
 
@@ -35,14 +37,15 @@ type FrontDoorProps = {
   onOpenProject: (project: DoorProject) => void
 }
 
-/** Edits last as long as the tab, so signing in or opening the editor doesn't lose them. */
+/** An edited program waits in this browser for the next visit. The first program is never stored. */
 const DRAFT_KEY = 'hafa-code-front-page-program'
+const FIRST = FIRST_PROGRAM.trimEnd()
 
 function savedProgram() {
   try {
-    return sessionStorage.getItem(DRAFT_KEY) ?? FIRST_PROGRAM.trimEnd()
+    return localStorage.getItem(DRAFT_KEY) ?? FIRST
   } catch {
-    return FIRST_PROGRAM.trimEnd()
+    return FIRST
   }
 }
 
@@ -55,23 +58,11 @@ const START: VoyageReport = {
 /** What beginners ask for first comes first; a language added later still shows up. */
 const DOOR_ORDER: readonly ProjectKind[] = ['python', 'javascript', 'java', 'web']
 const DOOR_KINDS = [...DOOR_ORDER, ...PROJECT_KINDS.filter((kind) => !DOOR_ORDER.includes(kind))]
-const SAMPLE_LINES = 5
 
-/** The part of each starter a learner would change first, without its wrapping and imports. */
-function starterSample(kind: ProjectKind): { lines: string[]; language: ProjectFile['language'] } {
-  const { starterFiles, entryPath } = projectKindDefinition(kind)
-  const { content, language } = starterFiles.find(({ path }) => path === entryPath) ?? starterFiles[0]
-  const lines = content.replace(/\t/g, '  ').trimEnd().split('\n')
-  const hello = lines.findIndex((line) => line.includes('Hafa adai'))
-  const start = hello >= 0 ? hello : Math.max(0, lines.findIndex((line) => line.trim() && !/^\s*import\b/.test(line)))
-  const indent = lines[start].search(/\S/)
-  const inside = lines.slice(start, start + SAMPLE_LINES)
-  const end = inside.findIndex((line) => line.trim() && line.search(/\S/) < indent)
-  return { lines: inside.slice(0, end < 0 ? undefined : end).map((line) => line.slice(indent)), language }
-}
-
-const BUG_SOURCE = 'total = 12 + 8\nprint(totl)\n'
-const BUG_ERROR = "NameError: name 'totl' is not defined. Did you mean: 'total'?"
+/** Adding up the trip above. What Python and the coach say about it is checked in e2e/learner-first.spec.ts. */
+const BUG_SOURCE = "# Miles to Malesso'\nmiles = 10 + 15 + 4\nprint(mils)\n"
+const BUG_LINE = 3
+const BUG_ERROR = "NameError: name 'mils' is not defined. Did you mean: 'miles'?"
 
 /**
  * The first page a new visitor sees. Its picture is the output of the program beside it: the
@@ -84,11 +75,15 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
   const [reported, setReported] = useState('')
   const [busy, setBusy] = useState(false)
   const [picked, setPicked] = useState<number | null>(null)
+  const [hasRun, setHasRun] = useState(false)
+  /** The program "Start again" took away, until the next edit. */
+  const [replaced, setReplaced] = useState<string | null>(null)
+  const fieldRef = useRef<CodeFieldHandle>(null)
   const sliderRef = useRef<HTMLInputElement>(null)
   const chartRef = useRef<GuamChartHandle>(null)
   const runCountRef = useRef(0)
   const { run, warm } = useQuickRun()
-  const advice = useMemo(() => coachRunnerError('python', 'main.py', { status: 'error', stdout: '', stderr: BUG_ERROR, durationMs: 0 }, { path: 'main.py', line: 2 }), [])
+  const advice = useMemo(() => coachRunnerError('python', 'main.py', { status: 'error', stdout: '', stderr: BUG_ERROR, durationMs: 0 }, { path: 'main.py', line: BUG_LINE }), [])
 
   // Start the small JavaScript runner once the page is quiet, so the first Run answers at once.
   useEffect(() => {
@@ -100,7 +95,8 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
 
   useEffect(() => {
     try {
-      sessionStorage.setItem(DRAFT_KEY, source)
+      if (source === FIRST) localStorage.removeItem(DRAFT_KEY)
+      else localStorage.setItem(DRAFT_KEY, source)
     } catch {
       // Storage is blocked: the edits last until the page closes.
     }
@@ -110,11 +106,13 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
     const count = ++runCountRef.current
     const current = () => count === runCountRef.current
     setBusy(true)
+    setHasRun(true)
     setPicked(null)
+    setReplaced(null)
     const slow = window.setTimeout(() => {
       if (current()) setReport({ tone: 'idle', title: 'Getting JavaScript ready…', detail: 'Only the first run takes this long.' })
     }, 900)
-    const { stdout, stderr } = await run('route.js', sailProgram(source))
+    const { stdout, stderr, limited } = await run('route.js', sailProgram(source))
     window.clearTimeout(slow)
     if (!current()) return
     const { legs, problem } = readSailCalls(stdout)
@@ -123,7 +121,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
     await chartRef.current?.sail(voyage.course)
     if (!current()) return
     setBusy(false)
-    const failure = problem ?? (stderr ? explainSailError(stderr) : null)
+    const failure = problem ?? (limited && mostlySailing(stdout) ? TOO_MANY_COMMANDS : stderr ? explainSailError(stderr) : null)
     setReported(source)
     setReport(failure ? { tone: 'error', title: 'The code stopped.', detail: failure, restart: true } : reportVoyage(source, legs, voyage))
   }
@@ -131,15 +129,34 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
   const fix = reported === source ? report.fix : null
   // Only a program that ran to the end as it stands now is worth taking along.
   const arrived = report.tone === 'arrived' && !busy && reported === source
+  const replace = (start: number, end: number, text: string) => {
+    if (!fieldRef.current?.type(start, end, text)) setSource(`${source.slice(0, start)}${text}${source.slice(end)}`)
+  }
   const applyFix = () => {
     if (!fix) return
-    setSource(`${source.slice(0, fix.start)}${fix.to}${source.slice(fix.end)}`)
+    replace(fix.start, fix.end, String(fix.to))
     setReport({ tone: 'idle', title: `Changed ${fix.from} to ${fix.to}.`, detail: 'Press Run again.' })
   }
 
   const startAgain = () => {
-    setSource(FIRST_PROGRAM.trimEnd())
-    setReport({ tone: 'idle', title: 'Back to the first program.', detail: 'Press Run, or tap a number to change it.' })
+    replace(0, source.length, FIRST)
+    setReplaced(source)
+    setReport({ tone: 'idle', title: 'Back to the first program.', detail: 'Press Run, or bring your own code back.' })
+  }
+
+  const undoStartAgain = () => {
+    if (replaced === null) return
+    replace(0, source.length, replaced)
+    setReplaced(null)
+    setReport({ tone: 'idle', title: 'Your code is back.', detail: 'Press Run when you’re ready.' })
+  }
+
+  const openRoute = () => onOpenProject({ title: 'Sail Guam', kind: 'web', files: sailProjectFiles(`${source.trimEnd()}\n`), entryPath: 'index.html', openPath: 'route.js' })
+  /** A new visitor goes on with the program they changed or ran, or starts with Python like the button beside Run. */
+  const openEditor = () => {
+    if (returning) onLeave()
+    else if (hasRun || source !== FIRST) openRoute()
+    else onNewProject('python')
   }
 
   const numbers = useMemo(() => sailNumbers(source), [source])
@@ -151,21 +168,24 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
 
   return (
     <div className="front-door">
-      <header className="door-bar">
+      <header className="door-bar" data-over-chart>
         <span className="door-brand"><img src="/icons/mark.png" alt="" width="36" height="36" />Hafa Code</span>
         <div className="door-bar-actions">
-          <button className="door-quiet" type="button" onClick={onLeave}>{returning ? 'Back to my code' : 'Open editor'}</button>
+          <button className="door-quiet" type="button" onClick={openEditor}>{returning ? 'Back to my code' : 'Open editor'}</button>
           {!returning && account}
         </div>
       </header>
 
       <section className="welcome-hero" aria-labelledby="welcome-title">
         <div className="door-chart"><GuamChart ref={chartRef} /></div>
-        <h1 id="welcome-title">Write code.<br />Watch it go.</h1>
-        <div className={`door-program ${REPLAY_MASK_OUTPUT_CLASSES}`}>
+        <h1 id="welcome-title" data-over-chart>Write code.<br />Watch it go.</h1>
+        <p className="door-about" data-over-chart>Free coding in your browser, made on Guam.</p>
+        <div className={`door-program ${REPLAY_MASK_OUTPUT_CLASSES}`} data-over-chart>
+          <span className="door-code-name">JavaScript</span>
           <CodeField
+            ref={fieldRef}
             id="door-code"
-            label="Your first program"
+            label="Your first program, in JavaScript"
             value={source}
             language="javascript"
             onChange={setSource}
@@ -195,9 +215,10 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
           <div className="door-report" data-tone={report.tone} hidden={Boolean(dial)}>
             <p aria-live="polite"><strong>{report.title}</strong> {report.detail}</p>
             {fix && <button className="door-fix" type="button" onClick={applyFix}>Change {fix.from} to {fix.to}</button>}
-            {report.restart && <button className="door-fix" type="button" onClick={startAgain}>Start again</button>}
+            {report.restart && <button className="door-second" type="button" onClick={startAgain}>Start again</button>}
+            {replaced !== null && source === FIRST && <button className="door-fix" type="button" onClick={undoStartAgain}>Undo</button>}
             {arrived && (
-              <button className="door-fix" type="button" onClick={() => onOpenProject({ title: 'Sail Guam', kind: 'web', files: sailProjectFiles(`${source.trimEnd()}\n`), entryPath: 'index.html', openPath: 'route.js' })}>
+              <button className="door-fix" type="button" onClick={openRoute}>
                 Keep going in the editor <ArrowRight size={17} aria-hidden="true" />
               </button>
             )}
@@ -211,13 +232,12 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
         <p>It all runs in your browser. Nothing to install, no account.</p>
         <ul>
           {DOOR_KINDS.map((kind) => {
-            const { lines, language } = starterSample(kind)
-            const { label } = projectKindDefinition(kind)
+            const { label, sample, defaultFileLanguage } = projectKindDefinition(kind)
             return (
               <li key={kind}>
                 <button type="button" aria-label={`Open a new ${label} project`} onClick={() => onNewProject(kind)}>
                   <span className="door-language-name">{label} <ArrowRight size={18} aria-hidden="true" /></span>
-                  <code>{lines.map((line, index) => <span key={index}><TintedCode source={line || ' '} language={language} /></span>)}</code>
+                  <code><TintedCode source={sample} language={defaultFileLanguage} /></code>
                 </button>
               </li>
             )
@@ -238,7 +258,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
         </div>
         <div className="door-coach-demo">
           <pre className="door-bug"><code>{BUG_SOURCE.trimEnd().split('\n').map((line, index) => (
-            <span key={line} data-bug={index === 1 || undefined}><i aria-hidden="true">{index + 1}</i><TintedCode source={line} language="python" /></span>
+            <span key={line} data-bug={index + 1 === BUG_LINE || undefined}><i aria-hidden="true">{index + 1}</i><TintedCode source={line} language="python" /></span>
           ))}</code></pre>
           <p className="door-error">{BUG_ERROR}</p>
           {advice && (
@@ -273,7 +293,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
         <span className="door-brand"><img src="/icons/mark.png" alt="" width="36" height="36" loading="lazy" />Hafa Code</span>
         <p>Your work stays in this browser until you sign in or share it.</p>
         <nav aria-label="About and support">
-          <a href="https://github.com/Shimizu-Technology/hafa-code" target="_blank" rel="noreferrer">Open source on GitHub</a>
+          <a href="https://github.com/Shimizu-Technology/hafa-code" target="_blank" rel="noreferrer">Code on GitHub</a>
           <a href="https://cheerpj.com/" target="_blank" rel="noreferrer">Java powered by CheerpJ</a>
           <a href="/licenses/java/" target="_blank" rel="noreferrer">Java licenses</a>
           <a href="mailto:support@shimizu-technology.com">support@shimizu-technology.com</a>

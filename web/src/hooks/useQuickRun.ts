@@ -2,7 +2,12 @@ import { useCallback, useEffect, useRef } from 'react'
 import { RUNNER_STARTUP_TIMEOUT_MS, RUNNER_TIMEOUT_MS, projectKindDefinition } from '../lib/codeRunner'
 import type { RunnerResponse, RunRequest } from '../workers/runnerProtocol'
 
-export interface QuickRunResult { stdout: string; stderr: string }
+export interface QuickRunResult {
+  stdout: string
+  stderr: string
+  /** Stopped for printing too much. */
+  limited?: boolean
+}
 
 /** One-off JavaScript runs in the same sandboxed worker the workspace uses, with the same time limit. */
 export function useQuickRun() {
@@ -38,8 +43,8 @@ export function useQuickRun() {
       cancelRef.current = null
       resolve(result)
     }
-    const giveUp = (message: string) => {
-      settle({ stdout, stderr: message })
+    const giveUp = (message: string, limited = false) => {
+      settle({ stdout, stderr: message, limited })
       stop()
     }
     const fail = () => giveUp('The code runner could not load. Check your connection, then press Run again.')
@@ -53,7 +58,7 @@ export function useQuickRun() {
         if (data.stream === 'stderr') stderr += data.text ?? ''
         else stdout += data.text ?? ''
       } else if (data.type === 'output_limit') {
-        giveUp('The program printed too much, so it was stopped. Check for a loop that never ends.')
+        giveUp('The program printed too much, so it was stopped. Check for a loop that never ends.', true)
       } else if (data.type === 'result' && !started) {
         // JavaScript itself never loaded, and this worker would keep giving the same answer.
         fail()

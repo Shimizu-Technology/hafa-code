@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
 import { PROJECT_KINDS, projectKindDefinition } from '../lib/codeRunner'
+import { FIRST_PROGRAM } from '../lib/sailGuam'
 import { FrontDoor } from './FrontDoor'
 
 const run = vi.hoisted(() => vi.fn())
@@ -22,7 +23,7 @@ describe('FrontDoor', () => {
   afterEach(() => {
     cleanup()
     run.mockReset()
-    sessionStorage.clear()
+    localStorage.clear()
   })
 
   it('runs the code, offers the fix, and opens the finished program in the editor', async () => {
@@ -32,7 +33,7 @@ describe('FrontDoor', () => {
     await user.click(screen.getByRole('button', { name: 'Run' }))
     await screen.findByText('Aground near Hågat.')
     await user.click(screen.getByRole('button', { name: 'Change 8 to 15' }))
-    expect(screen.getByLabelText<HTMLTextAreaElement>('Your first program').value).toContain('sail("south", 15)')
+    expect(screen.getByLabelText<HTMLTextAreaElement>(/^Your first program/).value).toContain('sail("south", 15)')
 
     run.mockResolvedValueOnce(calls(['west', 10], ['south', 15], ['east', 4]))
     await user.click(screen.getByRole('button', { name: 'Run' }))
@@ -50,7 +51,7 @@ describe('FrontDoor', () => {
     const slider = await screen.findByRole('slider', { name: 'Sail south 8 miles' })
     await waitFor(() => expect(document.activeElement).toBe(slider))
     await user.click(screen.getByRole('button', { name: 'One mile more' }))
-    expect(screen.getByLabelText<HTMLTextAreaElement>('Your first program').value).toContain('sail("south", 9)')
+    expect(screen.getByLabelText<HTMLTextAreaElement>(/^Your first program/).value).toContain('sail("south", 9)')
   })
 
   it('offers no fix for a program that changed while the boat was sailing', async () => {
@@ -59,7 +60,7 @@ describe('FrontDoor', () => {
     let finish: (result: ReturnType<typeof calls>) => void = () => {}
     run.mockReturnValueOnce(new Promise<ReturnType<typeof calls>>((resolve) => { finish = resolve }))
     await user.click(screen.getByRole('button', { name: 'Run' }))
-    await user.type(screen.getByLabelText('Your first program'), '{Control>}{Home}{/Control}// more')
+    await user.type(screen.getByLabelText(/^Your first program/), '{Control>}{Home}{/Control}// more')
     finish(calls(['west', 10], ['south', 8], ['east', 4]))
     await screen.findByText('Aground near Hågat.')
     expect(screen.queryByRole('button', { name: 'Change 8 to 15' })).toBeNull()
@@ -68,7 +69,7 @@ describe('FrontDoor', () => {
   it('offers the finished program only while it is the one that ran', async () => {
     const user = userEvent.setup()
     open()
-    const field = screen.getByLabelText<HTMLTextAreaElement>('Your first program')
+    const field = screen.getByLabelText<HTMLTextAreaElement>(/^Your first program/)
     const route = 'sail("west", 10)\nsail("south", 15)\nsail("east", 4)'
     const arrived = calls(['west', 10], ['south', 15], ['east', 4])
     const keepGoing = () => screen.queryByRole('button', { name: /Keep going in the editor/ })
@@ -100,7 +101,7 @@ describe('FrontDoor', () => {
     const user = userEvent.setup()
     open()
     const secret = 'my secret note'
-    fireEvent.change(screen.getByLabelText('Your first program'), { target: { value: `// ${secret}` } })
+    fireEvent.change(screen.getByLabelText(/^Your first program/), { target: { value: `// ${secret}` } })
     run.mockResolvedValueOnce({ stdout: '', stderr: `Error: ${secret}` })
     await user.click(screen.getByRole('button', { name: 'Run' }))
     await screen.findByText(/The code stopped/)
@@ -119,16 +120,16 @@ describe('FrontDoor', () => {
 
   it('keeps the program when the page closes and opens again', () => {
     open()
-    fireEvent.change(screen.getByLabelText('Your first program'), { target: { value: 'sail("west", 2)' } })
+    fireEvent.change(screen.getByLabelText(/^Your first program/), { target: { value: 'sail("west", 2)' } })
     cleanup()
     open()
-    expect(screen.getByLabelText<HTMLTextAreaElement>('Your first program').value).toBe('sail("west", 2)')
+    expect(screen.getByLabelText<HTMLTextAreaElement>(/^Your first program/).value).toBe('sail("west", 2)')
     expect(run).not.toHaveBeenCalled()
   })
 
   it('keeps the caret in place when a curly quote is straightened', () => {
     open()
-    const field = screen.getByLabelText<HTMLTextAreaElement>('Your first program')
+    const field = screen.getByLabelText<HTMLTextAreaElement>(/^Your first program/)
     fireEvent.change(field, { target: { value: 'sail(“west", 2)', selectionStart: 6, selectionEnd: 6 } })
     expect(field.value).toBe('sail("west", 2)')
     expect(field.selectionStart).toBe(6)
@@ -137,7 +138,7 @@ describe('FrontDoor', () => {
   it('puts a typing mistake in plain words and offers a fresh start', async () => {
     const user = userEvent.setup()
     open()
-    const field = screen.getByLabelText<HTMLTextAreaElement>('Your first program')
+    const field = screen.getByLabelText<HTMLTextAreaElement>(/^Your first program/)
     await user.clear(field)
     await user.type(field, 'sale()')
     run.mockResolvedValueOnce({ stdout: '', stderr: JSON.stringify({ name: 'ReferenceError', message: "'sale' is not defined", stack: 'at route.js:1' }) })
@@ -145,13 +146,88 @@ describe('FrontDoor', () => {
     await screen.findByText(/isn’t a word this program knows/)
     await user.click(screen.getByRole('button', { name: 'Start again' }))
     expect(field.value).toContain('sail("west", 10)')
+
+    // Their own code is one tap away until they write something else.
+    await user.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(field.value).toBe('sale()')
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
   })
 
-  it('is one tap from the editor, from a Python project, and from every language', async () => {
+  it('takes Undo away once the first program has been changed or run', async () => {
     const user = userEvent.setup()
-    const { onLeave, onNewProject } = open()
+    open()
+    const field = screen.getByLabelText<HTMLTextAreaElement>(/^Your first program/)
+    const lose = async () => {
+      fireEvent.change(field, { target: { value: 'sale()' } })
+      run.mockResolvedValueOnce({ stdout: '', stderr: 'nope' })
+      await user.click(screen.getByRole('button', { name: 'Run' }))
+      await user.click(await screen.findByRole('button', { name: 'Start again' }))
+      expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy()
+    }
+    await lose()
+    await user.type(field, '// mine')
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    await lose()
+    run.mockResolvedValueOnce(calls(['west', 10], ['south', 8], ['east', 4]))
+    await user.click(screen.getByRole('button', { name: 'Run' }))
+    await screen.findByText('Aground near Hågat.')
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
+  it('blames the boat’s commands, not printing, for a sail() loop that never ends', async () => {
+    const user = userEvent.setup()
+    open()
+    const stderr = 'The program printed too much, so it was stopped. Check for a loop that never ends.'
+    run.mockResolvedValueOnce({ ...calls(['west', 1], ['west', 1], ['west', 1]), stderr, limited: true })
+    await user.click(screen.getByRole('button', { name: 'Run' }))
+    await screen.findByText(/The boat got too many commands/)
+    run.mockResolvedValueOnce({ stdout: `${calls(['west', 1]).stdout}${'hi\n'.repeat(5)}`, stderr, limited: true })
+    await user.click(screen.getByRole('button', { name: 'Run' }))
+    await screen.findByText(/The program printed too much/)
+  })
+
+  it('opens a Python project from "Open editor" when the program was not touched', async () => {
+    const user = userEvent.setup()
+    const { onNewProject, onOpenProject } = open()
     await user.click(screen.getByRole('button', { name: 'Open editor' }))
-    expect(onLeave).toHaveBeenCalledOnce()
+    expect(onNewProject).toHaveBeenCalledWith('python')
+    expect(onOpenProject).not.toHaveBeenCalled()
+  })
+
+  it.each(['changed', 'ran'])('opens the visitor’s route from "Open editor" once they %s it', async (what) => {
+    const user = userEvent.setup()
+    const { onNewProject, onOpenProject } = open()
+    if (what === 'changed') fireEvent.change(screen.getByLabelText(/^Your first program/), { target: { value: 'sail("west", 2)' } })
+    else {
+      run.mockResolvedValueOnce(calls(['west', 10], ['south', 8], ['east', 4]))
+      await user.click(screen.getByRole('button', { name: 'Run' }))
+      await screen.findByText('Aground near Hågat.')
+    }
+    await user.click(screen.getByRole('button', { name: 'Open editor' }))
+    expect(onNewProject).not.toHaveBeenCalled()
+    expect(onOpenProject.mock.calls[0][0]).toMatchObject({ title: 'Sail Guam', openPath: 'route.js' })
+    expect(onOpenProject.mock.calls[0][0].files[0].content).toBe(what === 'changed' ? 'sail("west", 2)\n' : FIRST_PROGRAM)
+  })
+
+  it('stores only an edited program', () => {
+    open()
+    expect(localStorage).toHaveLength(0)
+    const field = screen.getByLabelText<HTMLTextAreaElement>(/^Your first program/)
+    fireEvent.change(field, { target: { value: 'sail("west", 2)' } })
+    expect(localStorage).toHaveLength(1)
+    fireEvent.change(field, { target: { value: FIRST_PROGRAM.trimEnd() } })
+    expect(localStorage).toHaveLength(0)
+  })
+
+  it('shows samples that fit their card without wrapping', () => {
+    for (const kind of PROJECT_KINDS) {
+      for (const line of projectKindDefinition(kind).sample.split('\n')) expect(line.length, line).toBeLessThanOrEqual(24)
+    }
+  })
+
+  it('is one tap from a Python project and from every language', async () => {
+    const user = userEvent.setup()
+    const { onNewProject } = open()
     await user.click(screen.getByRole('button', { name: 'New Python project' }))
     expect(onNewProject).toHaveBeenLastCalledWith('python')
     const languages = within(screen.getByRole('region', { name: 'Pick a language. Start typing.' }))
@@ -161,9 +237,12 @@ describe('FrontDoor', () => {
     }
   })
 
-  it('takes someone with saved work back to it', () => {
-    open(true)
-    expect(screen.getByRole('button', { name: 'Back to my code' })).toBeTruthy()
+  it('takes someone with saved work back to it, even with an edited route', async () => {
+    const { onLeave, onOpenProject } = open(true)
+    fireEvent.change(screen.getByLabelText(/^Your first program/), { target: { value: 'sail("west", 2)' } })
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Back to my code' }))
+    expect(onLeave).toHaveBeenCalledOnce()
+    expect(onOpenProject).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull()
   })
 })

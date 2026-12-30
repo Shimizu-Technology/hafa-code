@@ -517,6 +517,7 @@ describe('RunnerPanel', () => {
       expect(announcement).not.toContain('Traceback')
       expect(headline.textContent).toContain("NameError: name 'totl' is not defined. Did you mean: 'total'?")
       expect(headline.textContent).toContain('main.py · line 2')
+      expect(document.querySelector('.run-error-help')?.textContent).toMatch(/^Python does not know that name\. A variable/)
       expect(screen.getByText(/Show full traceback/)).toBeTruthy()
       expect(document.querySelector('.terminal-full-traceback pre')?.textContent).toContain('_pyodide')
     })

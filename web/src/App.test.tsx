@@ -208,6 +208,16 @@ describe('App language guide practice projects', () => {
       expect(new Set(projects.map(({ id }) => id)).size).toBe(projects.length)
     })
 
+    it.each([
+      ['Open editor', ['Python Playground']], ['Open practice', ['Python Playground']], ['Open a new Ruby project', ['Ruby Playground']], ['Fix this one yourself', ['Fix the total']],
+    ])('leaves only the project "%s" opens', async (button, titles) => {
+      vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+      render(<App />)
+      await userEvent.setup().click(await screen.findByRole('button', { name: button }))
+      expect(storedLibrary().projects.map(({ title }) => title)).toEqual(titles)
+      expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe(titles[0])
+    })
+
     it('opens About in this tab only while this tab’s work is in storage', async () => {
       const user = userEvent.setup()
       window.history.replaceState(null, '', '/?lang=python')
@@ -1278,7 +1288,7 @@ describe('App language guide practice projects', () => {
       await user.click(screen.getAllByRole('button', { name: 'Python' })[0])
       await user.click(screen.getAllByRole('button', { name: 'Python' })[0])
       expect(storedLibrary().projects.map((project) => project.title)).toEqual(['Python Playground (2)', 'Python Playground', 'Ruby Playground'])
-      expect(screen.getAllByText('1 file · entry main.py').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('1 file').length).toBeGreaterThan(0)
     })
 
     it('restores a default name when the project name is cleared', async () => {

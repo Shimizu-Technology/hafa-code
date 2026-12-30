@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { BookOpen, Bug, Dumbbell, GraduationCap, Loader2, RotateCcw, X } from 'lucide-react'
+import { BookOpen, Bug, Dumbbell, Loader2, RotateCcw } from 'lucide-react'
 import { useModalFocus } from '../hooks/useModalFocus'
 import { useOverlaySidecar } from '../hooks/useOverlaySidecar'
 import { projectKindDefinition } from '../lib/codeRunner'
 import { createLazyModule } from '../lib/lazyModule'
+import { LearningSidecarHeader } from './LearningSidecarHeader'
 import type { LearningSidecarProps } from './LearningSidecar'
 
 /**
@@ -71,17 +72,13 @@ function LearningSidecarSkeleton({
       tabIndex={overlay ? -1 : undefined}
       onClick={(event) => event.stopPropagation()}
     >
-      <header className="learning-sidecar-header">
-        <div className="learning-sidecar-mark" aria-hidden="true"><GraduationCap size={21} /></div>
-        <div>
-          <p className="eyebrow">Stays beside your code</p>
-          <h2 id="learning-sidecar-title">{label} learning</h2>
-          <p>Guides, practice challenges, and error help for your project.</p>
-        </div>
-        <button className="ghost icon-button" type="button" onClick={onClose} aria-label="Close learning sidecar" data-modal-initial-focus>
-          <X size={19} />
-        </button>
-      </header>
+      <LearningSidecarHeader
+        titleId="learning-sidecar-title"
+        title={`${label} learning`}
+        introduction="Guides, practice challenges, and error help for your project."
+        closeLabel="Close learning sidecar"
+        onClose={onClose}
+      />
 
       <div className="learning-sidecar-tabs" aria-hidden="true">
         {SKELETON_TABS.map(({ id, label: tabLabel, Icon }) => (

@@ -1868,6 +1868,18 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+.run-error-headline + .run-error-help { margin-top: calc(-1 * var(--space-1)); }
+
+/* The coach's answer in plain words, before the details. */
+.run-error-help {
+  max-width: 62ch;
+  margin: 0 0 var(--space-3);
+  color: var(--text-on-code);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  line-height: var(--leading-body);
+}
+
 .run-error-headline span { display: block; margin-top: 2px; color: var(--text-on-code-muted); font-size: var(--text-xs); }
 
 .terminal-footer {
@@ -1976,6 +1988,7 @@ textarea {
 
 .sql-message.success { background: color-mix(in srgb, var(--code-success) 8%, transparent); color: var(--code-success); }
 .sql-message.error { border-color: color-mix(in srgb, var(--code-danger) 30%, transparent); background: var(--code-danger-surface); color: var(--code-danger); }
+.sql-message p { max-width: 62ch; margin: 0; color: var(--text-on-code); font-size: var(--text-sm); line-height: var(--leading-body); }
 .sql-message pre { margin: 0; font-family: var(--font-mono); overflow-wrap: anywhere; white-space: pre-wrap; }
 
 .preview-panel iframe {
@@ -2466,9 +2479,34 @@ textarea {
   .editor-expanded .workspace,
   .sidebar-collapsed .workspace { grid-template-columns: minmax(0, 1fr); }
   .save-status { display: none; }
+
+  .file-tabs .ghost,
+  .file-tabs .icon-button { min-height: var(--control-lg); }
+  .file-tabs .icon-button { width: var(--control-lg); }
+  .file-tabs .editor-copy-button { min-width: var(--control-lg); }
+}
+
+@media (pointer: coarse) {
+  .file-tabs .ghost,
+  .file-tabs .icon-button { min-height: var(--control-lg); }
+  .file-tabs .icon-button { width: var(--control-lg); }
+  .file-tabs .editor-copy-button { min-width: var(--control-lg); }
+}
+
+/* Output sits below the code here: Run stays above the code, and the editor leaves Output in view. */
+@media (min-width: 641px) and (max-width: 1179px) and (min-height: 501px) {
+  .app-shell { --editor-height: clamp(280px, 42dvh, 620px); }
+  .mobile-code-runbar:not([data-kind="web"]) { display: flex; padding: var(--space-2); border-bottom: 1px solid var(--border-code); background: var(--surface-code); }
+  .mobile-code-runbar button { min-height: var(--control-lg); border-color: var(--border-code); background: var(--surface-code-raised); color: var(--text-on-code); }
+  /* Practice is in the bar at the top. The Rust Lab's only button here can be its download. */
+  .app-shell:not(.rust-lab) .mobile-code-runbar button:not(.primary) { display: none; }
+  .mobile-code-runbar .primary { padding: 0 var(--space-6); border-color: transparent; background: var(--action-on-code); color: var(--action-on-code-ink); }
 }
 
 @media (max-width: 980px) {
+  /* The mark alone leaves the room to the project's name. */
+  .wordmark-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
   .layout-grid,
   .sidebar-collapsed .layout-grid { grid-template-columns: minmax(0, 1fr); }
   .project-sidebar { position: static; }
@@ -4975,6 +5013,9 @@ textarea {
     align-items: stretch;
     width: auto;
   }
+
+  /* An error belongs beside its code; over Home or Projects the button would cover what is there. */
+  .app-shell:not(.mobile-tab-code, .mobile-tab-output, .rust-lab) .learning-coach-launcher { display: none; }
 
   .oss-footer { padding-bottom: var(--space-4); font-size: var(--text-xs); }
 
