@@ -302,6 +302,8 @@ export default defineConfig({
     __HAFA_PYODIDE_ASSET_DIRECTORY__: JSON.stringify(PYODIDE_ASSET_DIRECTORY),
   },
   plugins: [react(), copyPyodideRuntime(), bundleTypeScriptLibraries(), rustLabToolchain(), buildServiceWorker(), preloadEditorChunks(), immutableAssetHeaders()],
+  // As on Netlify. A `Vary: Origin` answer would keep the service worker's saved files from matching.
+  preview: { cors: false },
   worker: {
     plugins: () => [bundleTypeScriptLibraries()],
   },
