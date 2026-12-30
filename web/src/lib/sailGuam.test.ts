@@ -173,6 +173,7 @@ describe('reading the program', () => {
     runInContext(boat, page)
     expect(() => runInContext(`sail("west", ${miles})`, page)).toThrow('Write the miles as a number')
     expect(() => runInContext('sail("west", 0)', page)).not.toThrow()
+    for (const direction of ['"up"', '"toString"', 'undefined', '3']) expect(() => runInContext(`sail(${direction}, 3)`, page)).toThrow('Try north')
   })
 
   test.each([

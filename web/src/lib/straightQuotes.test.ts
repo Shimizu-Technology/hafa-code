@@ -21,6 +21,7 @@ test.each([
   ['a string and an object inside a template', 'print(`“a” ${f({ x: “b” })} “c”`)', 'print(`“a” ${f({ x: "b" })} “c”`)'],
   ['a comment block with an apostrophe after the call', "sail(‘west’, 10) /* don't change this */", "sail('west', 10) /* don't change this */"],
   ['two comment blocks after the call', "sail(‘west’, 10) /* don't */ /*/ can't */", "sail('west', 10) /* don't */ /*/ can't */"],
+  ['a string inside a template with a quote after it', 'print(`a ${"“hi”"} quote " end`)', 'print(`a ${"“hi”"} quote " end`)'],
   ['a string carried on to the next line', 'x = "hello\\\n“world”"', 'x = "hello\\\n“world”"'],
   ['a string that was never closed', 'x = "hello\nsail(“west”, 1)', 'x = "hello\nsail("west", 1)'],
   ['a pattern', 'const r = /[/“”]\\/“/; r.test("“")', 'const r = /[/“”]\\/“/; r.test("“")'],

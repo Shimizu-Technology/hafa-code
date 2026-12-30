@@ -211,9 +211,9 @@ export function SqlRunnerPanel({ project, entryFile, onOpenFile, onRunCancel, on
     if (cancelled) onRunCancelRef.current?.()
   }, [destroyWorker])
 
-  const advice = useMemo(() => error
+  const advice = useMemo(() => error && status !== 'stopped'
     ? coachRunnerError('sql', entryFile.path, { status: 'error', stdout: '', stderr: error, durationMs: durationMs ?? 0, failurePhase })
-    : null, [durationMs, entryFile.path, error, failurePhase])
+    : null, [durationMs, entryFile.path, error, failurePhase, status])
 
   useEffect(() => {
     onErrorAdviceChange?.(advice ? { advice, kind: 'sql' } : null)

@@ -38,7 +38,7 @@ test('TypeScript runs a typed multi-file project and explains compiler errors', 
   await expect(page.locator('.terminal')).toContainText('main.ts:4:7')
   // Below 1600px the Coach waits behind "Fix this error" so the editor keeps its width.
   await page.getByRole('button', { name: 'Fix this error' }).click()
-  await expect(page.getByText('This value does not match the TypeScript type')).toBeVisible()
+  await expect(page.locator('.learning-sidecar').getByText('This value does not match the TypeScript type')).toBeVisible()
 })
 
 test('TypeScript stays usable without horizontal overflow on a phone viewport', async ({ page }) => {

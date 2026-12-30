@@ -188,6 +188,7 @@ describe('SqlRunnerPanel', () => {
     expect(onRunCancel).toHaveBeenCalledOnce()
     expect(onRunComplete).toHaveBeenCalledWith(expect.objectContaining({ status: 'stopped', stderr: 'SQL execution stopped.' }))
     expect(screen.getByRole('alert').textContent).toContain('SQL execution stopped.')
+    expect(screen.getByRole('alert').textContent).not.toMatch(/decode|could not start/)
   })
 
   it('recovers when the browser cannot create a SQLite worker', async () => {

@@ -62,7 +62,13 @@ export function GuamChart({ ref }: { ref: Ref<GuamChartHandle> }) {
 
   useEffect(() => {
     window.addEventListener('resize', fit)
-    return () => window.removeEventListener('resize', fit)
+    // A long answer makes the program taller, which can bring it over the route.
+    const grown = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null
+    grown?.observe(chartRef.current!.closest('section')!)
+    return () => {
+      window.removeEventListener('resize', fit)
+      grown?.disconnect()
+    }
   }, [fit])
 
   const place = useCallback((at: Point, trail: readonly Point[], east: boolean) => {

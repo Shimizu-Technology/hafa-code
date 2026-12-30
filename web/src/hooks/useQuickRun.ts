@@ -11,6 +11,8 @@ export interface QuickRunResult {
   finished?: boolean
 }
 
+const NOT_LOADED = 'The code runner could not load. Check your connection, then press Run again.'
+
 /** One-off JavaScript runs in the same sandboxed worker the workspace uses, with the same time limit. */
 export function useQuickRun() {
   const workerRef = useRef<Worker | null>(null)
@@ -24,7 +26,11 @@ export function useQuickRun() {
   }, [])
 
   const warm = useCallback(() => {
-    workerRef.current ??= projectKindDefinition('javascript').runner!.createWorker()
+    try {
+      workerRef.current ??= projectKindDefinition('javascript').runner!.createWorker()
+    } catch {
+      // The browser would not start one; a run says so.
+    }
     return workerRef.current
   }, [])
 
@@ -33,6 +39,10 @@ export function useQuickRun() {
   const run = useCallback((path: string, code: string) => new Promise<QuickRunResult>((resolve) => {
     if (cancelRef.current) stop()
     const worker = warm()
+    if (!worker) {
+      resolve({ stdout: '', stderr: NOT_LOADED })
+      return
+    }
     const id = crypto.randomUUID()
     let stdout = ''
     let stderr = ''
@@ -49,7 +59,7 @@ export function useQuickRun() {
       settle({ stdout, stderr: message, limited })
       stop()
     }
-    const fail = () => giveUp('The code runner could not load. Check your connection, then press Run again.')
+    const fail = () => giveUp(NOT_LOADED)
     const receive = ({ data }: MessageEvent<RunnerResponse>) => {
       if (data.id !== id) return
       if (data.type === 'started') {

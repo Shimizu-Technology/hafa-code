@@ -62,6 +62,7 @@ export function straightenQuotes(source: string) {
   return source.split('\n').map((line) => {
     let fixed = ''
     let ends: Endings | undefined
+    const last: Record<Quote, number> = { '': -1, '"': line.lastIndexOf('"'), "'": line.lastIndexOf("'") }
     // Each look for a pattern's end can read the whole line.
     let looks = 0
     for (let index = 0; index < line.length; index += 1) {
@@ -108,10 +109,10 @@ export function straightenQuotes(source: string) {
         open = quote
         inner = character === quote ? 0 : null
         fixed += quote
-      } else if (inner !== null && (ends ??= lineEndings(line))[quote][index + 1] && OPENS_WORD.test(line.slice(index - 1, index + 2))) {
+      } else if (inner !== null && index < last[quote] && OPENS_WORD.test(line.slice(index - 1, index + 2))) {
         inner += 1
         fixed += character
-      } else if (inner && (character === '”' || character === '’') && ends?.[quote][index + 1]) {
+      } else if (inner && (character === '”' || character === '’')) {
         inner -= 1
         fixed += character
       } else if (character === quote || closesText(line, index, quote, ends ??= lineEndings(line))) {

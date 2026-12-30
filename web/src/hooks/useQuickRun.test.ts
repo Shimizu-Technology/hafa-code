@@ -5,12 +5,14 @@ import { useQuickRun } from './useQuickRun'
 
 type Reply = Omit<RunnerResponse, 'id'>
 const workers = vi.hoisted(() => [] as Array<EventTarget & { terminate: () => void; replies: unknown[]; ended: boolean }>)
+const blocked = vi.hoisted(() => ({ now: false }))
 
 vi.mock('../lib/codeRunner', async (original) => ({
   ...await original<typeof import('../lib/codeRunner')>(),
   projectKindDefinition: () => ({
     runner: {
       createWorker: () => {
+        if (blocked.now) throw new DOMException('Not allowed', 'SecurityError')
         const worker = Object.assign(new EventTarget(), {
           replies: [] as Reply[],
           ended: false,
@@ -51,4 +53,11 @@ it('keeps the worker after a program that ran and failed', async () => {
   workers[0].replies = [{ type: 'started' }, { type: 'result', stdout: '', stderr: 'SyntaxError', exitCode: 1 }]
   expect((await result.current.run('route.js', '')).stderr).toBe('SyntaxError')
   expect(workers[0].ended).toBe(false)
+})
+
+it('says so when the browser will not start a worker', async () => {
+  blocked.now = true
+  const { result } = renderHook(() => useQuickRun())
+  expect((await result.current.run('route.js', '')).stderr).toContain('could not load')
+  blocked.now = false
 })

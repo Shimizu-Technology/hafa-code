@@ -374,8 +374,8 @@ const BOAT_JS = `// Everything the page needs to turn sail("west", 10) into a mo
   const offMap = (px, py) => px < ${CHART.left} || px > ${CHART.right} || py < ${CHART.top} || py > ${CHART.bottom}
 
   window.sail = (direction, miles) => {
+    if (!Object.hasOwn(headings, direction)) throw new Error("Try north, south, east or west, not " + direction)
     const heading = headings[direction]
-    if (!heading) throw new Error("Try north, south, east or west, not " + direction)
     if (typeof miles !== "number" || !(miles >= 0 && miles < Infinity)) {
       throw new Error("Write the miles as a number that is not less than zero, like 5")
     }

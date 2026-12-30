@@ -369,6 +369,8 @@ button.icon-button {
     border-color: transparent;
   }
 
+  .mobile-code-runbar button.primary:hover:not(:disabled) { background: var(--action-on-code-hover); }
+
   button.danger-quiet:hover:not(:disabled) {
     background: var(--status-danger-surface);
     border-color: var(--status-danger-border);
