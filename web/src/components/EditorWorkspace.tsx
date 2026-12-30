@@ -24,6 +24,7 @@ import type { ErrorCoachContext } from '../lib/errorCoach'
 import { focusOutside, focusRunControl, isApplePlatform } from '../lib/focusNavigation'
 import { emptyEntryHint, entryFileIsEmpty, formatFileLanguage, languageForFile, writeClipboardText } from '../lib/workspace'
 import { loadEditorRuntime, useEditorRuntime } from '../lib/editorRuntime'
+import { useEditorText } from '../lib/useEditorText'
 import { RunnerPanel } from './RunnerPanel'
 import { SqlRunnerPanel } from './SqlRunnerPanel'
 import { WebPreview } from './WebPreview'
@@ -38,6 +39,8 @@ type EditorWorkspaceProps = {
   project: SavedProject
   /** Stays the same when the first cloud save gives the project a new ID. */
   runnerInstanceKey: string
+  /** Goes up when a restore replaces the open project's text. */
+  textRevision?: number
   onCreateFile: () => void
   onDeleteFile: (file: ProjectFile) => void
   onDuplicateFile: (file: ProjectFile) => void
@@ -52,7 +55,8 @@ type EditorWorkspaceProps = {
   onRunShortcut?: () => void
   onSelectFile: (path: string) => void
   onSetEntryPath: (file: ProjectFile) => void
-  onUpdateActiveFile: (content: string) => void
+  /** `basedOn` is the text the change was typed on; if the file no longer holds it, newer text came from elsewhere. */
+  onUpdateActiveFile: (content: string, basedOn: string) => void
   onRunnerCancel?: () => void
   onRunnerStart?: (files: SavedProject['files']) => void
   onRunnerComplete?: (outcome: RunnerOutcome) => void
@@ -83,6 +87,7 @@ export function EditorWorkspace({
   entryFile,
   project,
   runnerInstanceKey,
+  textRevision = 0,
   onCreateFile,
   onDeleteFile,
   onDuplicateFile,
@@ -135,6 +140,9 @@ export function EditorWorkspace({
     copyResetRef.current = window.setTimeout(() => setCopyResult({ state: 'idle', projectId: '', path: '' }), copied ? 2000 : 6000)
   }
 
+  const editorDocument = modelUri(runnerInstanceKey, activeFile.path)
+  const { commitTyped, handleChange, handleMount } = useEditorText({ document: editorDocument, content: activeFile.content, revision: textRevision, readOnly: !canEditProject, onType: onUpdateActiveFile })
+
   const syncTypeScriptModels = useCallback((monaco: Monaco) => {
     const nextUris = new Set<string>()
     if (project.kind === 'typescript') {
@@ -143,7 +151,8 @@ export function EditorWorkspace({
         const uriText = uri.toString()
         nextUris.add(uriText)
         const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(file.content, 'typescript', uri)
-        if (model.getValue() !== file.content) model.setValue(file.content)
+        // The open file is the editor's own; useEditorText keeps it current.
+        if (file.path !== activeFile.path && model.getValue() !== file.content) model.setValue(file.content)
       })
     }
 
@@ -151,11 +160,12 @@ export function EditorWorkspace({
       if (!nextUris.has(uriText)) monaco.editor.getModel(monaco.Uri.parse(uriText))?.dispose()
     })
     managedTypeScriptModelsRef.current = nextUris
-  }, [project.files, project.kind, runnerInstanceKey])
+  }, [activeFile.path, project.files, project.kind, runnerInstanceKey])
 
   const handleEditorMount: OnMount = (editor, monaco) => {
     monacoRef.current = monaco
     syncTypeScriptModels(monaco)
+    handleMount(editor)
 
     // Tab indents code, so Escape then Tab (or Shift+Tab) is the way out for keyboard users.
     const escapeArmed = editor.createContextKey<boolean>('hafaEscapeArmed', false)
@@ -170,7 +180,10 @@ export function EditorWorkspace({
     editor.onDidBlurEditorText(() => escapeArmed.set(false))
     editor.addCommand(monaco.KeyCode.Tab, () => leaveEditor(1), 'hafaEscapeArmed')
     editor.addCommand(monaco.KeyMod.Shift | monaco.KeyCode.Tab, () => leaveEditor(-1), 'hafaEscapeArmed')
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => onRunShortcutRef.current?.())
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
+      commitTyped()
+      onRunShortcutRef.current?.()
+    })
   }
 
   useEffect(() => {
@@ -286,14 +299,15 @@ export function EditorWorkspace({
           <MonacoEditor
             height="var(--editor-height)"
             language={languageForFile(activeFile)}
-            path={modelUri(runnerInstanceKey, activeFile.path)}
+            path={editorDocument}
             theme={editorTheme}
             beforeMount={defineThemes}
-            value={activeFile.content}
+            // Only the first text: from then on useEditorText decides what the editor shows.
+            defaultValue={activeFile.content}
             // Monaco needs a moment to build the editor after its code arrives; keep showing the
             // read-only code meanwhile instead of a blank spinner.
             loading={<EditorPlaceholder content={activeFile.content} failed={false} fontSize={editorFontSize} path={activeFile.path} onRetry={() => {}} />}
-            onChange={(value) => onUpdateActiveFile(value ?? '')}
+            onChange={handleChange}
             onMount={handleEditorMount}
             options={{
               readOnly: !canEditProject,
@@ -308,6 +322,8 @@ export function EditorWorkspace({
               automaticLayout: true,
               scrollBeyondLastLine: false,
               padding: { top: 16, bottom: 16 },
+              // "Paste as" applies a paste in the background and drops it if the learner types first.
+              pasteAs: { enabled: false },
               ariaLabel: `Editor content, ${activeFile.path}. Tab indents. Press Escape, then Tab, to leave the editor.${runnable ? ` Press ${modifierLabel}+Enter to run.` : ''}`,
             }}
           />
