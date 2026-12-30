@@ -318,6 +318,10 @@ function previewBridge(files: ProjectFile[], basePath: string) {
         window.addEventListener('unhandledrejection', (event) => {
           send('error', [event.reason || 'Unhandled promise rejection'])
         })
+        // The page's scripts have ended. A slow picture counts as loaded after three seconds.
+        const reportLoaded = (delay) => setTimeout(() => consolePort.postMessage({ source: 'hafa-code-preview-loaded' }), delay)
+        document.addEventListener('DOMContentLoaded', () => reportLoaded(3000))
+        window.addEventListener('load', () => reportLoaded(0))
       })()
     </script>`
 }

@@ -21,7 +21,6 @@ import { editorInsertsSpaces, editorTabSize, projectKindCanRun } from '../lib/la
 import { defineHafaEditorThemes, type HafaEditorTheme } from '../lib/monacoThemes'
 import type { RunnerOutcome } from '../lib/runnerOutcome'
 import type { ErrorCoachContext, ErrorPlace } from '../lib/errorCoach'
-import { routeWaitsForRun } from '../lib/finishedRoute'
 import { focusOutside, focusRunControl, isApplePlatform } from '../lib/focusNavigation'
 import { emptyEntryHint, entryFileIsEmpty, formatFileLanguage, languageForFile, writeClipboardText } from '../lib/workspace'
 import { loadEditorRuntime, useEditorRuntime } from '../lib/editorRuntime'
@@ -372,7 +371,7 @@ export function EditorWorkspace({
       </section>
 
       {project.kind === 'web'
-        ? <WebPreview key={runnerInstanceKey} files={project.files} entryPath={project.entryPath} waitForRun={routeWaitsForRun(project.files)} onErrorAdviceChange={onErrorAdviceChange} />
+        ? <WebPreview key={runnerInstanceKey} projectId={project.id} files={project.files} entryPath={project.entryPath} onErrorAdviceChange={onErrorAdviceChange} />
         : project.kind === 'sql'
           ? <SqlRunnerPanel key={runnerInstanceKey} project={project} entryFile={entryFile} onOpenFile={onOpenSqlFile} onRunCancel={onRunnerCancel} onRunStart={onRunnerStart} onRunComplete={onRunnerComplete} onErrorAdviceChange={onErrorAdviceChange} />
           : <RunnerPanel key={`${runnerInstanceKey}:${project.entryPath}`} project={project} entryFile={entryFile} onRunCancel={onRunnerCancel} onRunStart={onRunnerStart} onRunComplete={onRunnerComplete} onErrorAdviceChange={onErrorAdviceChange} />}

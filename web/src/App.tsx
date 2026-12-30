@@ -91,6 +91,7 @@ import type { RunnerOutcome } from './lib/runnerOutcome'
 import { projectInstanceKey, remapRunnerInstanceKey } from './lib/runnerIdentity'
 import { errorPlace, type ErrorCoachContext, type ErrorPlace } from './lib/errorCoach'
 import { forgetRemoval, readRemovals, rememberRemoval } from './lib/removedProjects'
+import { copyPreviewNote, notePreviewUnfinished } from './lib/unfinishedPreviews'
 import { createTabLibrary, withTypedSince, type SyncResult } from './lib/tabLibrary'
 import {
   clearProjectPendingCloudSync,
@@ -519,6 +520,7 @@ export default function App() {
         if (serverProject) {
           const conflictCopy = createConflictCopy(projectToSave)
           preservePracticeConflictLinks(projectId, conflictCopy.id, serverProject.id)
+          copyPreviewNote(projectId, conflictCopy.id)
           if (libraryRef.current.activeProjectId === projectId) clearPendingPracticeCheck()
           // The copy takes the learner's newest text, not the text that was sent, and it takes over the
           // open editor. Letters typed before it is drawn follow it there.
@@ -577,6 +579,7 @@ export default function App() {
     if (savedProject.id !== projectId) {
       replacedProjectIdsRef.current.set(projectId, savedProject.id)
       rememberRemoval(projectToSave, savedProject.id)
+      copyPreviewNote(projectId, savedProject.id)
       setRunnerInstanceKeys((current) => remapRunnerInstanceKey(current, projectId, savedProject.id))
       if (lastRunRef.current?.projectId === projectId) lastRunRef.current = { ...lastRunRef.current, projectId: savedProject.id }
       if (runStartRef.current?.projectId === projectId) runStartRef.current = { ...runStartRef.current, projectId: savedProject.id }
@@ -666,6 +669,7 @@ export default function App() {
     if (next.activeProjectId !== before.activeProjectId) clearPendingPracticeCheck()
     copies.forEach((copyId, projectId) => {
       conflictCopiesRef.current.set(projectId, copyId)
+      copyPreviewNote(projectId, copyId)
       preservePracticeConflictLinks(projectId, copyId, projectId)
     })
     // The copy takes over the open editor and its running program.
@@ -1097,11 +1101,12 @@ export default function App() {
   }
 
   /** Opens a program from the front page as the learner's own project, like a guide example. */
-  const openDoorProject = ({ title, kind, files, entryPath, openPath }: DoorProject) => {
+  const openDoorProject = ({ title, kind, files, entryPath, openPath, unfinished }: DoorProject) => {
     leaveFrontDoor()
     const made: SavedProject = { ...createProject(kind, title), visibility: 'private', entryPath, files }
     // Browser Back can bring this page back after the same program was opened once: that copy opens again.
     const { project: next, reused } = addImportedProject(libraryRef.current, made)
+    if (unfinished) notePreviewUnfinished(next.id)
     clearPendingPracticeCheck()
     setReviewProject(null)
     setActiveOrganizationId(null)

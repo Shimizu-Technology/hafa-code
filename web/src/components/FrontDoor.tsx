@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowRight, FlaskConical, Minus, Play, Plus } from 'lucide-react'
 import { PROJECT_KINDS, projectKindDefinition, type ProjectFile, type ProjectKind } from '../lib/codeRunner'
 import { coachRunnerError } from '../lib/errorCoach'
-import { rememberFinishedRoute } from '../lib/finishedRoute'
 import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import { LAB_DESTINATIONS, LAB_LINK_SUFFIX } from '../lib/labDestinations'
 import {
@@ -26,7 +25,15 @@ import { CodeField, TintedCode, type CodeFieldHandle } from './CodeField'
 import { GuamChart, type GuamChartHandle } from './GuamChart'
 import './frontDoor.css'
 
-export interface DoorProject { title: string; kind: ProjectKind; files: ProjectFile[]; entryPath: string; openPath: string }
+export interface DoorProject {
+  title: string
+  kind: ProjectKind
+  files: ProjectFile[]
+  entryPath: string
+  openPath: string
+  /** Its program has not run to the end here, so it must not start by itself. */
+  unfinished?: boolean
+}
 
 type FrontDoorProps = {
   account: ReactNode
@@ -83,6 +90,8 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
   const sliderRef = useRef<HTMLInputElement>(null)
   const chartRef = useRef<GuamChartHandle>(null)
   const runCountRef = useRef(0)
+  /** The program whose last run here ended by itself. */
+  const finishedRef = useRef<string | null>(null)
   const { run, warm } = useQuickRun()
   const advice = useMemo(() => coachRunnerError('python', 'main.py', { status: 'error', stdout: '', stderr: BUG_ERROR, durationMs: 0 }, { path: 'main.py', line: BUG_LINE }), [])
 
@@ -105,6 +114,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
 
   const runProgram = async () => {
     const count = ++runCountRef.current
+    finishedRef.current = null
     const current = () => count === runCountRef.current
     setBusy(true)
     setHasRun(true)
@@ -117,7 +127,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
     window.clearTimeout(slow)
     if (!current()) return
     const { legs, problem } = readSailCalls(stdout)
-    if (finished && !stderr && !problem) rememberFinishedRoute(source)
+    if (finished && !stderr && !problem) finishedRef.current = source.trimEnd()
     const voyage = plotVoyage(legs)
     setReport({ tone: 'idle', title: 'Running your code…', detail: legs.length ? `${legs.length} ${legs.length === 1 ? 'command' : 'commands'} for the boat.` : ' ' })
     await chartRef.current?.sail(voyage.course)
@@ -153,7 +163,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
     setReport({ tone: 'idle', title: 'Your code is back.', detail: 'Press Run when you’re ready.' })
   }
 
-  const openRoute = () => onOpenProject({ title: 'Sail Guam', kind: 'web', files: sailProjectFiles(`${source.trimEnd()}\n`), entryPath: 'index.html', openPath: 'route.js' })
+  const openRoute = () => onOpenProject({ title: 'Sail Guam', kind: 'web', files: sailProjectFiles(`${source.trimEnd()}\n`), entryPath: 'index.html', openPath: 'route.js', unfinished: finishedRef.current !== source.trimEnd() })
   /** A new visitor goes on with the program they changed or ran, or starts with Python like the button beside Run. */
   const openEditor = () => {
     if (returning) onLeave()

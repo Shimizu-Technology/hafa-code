@@ -2,8 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
-import { PROJECT_KINDS, projectKindDefinition, type ProjectFile } from '../lib/codeRunner'
-import { routeWaitsForRun } from '../lib/finishedRoute'
+import { PROJECT_KINDS, projectKindDefinition } from '../lib/codeRunner'
 import { FIRST_PROGRAM } from '../lib/sailGuam'
 import { FrontDoor } from './FrontDoor'
 
@@ -51,7 +50,7 @@ describe('FrontDoor', () => {
     ['asked for a wrong direction', calls(['up', 2]), true],
     ['was cut short by leaving', { stdout: '', stderr: '' }, true],
     ['never ran', null, true],
-  ])('a program that %s opens in the editor, and its preview waits for Run: %s', async (_name, result, waits) => {
+  ])('a program that %s opens in the editor, and must wait there: %s', async (_name, result, waits) => {
     const user = userEvent.setup()
     const { onOpenProject } = open()
     fireEvent.change(screen.getByLabelText(/^Your first program/), { target: { value: `sail("west", 2) // ${_name}` } })
@@ -61,14 +60,28 @@ describe('FrontDoor', () => {
       await waitFor(() => expect(screen.getByRole('button', { name: 'Run' }).getAttribute('aria-busy')).toBeNull())
     }
     await user.click(screen.getByRole('button', { name: 'Open editor' }))
-    const { files } = onOpenProject.mock.calls[0][0]
-    expect(routeWaitsForRun(files)).toBe(waits)
-    // Any change to the route waits too, whatever happened to its name or to the boat's file.
-    const [route, ...rest] = files
-    expect(routeWaitsForRun([{ ...route, content: `${route.content}while (true) {}` }, ...rest])).toBe(true)
-    expect(routeWaitsForRun([{ ...route, path: 'main.js' }, ...rest])).toBe(true)
-    expect(routeWaitsForRun([{ ...route, content: 'while (true) {}' }, ...rest.map((file: ProjectFile) => ({ ...file, content: '' }))])).toBe(true)
-    expect(routeWaitsForRun(projectKindDefinition('web').starterFiles)).toBe(false)
+    expect(onOpenProject.mock.calls[0][0].unfinished).toBe(waits)
+  })
+
+  it('forgets that a program ran to the end when it is run again and stopped, or changed', async () => {
+    const user = userEvent.setup()
+    const { onOpenProject } = open()
+    const field = screen.getByLabelText(/^Your first program/)
+    const text = 'if (Date.now() > 5) while (true) {}'
+    fireEvent.change(field, { target: { value: text } })
+    const press = async (result: Awaited<ReturnType<typeof run>>) => {
+      run.mockResolvedValueOnce(result)
+      await user.click(screen.getByRole('button', { name: 'Run' }))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Run' }).getAttribute('aria-busy')).toBeNull())
+      await user.click(screen.getByRole('button', { name: 'Open editor' }))
+      return onOpenProject.mock.lastCall![0].unfinished
+    }
+    expect(await press(calls(['west', 2]))).toBe(false)
+    expect(await press({ stdout: '', stderr: JSON.stringify({ message: 'interrupted' }) })).toBe(true)
+    expect(await press(calls(['west', 2]))).toBe(false)
+    fireEvent.change(field, { target: { value: `${text} // changed` } })
+    await user.click(screen.getByRole('button', { name: 'Open editor' }))
+    expect(onOpenProject.mock.lastCall![0].unfinished).toBe(true)
   })
 
   it('changes a picked number without typing', async () => {

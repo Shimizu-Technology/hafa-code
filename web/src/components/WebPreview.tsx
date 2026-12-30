@@ -3,6 +3,7 @@ import { Globe, Play, RefreshCw } from 'lucide-react'
 import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import { buildHtmlPreview, type ProjectFile } from '../lib/codeRunner'
 import { coachRunnerError, type ErrorCoachContext } from '../lib/errorCoach'
+import { notePreviewFinished, notePreviewUnfinished, previewIsUnfinished } from '../lib/unfinishedPreviews'
 
 interface PreviewConsoleMessage {
   source: 'hafa-code-preview-console'
@@ -17,20 +18,22 @@ function isPreviewConsoleLevel(level: unknown): level is PreviewConsoleMessage['
 }
 
 type WebPreviewProps = {
+  projectId: string
   files: ProjectFile[]
   entryPath: string
-  /** Read once, when the preview opens: show nothing until Run is pressed. */
-  waitForRun?: boolean
   onErrorAdviceChange?: (context: ErrorCoachContext) => void
 }
 
-export function WebPreview({ files, entryPath, waitForRun = false, onErrorAdviceChange }: WebPreviewProps) {
-  const [waiting, setWaiting] = useState(waitForRun)
+export function WebPreview({ projectId, files, entryPath, onErrorAdviceChange }: WebPreviewProps) {
+  // Looked up once, when the preview opens. Until Run is pressed it shows nothing.
+  const [waiting, setWaiting] = useState(() => previewIsUnfinished(projectId))
+  const startedRef = useRef(new Set<string>())
   const draftPreview = useMemo(() => buildHtmlPreview(files, entryPath), [entryPath, files])
   const [renderedPreview, setRenderedPreview] = useState(() => draftPreview)
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const previewPortRef = useRef<MessagePort | null>(null)
   const filesRef = useRef(files)
+  const projectIdRef = useRef(projectId)
   const [consoleMessages, setConsoleMessages] = useState<PreviewConsoleMessage[]>([])
   const previewFrameUrl = useMemo(() => `/preview-frame.html?parent=${encodeURIComponent(window.location.origin)}`, [])
   const previewIsStale = draftPreview !== renderedPreview
@@ -48,14 +51,18 @@ export function WebPreview({ files, entryPath, waitForRun = false, onErrorAdvice
 
   useEffect(() => {
     filesRef.current = files
-  }, [files])
+    projectIdRef.current = projectId
+  }, [files, projectId])
 
   const sendPreviewToFrame = useCallback((html: string) => {
-    previewPortRef.current?.postMessage({
+    if (!previewPortRef.current) return
+    startedRef.current.add(projectId)
+    notePreviewUnfinished(projectId)
+    previewPortRef.current.postMessage({
       source: 'hafa-code-preview-update',
       html,
     })
-  }, [])
+  }, [projectId])
 
   const refreshPreview = useCallback(() => {
     setWaiting(false)
@@ -69,7 +76,14 @@ export function WebPreview({ files, entryPath, waitForRun = false, onErrorAdvice
     previewPortRef.current = port
 
     port.onmessage = (event) => {
-      const message = event.data as Partial<PreviewConsoleMessage>
+      const message = event.data as Partial<Omit<PreviewConsoleMessage, 'source'>> & { source?: string }
+      if (message.source === 'hafa-code-preview-loaded') {
+        // Its first save to the cloud may have given the project another ID meanwhile.
+        startedRef.current.forEach(notePreviewFinished)
+        notePreviewFinished(projectIdRef.current)
+        startedRef.current.clear()
+        return
+      }
       if (message.source !== 'hafa-code-preview-console' || !message.level || !message.message) return
       const level = message.level
       if (!isPreviewConsoleLevel(level)) return
@@ -89,11 +103,8 @@ export function WebPreview({ files, entryPath, waitForRun = false, onErrorAdvice
     }
     port.start()
 
-    port.postMessage({
-      source: 'hafa-code-preview-update',
-      html: renderedPreview,
-    })
-  }, [renderedPreview])
+    sendPreviewToFrame(renderedPreview)
+  }, [renderedPreview, sendPreviewToFrame])
 
   useEffect(() => {
     const handlePreviewConnect = (event: MessageEvent) => {
@@ -128,7 +139,7 @@ export function WebPreview({ files, entryPath, waitForRun = false, onErrorAdvice
       </div>
       {waiting ? (
         <div className="preview-waiting">
-          <p><strong>Press Run to start your page.</strong> It waits for you, in case a loop in it never ends.</p>
+          <p><strong>Check your loops, then press Run.</strong> A loop that never ends can freeze this page, so it waits for you.</p>
         </div>
       ) : (
         <iframe

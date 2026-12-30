@@ -1,0 +1,92 @@
+import { expect, test, type Page } from '@playwright/test'
+
+/** One browser, nobody signed in, two tabs. All projects are in one entry in storage, and either tab writes all of it. */
+const editor = (page: Page) => page.locator('.editor-panel .monaco-editor .view-lines')
+const text = (page: Page) => page.evaluate(() => window.__HAFA_E2E_EDITOR__?.getValue())
+const titles = (page: Page) => page.evaluate(() => (JSON.parse(localStorage.getItem('hafa-code-projects-v2')!) as { projects: Array<{ title: string }> }).projects.map(({ title }) => title).sort())
+const contents = (page: Page) => page.evaluate(() => (JSON.parse(localStorage.getItem('hafa-code-projects-v2')!) as { projects: Array<{ files: Array<{ content: string }> }> }).projects.map(({ files }) => files[0].content).sort())
+const sidebar = (page: Page) => page.locator('.sidebar-content')
+
+async function open(page: Page, address = '/?lang=python') {
+  await page.goto(address)
+  await editor(page).waitFor()
+}
+
+async function replaceText(page: Page, value: string) {
+  await page.bringToFront()
+  await editor(page).click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.type(value)
+  await expect.poll(() => text(page)).toBe(value)
+}
+
+async function add(page: Page, language: string, name: string, value: string) {
+  await page.bringToFront()
+  await sidebar(page).getByRole('button', { name: language, exact: true }).click()
+  await page.getByLabel('Project name').fill(name)
+  await replaceText(page, value)
+}
+
+for (const aLast of [true, false]) {
+  test(`two tabs keep each other's new projects, ${aLast ? 'older' : 'newer'} tab saving last`, async ({ page: a, context }) => {
+    await open(a)
+    const b = await context.newPage()
+    await open(b)
+    const [first, last] = aLast ? [b, a] : [a, b]
+    await add(first, 'JS', 'Made first', '// first')
+    await add(last, 'Ruby', 'Made last', '# last')
+    const both = ['Made first', 'Made last', 'Python Playground']
+    await expect.poll(() => titles(a)).toEqual(both)
+    // Each shows the other's without a reload, and keeps its own project open.
+    await expect(sidebar(first)).toContainText('Made last')
+    await expect(sidebar(last)).toContainText('Made first')
+    await expect(first.getByLabel('Project name')).toHaveValue('Made first')
+    await a.reload()
+    await expect(sidebar(a)).toContainText('Made first')
+    await expect(sidebar(a)).toContainText('Made last')
+  })
+}
+
+test('typing in the same project in turns keeps one project and every letter, and then nothing more is saved', async ({ page: a, context }) => {
+  await open(a)
+  const b = await context.newPage()
+  await open(b)
+  await replaceText(a, '# from a')
+  await expect.poll(() => text(b)).toBe('# from a')
+  await b.bringToFront()
+  await editor(b).click()
+  await b.keyboard.press('ControlOrMeta+End')
+  await b.keyboard.type(' and b')
+  await expect.poll(() => text(a)).toBe('# from a and b')
+  expect(await contents(a)).toEqual(['# from a and b'])
+
+  // Neither tab answers the other's save with one of its own.
+  const settled = await a.evaluate(() => localStorage.getItem('hafa-code-projects-v2'))
+  const events = b.evaluate(() => new Promise<number>((resolve) => {
+    let count = 0
+    window.addEventListener('storage', () => { count += 1 })
+    window.setTimeout(() => resolve(count), 2_500)
+  }))
+  expect(await events).toBe(0)
+  expect(await a.evaluate(() => localStorage.getItem('hafa-code-projects-v2'))).toBe(settled)
+})
+
+test('a deleted project stays deleted when the other tab saves, and after a reload', async ({ page: a, context }) => {
+  await open(a)
+  await add(a, 'JS', 'Goes away', '// goes')
+  const b = await context.newPage()
+  await open(b, '/')
+  await expect(b.getByLabel('Project name')).toHaveValue('Goes away')
+  await a.bringToFront()
+  await a.getByRole('button', { name: 'More project actions' }).click()
+  await a.getByRole('button', { name: 'Delete' }).click()
+  await a.getByRole('alertdialog').getByRole('button', { name: 'Delete project' }).click()
+  await expect(b.getByLabel('Project name')).toHaveValue('Python Playground')
+  await expect(b.getByText('“Goes away” was deleted in another tab.')).toBeVisible()
+  await replaceText(b, '# still here')
+  expect(await titles(b)).toEqual(['Python Playground'])
+  await a.reload()
+  await expect(sidebar(a)).toContainText('Python Playground')
+  await expect(sidebar(a)).not.toContainText('Goes away')
+})

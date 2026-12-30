@@ -1,9 +1,14 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_OUTPUT_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
+import { copyPreviewNote, previewIsUnfinished } from '../lib/unfinishedPreviews'
 import { WebPreview } from './WebPreview'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  localStorage.clear()
+})
 
 it('sends Web console errors to the learning coach with source context', () => {
   const onErrorAdviceChange = vi.fn()
@@ -17,6 +22,7 @@ it('sends Web console errors to the learning coach with source context', () => {
   } as unknown as MessagePort
 
   render(<WebPreview
+    projectId="p"
     entryPath="index.html"
     files={[
       { path: 'index.html', language: 'html', content: '<h1>Test</h1>' },
@@ -57,6 +63,7 @@ it('uses neutral entry-file context when a project with multiple scripts reports
   } as unknown as MessagePort
 
   render(<WebPreview
+    projectId="p"
     entryPath="index.html"
     files={[
       { path: 'index.html', language: 'html', content: '<h1>Test</h1>' },
@@ -92,6 +99,7 @@ it('validates source metadata against the latest files after the port connects',
   } as unknown as MessagePort
   const indexFile = { path: 'index.html', language: 'html' as const, content: '<h1>Test</h1>' }
   const view = render(<WebPreview
+    projectId="p"
     entryPath="index.html"
     files={[indexFile, { path: 'old.js', language: 'javascript', content: 'old()' }]}
     onErrorAdviceChange={onErrorAdviceChange}
@@ -104,6 +112,7 @@ it('validates source metadata against the latest files after the port connects',
   })))
 
   view.rerender(<WebPreview
+    projectId="p"
     entryPath="index.html"
     files={[indexFile, { path: 'new.js', language: 'javascript', content: 'newName()' }]}
     onErrorAdviceChange={onErrorAdviceChange}
@@ -137,6 +146,7 @@ it('marks the sandboxed preview frame and console messages for replay masking wh
   } as unknown as MessagePort
 
   const { container } = render(<WebPreview
+    projectId="p"
     entryPath="index.html"
     files={[{ path: 'index.html', language: 'html', content: '<h1>Hello</h1>' }]}
   />)
@@ -169,18 +179,62 @@ it('marks the sandboxed preview frame and console messages for replay masking wh
   expect(clearButton.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBeNull()
 })
 
-it('waits for Run when asked to, and sends the page only then', () => {
-  const posted: unknown[] = []
-  const port = { close: vi.fn(), postMessage: (message: unknown) => posted.push(message), start: vi.fn() } as unknown as MessagePort
+describe('a page that did not finish loading last time', () => {
   const files = [{ path: 'index.html', language: 'html' as const, content: '<h1>Test</h1>' }]
-  const { rerender } = render(<WebPreview entryPath="index.html" files={files} waitForRun />)
-  expect(screen.queryByTitle('Web preview')).toBeNull()
-  rerender(<WebPreview entryPath="index.html" files={[{ ...files[0], content: '<h1>Edited</h1>' }]} waitForRun={false} />)
-  expect(screen.queryByTitle('Web preview')).toBeNull()
+  const connect = () => {
+    const posted: unknown[] = []
+    const port = { close: vi.fn(), postMessage: (message: unknown) => posted.push(message), start: vi.fn(), onmessage: null } as unknown as MessagePort
+    const frame = screen.getByTitle('Web preview') as HTMLIFrameElement
+    act(() => window.dispatchEvent(new MessageEvent('message', { data: { source: 'hafa-code-preview-connect' }, source: frame.contentWindow, ports: [port] })))
+    return { posted, loaded: () => act(() => port.onmessage?.(new MessageEvent('message', { data: { source: 'hafa-code-preview-loaded' } }))) }
+  }
 
-  act(() => screen.getByRole('button', { name: 'Run' }).click())
-  const frame = screen.getByTitle('Web preview') as HTMLIFrameElement
-  act(() => window.dispatchEvent(new MessageEvent('message', { data: { source: 'hafa-code-preview-connect' }, source: frame.contentWindow, ports: [port] })))
-  expect(posted).toEqual([{ source: 'hafa-code-preview-update', html: expect.stringContaining('Edited') }])
-  expect(screen.getByRole('button', { name: 'Refresh' })).toBeTruthy()
+  it('waits for Run on the next visit, says what to check, and sends the page only then', () => {
+    render(<WebPreview projectId="p" entryPath="index.html" files={files} />)
+    connect()
+    // The tab was closed here, with no more code of ours run.
+    cleanup()
+    const { rerender } = render(<WebPreview projectId="p" entryPath="index.html" files={files} />)
+    expect(screen.queryByTitle('Web preview')).toBeNull()
+    expect(screen.getByText('Check your loops, then press Run.')).toBeTruthy()
+    rerender(<WebPreview projectId="p" entryPath="index.html" files={[{ ...files[0], content: '<h1>Edited</h1>' }]} />)
+    expect(screen.queryByTitle('Web preview')).toBeNull()
+
+    act(() => screen.getByRole('button', { name: 'Run' }).click())
+    const { posted, loaded } = connect()
+    expect(posted).toEqual([{ source: 'hafa-code-preview-update', html: expect.stringContaining('Edited') }])
+    expect(previewIsUnfinished('p')).toBe(true)
+    loaded()
+    expect(previewIsUnfinished('p')).toBe(false)
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeTruthy()
+  })
+
+  it('is noted before the page is sent, and again on Refresh', () => {
+    render(<WebPreview projectId="p" entryPath="index.html" files={files} />)
+    expect(previewIsUnfinished('p')).toBe(false)
+    const { loaded } = connect()
+    loaded()
+    act(() => screen.getByRole('button', { name: 'Refresh' }).click())
+    expect(previewIsUnfinished('p')).toBe(true)
+    expect(previewIsUnfinished('another')).toBe(false)
+  })
+
+  it('is forgotten under both IDs when the project got a new one meanwhile', () => {
+    const { rerender } = render(<WebPreview projectId="local" entryPath="index.html" files={files} />)
+    const { loaded } = connect()
+    copyPreviewNote('local', '12')
+    rerender(<WebPreview projectId="12" entryPath="index.html" files={files} />)
+    loaded()
+    expect(localStorage.getItem('hafa-code-unfinished-previews-v1')).toBeNull()
+  })
+
+  it('opens as usual when storage is blocked', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('Blocked', 'SecurityError') })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Blocked', 'SecurityError') })
+    render(<WebPreview projectId="p" entryPath="index.html" files={files} />)
+    const { loaded } = connect()
+    expect(previewIsUnfinished('p')).toBe(true)
+    loaded()
+    expect(previewIsUnfinished('p')).toBe(false)
+  })
 })

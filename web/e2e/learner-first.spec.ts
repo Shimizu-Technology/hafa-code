@@ -283,7 +283,7 @@ test('a route that never ended waits for Run in the editor, also after a reload'
   for (const reload of [true, false]) {
     await expect(page.locator('.monaco-editor .view-lines')).toHaveText(/while/)
     await page.getByRole('button', { name: 'Open preview' }).click()
-    await expect(page.getByText('Press Run to start your page.')).toBeVisible()
+    await expect(page.getByText('Check your loops, then press Run.')).toBeVisible()
     await expect(page.locator('iframe[title="Web preview"]')).toHaveCount(0)
     if (reload) {
       await page.reload()
