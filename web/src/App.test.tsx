@@ -17,6 +17,7 @@ import { createWorkspaceBackup, serializeWorkspaceBackup } from './lib/workspace
 import { buildStarterLink } from './lib/starterLinks'
 import { decodeHintHandoff } from './test/hintHandoff'
 import { resetLessonLinksCache } from './lib/lessonLinks'
+import { rememberRemoval } from './lib/removedProjects'
 
 const editorHarness = vi.hoisted(() => ({ onChange: undefined as undefined | ((value: string) => void) }))
 
@@ -87,6 +88,13 @@ async function openSettings(user: ReturnType<typeof userEvent.setup>) {
 
 function storedLibrary() {
   return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as ProjectLibrary
+}
+
+/** Saves as another signed-out tab does: it has taken in everything saved so far. */
+function saveInAnotherTab(change: (library: ProjectLibrary) => ProjectLibrary) {
+  const list = storedLibrary() as ProjectLibrary & { tabs?: Record<string, number> }
+  const newValue = JSON.stringify({ ...change(list), tabs: { ...list.tabs, other: (list.tabs?.other ?? 0) + 1 } })
+  localStorage.setItem(STORAGE_KEY, newValue)
 }
 
 describe('App language guide practice projects', () => {
@@ -184,9 +192,12 @@ describe('App language guide practice projects', () => {
   })
 
   describe('the front page and the workspace behind it', () => {
+    beforeEach(() => { authHarness.value = { ...authHarness.value, isLoading: false } })
     afterEach(() => window.history.replaceState(null, '', '/'))
 
-    it.each(['New Python project', 'Open a new Ruby project', 'Fix this one yourself', 'Open editor', 'Open practice'])('keeps work saved by another tab when "%s" is pressed', async (button) => {
+    it.each(['New Python project', 'Open a new Ruby project', 'Fix this one yourself', 'Open editor', 'Open practice'].flatMap((button) => [
+      [button, 'a tab', true], [button, 'a tab on an older version of the site', false],
+    ] as const))('when "%s" is pressed, keeps work saved by %s', async (button, _name, merges) => {
       const user = userEvent.setup()
       render(<App />)
       await screen.findByRole('heading', { name: /Watch it go/ })
@@ -197,7 +208,9 @@ describe('App language guide practice projects', () => {
       const later = new Date(Date.now() + 1_000).toISOString()
       const mine = { ...createProject('python', 'Made in the other tab'), files: [{ path: 'main.py', language: 'python' as const, content: 'print("mine")' }] }
       const edited = { ...starter, files: [{ ...starter.files[0], content: '# edited there' }], updatedAt: later }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: mine.id, projects: [mine, edited] }))
+      const theirs = { activeProjectId: mine.id, projects: [mine, edited] }
+      if (merges) saveInAnotherTab(() => theirs)
+      else localStorage.setItem(STORAGE_KEY, JSON.stringify(theirs))
 
       await user.click(screen.getByRole('button', { name: button }))
       act(() => editorHarness.onChange?.('# typed here afterwards'))
@@ -283,7 +296,7 @@ describe('App language guide practice projects', () => {
         window.history.replaceState(null, '', '/?lang=python')
         render(<App />)
         const other = createProject('javascript', 'Made in the other tab')
-        editElsewhere(({ projects }) => ({ activeProjectId: other.id, projects: [other, ...projects] }))
+        saveInAnotherTab(({ projects }) => ({ activeProjectId: other.id, projects: [other, ...projects] }))
         comeBack()
         act(() => editorHarness.onChange?.('# after Back'))
         expect(storedLibrary().projects.map(({ title }) => title)).toEqual(['Made in the other tab', 'Python Playground'])
@@ -317,6 +330,91 @@ describe('App language guide practice projects', () => {
         act(() => editorHarness.onChange?.('# after Back'))
         expect(storedLibrary().projects.map(({ title }) => title)).toEqual(['Python Playground'])
       })
+    })
+
+    describe('while another signed-out tab is open', () => {
+      const heard = async () => {
+        window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }))
+        await act(() => new Promise((resolve) => { window.setTimeout(resolve, 130) }))
+      }
+      const openPython = () => {
+        window.history.replaceState(null, '', '/?lang=python')
+        render(<App />)
+      }
+      const saves = () => vi.spyOn(Storage.prototype, 'setItem').mock.calls.filter(([key]) => key === STORAGE_KEY).length
+
+      it('shows its new project at once, keeps this one open, and saves nothing for it', async () => {
+        openPython()
+        const other = createProject('javascript', 'Made in the other tab')
+        saveInAnotherTab(({ projects }) => ({ activeProjectId: other.id, projects: [other, ...projects] }))
+        const before = saves()
+        await heard()
+        expect(document.querySelector('.sidebar-content')?.textContent).toContain('Made in the other tab')
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Python Playground')
+        expect(saves()).toBe(before)
+      })
+
+      it('says so when the open project was deleted there, and opens another one', async () => {
+        const [open, left] = [createProject('python', 'Goes away'), createProject('ruby', 'Stays')]
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: open.id, projects: [open, left] }))
+        render(<App />)
+        rememberRemoval(open)
+        saveInAnotherTab(() => ({ activeProjectId: left.id, projects: [left] }))
+        await heard()
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Stays')
+        expect(screen.getByText('“Goes away” was deleted in another tab.')).toBeTruthy()
+        act(() => editorHarness.onChange?.('# typed'))
+        expect(storedLibrary().projects.map(({ title }) => title)).toEqual(['Stays'])
+      })
+
+      it('deletes for good', async () => {
+        const [open, left] = [createProject('python', 'Goes away'), createProject('ruby', 'Stays')]
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: open.id, projects: [open, left] }))
+        render(<App />)
+        const user = userEvent.setup()
+        await user.click(within(await openProjectMenu(user)).getByRole('button', { name: /Delete/ }))
+        await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: /Delete/ }))
+        // A tab that had not heard writes it back.
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: open.id, projects: [open, left] }))
+        await heard()
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Stays')
+        expect(document.querySelector('.sidebar-content')?.textContent).not.toContain('Goes away')
+      })
+
+      it('puts back work that a tab on an older version of the site overwrote, once that tab is quiet', async () => {
+        openPython()
+        const [project] = storedLibrary().projects
+        act(() => editorHarness.onChange?.('# mine'))
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: 'x', projects: [{ ...project, id: 'x', title: 'Old tab' }] }))
+        await heard()
+        expect(storedLibrary().projects.map(({ title }) => title)).toEqual(['Old tab'])
+        await waitFor(() => expect(storedLibrary().projects.map(({ title }) => title).sort()).toEqual(['Old tab', 'Python Playground']), { timeout: 2_000 })
+        expect(storedLibrary().activeProjectId).toBe('x')
+        // Until this tab is loaded again it does not show a project it cannot tell the owner of.
+        expect(document.querySelector('.sidebar-content')?.textContent).not.toContain('Old tab')
+      })
+
+      it('puts it back before the page goes away', () => {
+        openPython()
+        act(() => editorHarness.onChange?.('# mine'))
+        const old = createProject('ruby', 'Old tab')
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: old.id, projects: [old] }))
+        window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }))
+        act(() => { window.dispatchEvent(new Event('pagehide')) })
+        expect(storedLibrary().projects.map(({ files }) => files[0].content)).toContain('# mine')
+      })
+    })
+
+    it('opens the same front page program once, also when Back brings the page back', async () => {
+      vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+      const user = userEvent.setup()
+      render(<App />)
+      const again = createProject('python', 'Fix the miles')
+      const open = await screen.findByRole('button', { name: 'Fix this one yourself' })
+      saveInAnotherTab(({ activeProjectId, projects }) => ({ activeProjectId, projects: [{ ...again, files: [{ path: 'main.py', language: 'python', content: "# Miles to Malesso'\nmiles = 10 + 15 + 4\nprint(mils)\n" }] }, ...projects] }))
+      await user.click(open)
+      expect(storedLibrary().projects.filter(({ title }) => title.startsWith('Fix the miles'))).toHaveLength(1)
+      expect(storedLibrary().activeProjectId).toBe(again.id)
     })
 
     it('lets a link to work win over About', async () => {
@@ -382,6 +480,23 @@ describe('App language guide practice projects', () => {
     const bar = screen.getByRole('region', { name: 'Lesson' })
     expect(within(bar).getByRole('link', { name: /Back to your lesson/ }).getAttribute('href')).toBe('https://learn.codeschoolofguam.com/lessons/42')
     expect(JSON.parse(localStorage.getItem('hafa-code-lesson-links-v1')!).starters).toEqual({ 'csg:lesson-2': lessonProject.id })
+  })
+
+  it('takes the first student’s cloud projects out of a tab that stayed open when another one signs in', async () => {
+    const student = (id: number) => ({ isSignedIn: true, isLoading: false, user: { id, email: `student${id}@example.com`, first_name: 'Student', last_name: String(id), full_name: `Student ${id}`, role: 'user' as const }, organizations: [], syncSession: vi.fn(), cloudAuth: TEST_CLOUD_AUTH })
+    const theirs = (id: string, owner: number, title: string): SavedProject => ({ ...createProject('python', title), id, owner: { id: owner, fullName: `Student ${owner}` }, lockVersion: 0 })
+    const getProjects = vi.spyOn(api, 'getProjects').mockResolvedValue({ data: [theirs('11', 1, 'First student')], error: null })
+    vi.spyOn(api, 'getCheckpoints').mockResolvedValue({ data: [], error: null })
+    authHarness.value = student(1)
+    const open = render(<App />)
+    await waitFor(() => expect(storedLibrary().projects.map(({ title }) => title)).toContain('First student'))
+    getProjects.mockResolvedValue({ data: [], error: null })
+    authHarness.value = { ...student(1), isSignedIn: false, user: null }
+    open.rerender(<App />)
+    authHarness.value = student(2)
+    open.rerender(<App />)
+    await waitFor(() => expect(storedLibrary().projects.map(({ title }) => title)).not.toContain('First student'))
+    expect(document.querySelector('.sidebar-content')?.textContent).not.toContain('First student')
   })
 
   it('does not claim an unconfirmed cloud save when local storage is unavailable', async () => {

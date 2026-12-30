@@ -38,13 +38,11 @@ import {
   projectExportFormat,
   projectExportLabel,
   uniqueProjectTitle,
+  PROJECT_LIBRARY_STORAGE_KEY,
   loadLocalCheckpoints,
   loadCheckpointLibrary,
   parseImportedProject,
-  readStoredLibrary,
-  saveProjectLibrary,
   snapshotToProject,
-  withStoredProjects,
   type ProjectLibrary,
 } from './lib/projectStorage'
 import { useAuthContext } from './contexts/AuthContext'
@@ -92,6 +90,8 @@ import {
 import type { RunnerOutcome } from './lib/runnerOutcome'
 import { projectInstanceKey, remapRunnerInstanceKey } from './lib/runnerIdentity'
 import { errorPlace, type ErrorCoachContext, type ErrorPlace } from './lib/errorCoach'
+import { forgetRemoval, readRemovals, rememberRemoval } from './lib/removedProjects'
+import { createTabLibrary, withTypedSince, type SyncResult } from './lib/tabLibrary'
 import {
   clearProjectPendingCloudSync,
   markProjectPendingCloudSync,
@@ -155,6 +155,9 @@ import {
 } from './lib/workspaceBackup'
 
 type CloudSaveStatus = 'pending' | 'saving' | 'saved' | 'offline' | 'failed' | 'conflict'
+
+/** Long enough for a tab that is being typed in to go quiet, so putting work back never crosses a letter there. */
+const PUT_BACK_DELAY_MS = 1_000
 
 const versionKey = (project: SavedProject) => `${project.id}@${project.lockVersion}`
 const CLOUD_SAVE_RETRY_DELAYS = [1_500, 3_000, 6_000]
@@ -246,9 +249,15 @@ export default function App() {
   const suppressNextCloudLoadNoticeRef = useRef(false)
   const acceptingInvitationTokenRef = useRef<string | null>(null)
   const libraryRef = useRef(library)
-  const [storedOnArrival] = useState(readStoredLibrary)
-  // The library as this tab last read it from storage or wrote it there.
-  const savedLibraryRef = useRef(storedOnArrival)
+  const [tabLibrary] = useState(() => createTabLibrary())
+  // The library that storage is known to hold, and the one this tab took from other tabs without a change of its own.
+  const savedLibraryRef = useRef<ProjectLibrary | null>(null)
+  const settledLibraryRef = useRef<ProjectLibrary | null>(null)
+  const putBackTimerRef = useRef(0)
+  const accountModeRef = useRef<'account' | 'waiting' | 'guest' | null>(null)
+  const conflictCopiesRef = useRef(new Map<string, string>())
+  // Goes up when another tab has saved.
+  const [storageChanges, setStorageChanges] = useState(0)
   // The last cloud restore, and how many of them the page shows. Letters typed before it was shown are not kept.
   const restoreRef = useRef({ projectId: '', count: 0 })
   const [textRevision, setTextRevision] = useState(0)
@@ -567,6 +576,7 @@ export default function App() {
     const savedProject = res.data
     if (savedProject.id !== projectId) {
       replacedProjectIdsRef.current.set(projectId, savedProject.id)
+      rememberRemoval(projectToSave, savedProject.id)
       setRunnerInstanceKeys((current) => remapRunnerInstanceKey(current, projectId, savedProject.id))
       if (lastRunRef.current?.projectId === projectId) lastRunRef.current = { ...lastRunRef.current, projectId: savedProject.id }
       if (runStartRef.current?.projectId === projectId) runStartRef.current = { ...runStartRef.current, projectId: savedProject.id }
@@ -646,38 +656,95 @@ export default function App() {
     setActivePath(fallback.files[0].path)
   }
 
+  /** Shows what a look at storage changed, and says so when it touched this tab's own work. */
+  const takeSyncResult = useCallback((before: ProjectLibrary, { library: next, copies, removed, saved, behind }: SyncResult) => {
+    settledLibraryRef.current = saved || !behind ? next : null
+    if (saved) savedLibraryRef.current = next
+    if (next === before) return
+    libraryRef.current = next
+    setLibrary((current) => current === before ? next : withTypedSince(next, before, current, copies))
+    if (next.activeProjectId !== before.activeProjectId) clearPendingPracticeCheck()
+    copies.forEach((copyId, projectId) => {
+      conflictCopiesRef.current.set(projectId, copyId)
+      preservePracticeConflictLinks(projectId, copyId, projectId)
+    })
+    // The copy takes over the open editor and its running program.
+    if (copies.size > 0) setRunnerInstanceKeys((current) => [...copies].reduce((keys, [projectId, copyId]) => remapRunnerInstanceKey(keys, projectId, copyId), current))
+    const open = removed.find(({ id }) => id === before.activeProjectId)
+    if (copies.size > 0) setNotice('Another tab changed the same project. Your version is safe in a new Conflict Copy.')
+    else if (open) {
+      const inAccount = isCloudProjectId(open.id) || readRemovals()[open.id]?.movedTo
+      setNotice(inAccount ? `“${open.title}” is in an account now. Sign in to open it.` : `“${open.title}” was deleted in another tab.`)
+    }
+  }, [clearPendingPracticeCheck])
+
+  const putBackWork = useCallback(() => {
+    window.clearTimeout(putBackTimerRef.current)
+    putBackTimerRef.current = 0
+    const before = libraryRef.current
+    takeSyncResult(before, tabLibrary.putBack(before))
+  }, [tabLibrary, takeSyncResult])
+
+  /** Brings in what other tabs have saved, before the caller changes the list. */
+  const takeStoredProjects = useCallback(() => {
+    const before = libraryRef.current
+    takeSyncResult(before, { ...tabLibrary.merge(before), saved: false, behind: true })
+  }, [tabLibrary, takeSyncResult])
+
+  /** Saves the library, and says whether another tab's save still has to be put right. */
+  const saveLibrary = useCallback((current: ProjectLibrary) => {
+    const mode = isSignedIn ? 'account' : authLoading ? 'waiting' : 'guest'
+    const previousMode = accountModeRef.current
+    accountModeRef.current = mode
+    // Signed in, the cloud settles what tabs do.
+    if (mode !== 'guest') {
+      const saved = tabLibrary.saveForAccount(current, mode === 'account' ? user?.id ?? true : undefined)
+      if (saved) savedLibraryRef.current = current
+      setLocalBackupAvailable(saved)
+      return false
+    }
+    if (previousMode !== 'guest') tabLibrary.signedOut(current, previousMode === 'account')
+    const hasNews = previousMode !== 'guest' || current !== settledLibraryRef.current
+    const result = tabLibrary.sync(current, hasNews)
+    takeSyncResult(current, result)
+    if (hasNews || result.copies.size > 0) setLocalBackupAvailable(result.saved)
+    return result.behind
+  }, [authLoading, isSignedIn, tabLibrary, takeSyncResult, user?.id])
+
   useEffect(() => {
     libraryRef.current = library
     if (skipRestorePersistenceRef.current.library) {
       skipRestorePersistenceRef.current.library = false
-      return
+      tabLibrary.wroteElsewhere(library)
+      if (isSignedIn) return
     }
-    const saved = saveProjectLibrary(library)
-    if (saved) savedLibraryRef.current = library
-    setLocalBackupAvailable(saved)
-  }, [library])
+    if (!saveLibrary(library)) return
+    // A tab that does not merge first overwrote this one's work. Put it back once that tab is quiet.
+    putBackTimerRef.current = window.setTimeout(putBackWork, PUT_BACK_DELAY_MS)
+    return () => window.clearTimeout(putBackTimerRef.current)
+  }, [isSignedIn, library, putBackWork, saveLibrary, storageChanges, tabLibrary])
 
-  /** Brings in what other tabs have saved since this one last looked. For signed-out work; the cloud settles the rest. */
-  const takeStoredProjects = useCallback(() => {
-    const { library: next, copies } = withStoredProjects(libraryRef.current, savedLibraryRef.current)
-    if (next === libraryRef.current) return
-    if (copies.has(libraryRef.current.activeProjectId)) clearPendingPracticeCheck()
-    libraryRef.current = next
-    setLibrary(next)
-    if (copies.size === 0) return
-    copies.forEach((copyId, projectId) => { preservePracticeConflictLinks(projectId, copyId, projectId) })
-    // The copy takes over the open editor and its running program.
-    setRunnerInstanceKeys((current) => [...copies].reduce((keys, [projectId, copyId]) => remapRunnerInstanceKey(keys, projectId, copyId), current))
-    setNotice('Another tab changed the same project. Your version is safe in a new Conflict Copy.')
-  }, [clearPendingPracticeCheck])
-
-  // Browser Back can bring this page back from memory exactly as it was, with a library that is out of date.
+  // Signed out, this tab looks again when another one has saved, and when browser Back brings it back from memory.
   useEffect(() => {
     if (isSignedIn) return undefined
-    const refresh = (event: PageTransitionEvent) => { if (event.persisted) takeStoredProjects() }
-    window.addEventListener('pageshow', refresh)
-    return () => window.removeEventListener('pageshow', refresh)
-  }, [isSignedIn, takeStoredProjects])
+    let timer = 0
+    const look = () => { timer = 0; setStorageChanges((count) => count + 1) }
+    const heard = (event: StorageEvent) => {
+      if (event.key === PROJECT_LIBRARY_STORAGE_KEY) timer ||= window.setTimeout(look, 100)
+    }
+    const shown = (event: PageTransitionEvent) => { if (event.persisted) look() }
+    // The last chance to save what another tab has just overwritten.
+    const leaving = () => { if (timer || putBackTimerRef.current) putBackWork() }
+    window.addEventListener('storage', heard)
+    window.addEventListener('pageshow', shown)
+    window.addEventListener('pagehide', leaving)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('storage', heard)
+      window.removeEventListener('pageshow', shown)
+      window.removeEventListener('pagehide', leaving)
+    }
+  }, [isSignedIn, putBackWork])
 
   useEffect(() => () => {
     clearPracticeCheckWatchdog()
@@ -1010,7 +1077,11 @@ export default function App() {
     if (!isSignedIn) takeStoredProjects()
     if (welcomeVisible && !workspaceArchived) {
       const { activeProjectId, projects } = libraryRef.current
-      libraryRef.current = { activeProjectId, projects: projects.filter((candidate) => !isUnclaimedStarter(candidate, initial.library)) }
+      libraryRef.current = { activeProjectId, projects: projects.filter((candidate) => {
+        const unclaimed = isUnclaimedStarter(candidate, initial.library)
+        if (unclaimed) rememberRemoval(candidate)
+        return !unclaimed
+      }) }
       setLibrary(libraryRef.current)
     }
     forgetFrontPage()
@@ -1028,20 +1099,17 @@ export default function App() {
   /** Opens a program from the front page as the learner's own project, like a guide example. */
   const openDoorProject = ({ title, kind, files, entryPath, openPath }: DoorProject) => {
     leaveFrontDoor()
-    const next: SavedProject = {
-      ...createProject(kind, uniqueProjectTitle(title, libraryRef.current.projects)),
-      visibility: 'private',
-      entryPath,
-      files,
-    }
+    const made: SavedProject = { ...createProject(kind, title), visibility: 'private', entryPath, files }
+    // Browser Back can bring this page back after the same program was opened once: that copy opens again.
+    const { project: next, reused } = addImportedProject(libraryRef.current, made)
     clearPendingPracticeCheck()
     setReviewProject(null)
     setActiveOrganizationId(null)
-    setLibrary((current) => ({ activeProjectId: next.id, projects: [next, ...current.projects] }))
+    setLibrary((current) => ({ activeProjectId: next.id, projects: reused ? current.projects : [next, ...current.projects] }))
     setActivePath(openPath)
     setShowArchived(false)
     changeMobileTab('code')
-    setNotice(`${next.title} created.`)
+    setNotice(reused ? `${next.title} is open.` : `${next.title} created.`)
   }
 
   const tryGuideExample = (topic: LanguageGuideTopic, kind: ProjectKind) => {
@@ -1406,6 +1474,8 @@ export default function App() {
       setNotice('Keep at least one project in the library.')
       return
     }
+    const target = library.projects.find((candidate) => candidate.id === projectId)
+    if (target && !isCloudProjectId(projectId)) rememberRemoval(target)
     const remaining = library.projects.filter((candidate) => candidate.id !== projectId)
     if (projectId === library.activeProjectId) {
       activateFallbackProject(remaining)
@@ -1629,11 +1699,14 @@ export default function App() {
       const projectId = has(conflictCopyId) ? conflictCopyId : has(project.id) ? project.id : replacedProjectIdsRef.current.get(project.id)
       // Text from elsewhere (a restored checkpoint, for one) that the editor had not shown yet wins
       // over a letter typed on the text it replaced.
-      const file = current.projects.find((candidate) => candidate.id === projectId)?.files.find((candidate) => candidate.path === activeFile.path)
-      if (file?.content !== basedOn) return current
+      const textIn = (id: string | undefined) => current.projects.find((candidate) => candidate.id === id)?.files.find((candidate) => candidate.path === activeFile.path)?.content
+      // A letter typed just as this project's text moved to a Conflict Copy follows it there.
+      const copyId = conflictCopiesRef.current.get(project.id)
+      const targetId = textIn(projectId) !== basedOn && textIn(copyId) === basedOn ? copyId : projectId
+      if (textIn(targetId) !== basedOn) return current
       return {
         ...current,
-        projects: current.projects.map((candidate) => candidate.id === projectId
+        projects: current.projects.map((candidate) => candidate.id === targetId
           ? {
               ...candidate,
               files: candidate.files.map((file) => file.path === activeFile.path ? { ...file, content } : file),
@@ -2033,6 +2106,7 @@ export default function App() {
     if (!file) return
     try {
       const backup = parseWorkspaceBackup(await file.text())
+      if (!isSignedIn) takeStoredProjects()
       const nextLibrary = mergeWorkspaceLibraries(libraryRef.current, backup.data.library)
       const nextCheckpoints = mergeCheckpointLibraries(loadCheckpointLibrary(), backup.data.checkpoints)
       const nextPracticeProgress = mergePracticeProgress(loadPracticeProgress(), backup.data.practiceProgress)
@@ -2048,6 +2122,7 @@ export default function App() {
         colorMode: backup.data.preferences.colorMode,
       })
       if (localRestoreAvailable) savedLibraryRef.current = nextLibrary
+      forgetRemoval(...nextLibrary.projects.map(({ id }) => id))
       setLocalBackupAvailable(localRestoreAvailable)
       skipRestorePersistenceRef.current.library = true
       skipRestorePersistenceRef.current.theme = themePreference !== backup.data.preferences.theme
@@ -2070,6 +2145,26 @@ export default function App() {
       if (workspaceRestoreInputRef.current) workspaceRestoreInputRef.current.value = ''
     }
   }
+
+  // Another student signed in while this tab stayed open. The first one's cloud projects leave it.
+  const lastUserIdRef = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (!isSignedIn || user?.id === undefined) return
+    const switched = lastUserIdRef.current !== undefined && lastUserIdRef.current !== user.id
+    lastUserIdRef.current = user.id
+    if (!switched) return
+    const pendingIds = pendingCloudProjectIds()
+    queueMicrotask(() => {
+      setReviewProject(null)
+      setLibrary((current) => {
+        const projects = current.projects.filter(({ id, owner }) => !isCloudProjectId(id) || !owner || owner.id === user.id || pendingIds.has(id))
+        if (projects.length === 0) projects.push(createProject('ruby'))
+        const active = projects.find(({ id }) => id === current.activeProjectId) ?? projects[0]
+        return { activeProjectId: active.id, projects }
+      })
+      setHasLoadedCloudProjects(false)
+    })
+  }, [isSignedIn, user?.id])
 
   // Signing in opens the learner's own work, and that browser goes straight there from then on.
   useEffect(() => {

@@ -19,6 +19,7 @@ import {
   uniqueProjectTitle,
   type ProjectLibrary,
 } from './projectStorage'
+import { isCloudProjectId } from './cloudProjectId'
 import { pendingCloudProjectIds } from './cloudSyncStorage'
 import { allowDevReturnOrigins, loadLessonLinks, projectIdForStarter, recordLessonLink, saveLessonLinks } from './lessonLinks'
 import { PROJECT_LINK_MAX_LENGTH, parseReturnUrl, parseStarterKey, sanitizeReturnLabel, type LessonReturn } from './starterLinks'
@@ -318,9 +319,7 @@ export function loadInitialLibraryWithSharedProject(): InitialWorkspace {
   return withVisit({ library, notice: '', openCode: false })
 }
 
-export function isCloudProjectId(id: string) {
-  return /^\d+$/.test(id)
-}
+export { isCloudProjectId }
 
 export function isArchived(project: SavedProject) {
   return Boolean(project.archivedAt)
