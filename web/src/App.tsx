@@ -1519,13 +1519,17 @@ export default function App() {
     if (normalized !== project.title) renameProject(normalized)
   }
 
-  const updateActiveFile = (content: string) => {
+  const updateActiveFile = (content: string, basedOn: string) => {
     if (!canEditProject) return
     const updatedAt = new Date().toISOString()
     setLibrary((current) => {
       const projectId = current.projects.some((candidate) => candidate.id === project.id)
         ? project.id
         : replacedProjectIdsRef.current.get(project.id)
+      // Text from elsewhere (a restored checkpoint, for one) that the editor had not shown yet wins
+      // over a letter typed on the text it replaced.
+      const file = current.projects.find((candidate) => candidate.id === projectId)?.files.find((candidate) => candidate.path === activeFile.path)
+      if (file?.content !== basedOn) return current
       return {
         ...current,
         projects: current.projects.map((candidate) => candidate.id === projectId

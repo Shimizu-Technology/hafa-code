@@ -21,9 +21,9 @@ import { resetLessonLinksCache } from './lib/lessonLinks'
 const editorHarness = vi.hoisted(() => ({ onChange: undefined as undefined | ((value: string) => void) }))
 
 vi.mock('@monaco-editor/react', () => ({
-  default: ({ path, value, onChange }: { path?: string; value?: string; onChange?: (value: string) => void }) => {
+  default: ({ path, defaultValue, onChange }: { path?: string; defaultValue?: string; onChange?: (value: string) => void }) => {
     editorHarness.onChange = onChange
-    return <textarea aria-label="Code editor" data-document={path} value={value ?? ''} onChange={(event) => onChange?.(event.target.value)} />
+    return <textarea aria-label="Code editor" data-document={path} value={defaultValue ?? ''} onChange={(event) => onChange?.(event.target.value)} />
   },
 }))
 
