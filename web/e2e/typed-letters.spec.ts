@@ -294,7 +294,9 @@ test('text from elsewhere still shows at once, also while the learner is typing'
   await openEditor(page)
   await page.keyboard.press('ControlOrMeta+End')
   await slowDown(page, 6)
-  const typing = typeFast(page, ' 0123456789'.repeat(12))
+  // No two pieces are alike, so a letter missing anywhere after the restore shows.
+  const later = Array.from({ length: 33 }, (_, index) => ` ${index + 101}`).join('')
+  const typing = typeFast(page, later)
   release()
   await typing
   await expect.poll(() => editorText(page), SETTLES).toMatch(/^\/\/ checkpoint/)
@@ -302,7 +304,7 @@ test('text from elsewhere still shows at once, also while the learner is typing'
   expect(text).not.toContain('newer work')
   await expectText(page, text)
   // Every letter after the restore is there, in order.
-  expect(' 0123456789'.repeat(12).endsWith(text.slice('// checkpoint'.length))).toBe(true)
+  expect(later.endsWith(text.slice('// checkpoint'.length))).toBe(true)
   expect(text.length).toBeGreaterThan('// checkpoint'.length + 10)
   expect(errors).toEqual([])
 })
