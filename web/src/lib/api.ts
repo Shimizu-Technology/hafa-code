@@ -1,5 +1,6 @@
 import type { ProjectCheckpoint, ProjectFile, ProjectKind, ProjectSnapshot, ProjectVisibility, SavedProject } from './codeRunner'
-import { settleLateSave } from './accountLists'
+import { sameText, settleLateSave } from './accountLists'
+import { isCloudProjectId } from './cloudProjectId'
 import { normalizeProject } from './projectStorage'
 import { openWorkspace, readLastAccount } from './workspaceAccount'
 
@@ -192,12 +193,14 @@ async function fetchApi<T>(endpoint: string, { token: givenToken, late, ...optio
     ...(options.headers as Record<string, string>),
   }
 
+  let sent = false
   try {
     const token = givenToken !== undefined ? givenToken : getAuthToken ? await getAuthToken() : null
     if (isLate()) return nobodyWaits()
     if (token === undefined) return { data: null, error: 'Still checking who is signed in. Try again in a moment.', status: 0 }
     if (token) headers.Authorization = `Bearer ${token}`
 
+    sent = true
     const response = await fetch(`${API_BASE_URL}${endpoint}`, { ...options, headers })
     if (isLate()) {
       if (late && response.ok) late(await response.json())
@@ -206,24 +209,28 @@ async function fetchApi<T>(endpoint: string, { token: givenToken, late, ...optio
     if (!response.ok) {
       const errorBody = await response.json().catch(() => ({}))
       if (isLate()) return nobodyWaits()
+      // Something between here and the server gave up waiting. The server itself says what is wrong.
+      const isFromTheWay = [502, 503, 504].includes(response.status) && !errorBody.error && !errorBody.errors
       return {
         data: null,
         error: errorBody.error || (Array.isArray(errorBody.errors) ? errorBody.errors.join(', ') : null) || `Request failed with status ${response.status}`,
         status: response.status,
-        code: typeof errorBody.code === 'string' ? errorBody.code : null,
+        code: typeof errorBody.code === 'string' ? errorBody.code : isFromTheWay ? 'no_answer' : null,
         errorData: errorBody,
       }
     }
     if (response.status === 204) return { data: null, error: null, status: response.status }
-    const data = await response.json() as T
+    const data = await response.json().catch(() => null) as T | null
     if (isLate()) {
-      late?.(data)
+      if (data) late?.(data)
       return nobodyWaits()
     }
+    if (!data) return { data: null, error: 'The answer could not be read', status: 0, code: 'no_answer' }
     return { data, error: null, status: response.status }
   } catch (error) {
     if (isLate()) return nobodyWaits()
-    return { data: null, error: error instanceof Error ? error.message : 'Network error', status: 0 }
+    // Once it has gone out, the server may have done what was asked.
+    return { data: null, error: error instanceof Error ? error.message : 'Network error', status: 0, code: sent ? 'no_answer' : null }
   }
 }
 
@@ -252,11 +259,51 @@ function apiProjectToSavedProject(project: ApiProject): SavedProject {
   return normalized
 }
 
+/** Longer than a sleeping server needs to wake. */
+const ANSWER_LIMIT_MS = 60_000
+const NO_ANSWER = { data: null, error: "No answer came back, so we can't tell if this went through", status: 0, code: 'no_answer', conflictProject: null }
+
+/**
+ * Asks for a change to a project, and always answers: whoever waits holds back every other save of it.
+ * No answer, or one that cannot be read, says nothing about what the server did.
+ */
+async function changeProject(endpoint: string, options: RequestOptions) {
+  const workspace = openWorkspace()
+  const request = new AbortController()
+  let timer = 0
+  const limit = new Promise<typeof NO_ANSWER>((resolve) => {
+    timer = window.setTimeout(() => {
+      // Nobody waits any more, and a late answer still settles that account's stored copy.
+      if (openWorkspace() !== workspace) return
+      resolve(NO_ANSWER)
+      request.abort()
+    }, ANSWER_LIMIT_MS)
+  })
+  const answer = async () => {
+    const res = await fetchApi<{ project: ApiProject }>(endpoint, { ...options, signal: request.signal })
+    const { error, status, code = null } = res
+    try {
+      if (code === 'no_answer') return NO_ANSWER
+      if (error) return { data: null, error, status, code, conflictProject: code === 'project_conflict' && res.errorData?.project ? apiProjectToSavedProject(res.errorData.project as ApiProject) : null }
+      return res.data ? { data: apiProjectToSavedProject(res.data.project), error: null, status, code: null, conflictProject: null } : NO_ANSWER
+    } catch {
+      return NO_ANSWER
+    }
+  }
+  try {
+    return await Promise.race([answer(), limit])
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
 /** For a save that is answered when its account's workspace has closed. */
 function settlesLate(sent: SavedProject) {
   const { account } = openWorkspace()
   return (data: unknown) => {
-    if (account) settleLateSave(account.id, sent, apiProjectToSavedProject((data as { project: ApiProject }).project), readLastAccount()?.id ?? null)
+    const saved = apiProjectToSavedProject((data as { project: ApiProject }).project)
+    // An earlier text of a new project: the newer one stays unsent, and goes out when its account is open again.
+    if (account && (isCloudProjectId(sent.id) || sameText(saved, sent))) settleLateSave(account.id, sent, saved, readLastAccount()?.id ?? null)
   }
 }
 
@@ -415,9 +462,9 @@ export const api = {
     const res = await fetchApi<{ invitation: CloudOrgInvitation }>(`/api/v1/invitations/${encodeURIComponent(token)}`)
     return res.error ? { data: null, error: res.error } : { data: res.data?.invitation ?? null, error: null }
   },
-  acceptInvitation: async (token: string) => {
+  acceptInvitation: async (token: string): Promise<ApiResponse<CloudOrganization>> => {
     const res = await fetchApi<{ organization: CloudOrganization }>(`/api/v1/invitations/${encodeURIComponent(token)}/accept`, { method: 'POST' })
-    return res.error ? { data: null, error: res.error } : { data: res.data?.organization ?? null, error: null }
+    return { ...res, data: res.data?.organization ?? null }
   },
   getProjects: async (organizationId?: string | null, options: { ownedOnly?: boolean } = {}) => {
     const projects: SavedProject[] = []
@@ -467,38 +514,21 @@ export const api = {
 
     return { data: projects, error: null }
   },
-  createProject: async (project: SavedProject) => {
-    const res = await fetchApi<{ project: ApiProject }>('/api/v1/projects', {
-      method: 'POST',
-      body: JSON.stringify(savedProjectPayload(project)),
-      late: settlesLate(project),
-    })
-    return res.error
-      ? { data: null, error: res.error, status: res.status, code: res.code, conflictProject: null }
-      : { data: res.data ? apiProjectToSavedProject(res.data.project) : null, error: null, status: res.status, code: null, conflictProject: null }
-  },
-  updateProject: async (project: SavedProject) => {
-    const res = await fetchApi<{ project: ApiProject }>(`/api/v1/projects/${project.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(savedProjectPayload(project)),
-      late: settlesLate(project),
-    })
-    const conflictProject = res.code === 'project_conflict' && res.errorData?.project
-      ? apiProjectToSavedProject(res.errorData.project as ApiProject)
-      : null
-    return res.error
-      ? { data: null, error: res.error, status: res.status, code: res.code, conflictProject }
-      : { data: res.data ? apiProjectToSavedProject(res.data.project) : null, error: null, status: res.status, code: null, conflictProject: null }
-  },
-  duplicateProject: async (projectId: string, organizationId: string | null) => {
-    const res = await fetchApi<{ project: ApiProject }>(`/api/v1/projects/${projectId}/duplicate`, {
-      method: 'POST',
-      body: JSON.stringify({ organization_id: organizationId }),
-    })
-    return res.error
-      ? { data: null, error: res.error }
-      : { data: res.data ? apiProjectToSavedProject(res.data.project) : null, error: null }
-  },
+  /** Asked again with the same key, the server answers 200 with the project it made before, whatever its text is now. */
+  createProject: (project: SavedProject, key = project.id) => changeProject('/api/v1/projects', {
+    method: 'POST',
+    body: JSON.stringify({ ...savedProjectPayload(project), client_key: key }),
+    late: settlesLate(project),
+  }),
+  updateProject: (project: SavedProject) => changeProject(`/api/v1/projects/${project.id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(savedProjectPayload(project)),
+    late: settlesLate(project),
+  }),
+  duplicateProject: (projectId: string, organizationId: string | null, key: string) => changeProject(`/api/v1/projects/${projectId}/duplicate`, {
+    method: 'POST',
+    body: JSON.stringify({ organization_id: organizationId, client_key: key }),
+  }),
   getProjectComments: async (projectId: string) => {
     const res = await fetchApi<{ comments: CloudProjectComment[]; unread_count: number }>(`/api/v1/projects/${projectId}/comments`)
     return res.error
@@ -520,15 +550,9 @@ export const api = {
     return res.error ? { data: null, error: res.error } : { data: res.data?.comment ?? null, error: null }
   },
   markProjectCommentsRead: (projectId: string) => fetchApi<null>(`/api/v1/projects/${projectId}/comments/mark_read`, { method: 'POST' }),
-  archiveProject: async (id: string) => {
-    const res = await fetchApi<{ project: ApiProject }>(`/api/v1/projects/${id}/archive`, { method: 'PATCH' })
-    return res.error ? { data: null, error: res.error } : { data: res.data ? apiProjectToSavedProject(res.data.project) : null, error: null }
-  },
+  archiveProject: (id: string) => changeProject(`/api/v1/projects/${id}/archive`, { method: 'PATCH' }),
   deleteProject: (id: string) => fetchApi<null>(`/api/v1/projects/${id}`, { method: 'DELETE' }),
-  unarchiveProject: async (id: string) => {
-    const res = await fetchApi<{ project: ApiProject }>(`/api/v1/projects/${id}/unarchive`, { method: 'PATCH' })
-    return res.error ? { data: null, error: res.error } : { data: res.data ? apiProjectToSavedProject(res.data.project) : null, error: null }
-  },
+  unarchiveProject: (id: string) => changeProject(`/api/v1/projects/${id}/unarchive`, { method: 'PATCH' }),
   getCheckpoints: async (projectId: string) => {
     const res = await fetchApi<{ checkpoints: ApiCheckpoint[] }>(`/api/v1/projects/${projectId}/checkpoints`)
     return res.error ? { data: null, error: res.error } : { data: res.data?.checkpoints.map(apiCheckpointToProjectCheckpoint) ?? [], error: null }
@@ -538,12 +562,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ title }),
     })
-    return res.error ? { data: null, error: res.error } : { data: res.data ? apiCheckpointToProjectCheckpoint(res.data.checkpoint) : null, error: null }
+    if (res.code === 'no_answer' || !res.error && !res.data?.checkpoint) return NO_ANSWER
+    return res.data ? { data: apiCheckpointToProjectCheckpoint(res.data.checkpoint), error: null } : { data: null, error: res.error }
   },
-  restoreCheckpoint: async (projectId: string, checkpointId: string) => {
-    const res = await fetchApi<{ project: ApiProject; checkpoint: ApiCheckpoint }>(`/api/v1/projects/${projectId}/checkpoints/${checkpointId}/restore`, { method: 'POST' })
-    return res.error ? { data: null, error: res.error } : { data: res.data ? apiProjectToSavedProject(res.data.project) : null, error: null }
-  },
+  restoreCheckpoint: (projectId: string, checkpointId: string) => changeProject(`/api/v1/projects/${projectId}/checkpoints/${checkpointId}/restore`, { method: 'POST' }),
   createShare: async (project: SavedProject) => {
     const res = await fetchApi<{ share: ApiShare }>('/api/v1/shares', {
       method: 'POST',

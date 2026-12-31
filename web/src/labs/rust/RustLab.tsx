@@ -629,7 +629,8 @@ export function RustLab() {
           Rust compiler: rustc {TOOLCHAIN.rustcVersion} (MIT or Apache-2.0) with LLVM lld, built for WebAssembly by the{' '}
           <a href="https://github.com/oligamiq/rust_wasm" target="_blank" rel="noreferrer noopener">rust_wasm</a> and{' '}
           <a href="https://github.com/oligamiq/rubrc" target="_blank" rel="noreferrer noopener">rubrc</a> projects.
-          Edition 2021, standard library only; no crates. See THIRD_PARTY_NOTICES.md for licenses.
+          Edition 2021, standard library only; no crates. See the{' '}
+          <a href="https://github.com/Shimizu-Technology/hafa-code/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noreferrer noopener">licenses</a>.
         </span>
       </footer>
 

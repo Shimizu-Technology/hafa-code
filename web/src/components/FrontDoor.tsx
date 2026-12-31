@@ -37,6 +37,8 @@ export interface DoorProject {
 }
 
 type FrontDoorProps = {
+  /** Where new work goes. */
+  note: string
   account: ReactNode
   /** Someone with saved work came back to read this page. */
   returning: boolean
@@ -64,6 +66,8 @@ const START: VoyageReport = {
   detail: `The boat follows your code from Hagåtña. Can you get it to ${GOAL_NAME}?`,
 }
 
+const RUNNING: VoyageReport = { tone: 'idle', title: 'Running your code…', detail: ' ' }
+
 /** What beginners ask for first comes first; a language added later still shows up. */
 const DOOR_ORDER: readonly ProjectKind[] = ['python', 'javascript', 'java', 'web']
 const DOOR_KINDS = [...DOOR_ORDER, ...PROJECT_KINDS.filter((kind) => !DOOR_ORDER.includes(kind))]
@@ -77,7 +81,7 @@ const BUG_ERROR = "NameError: name 'mils' is not defined. Did you mean: 'miles'?
  * The first page a new visitor sees. Its picture is the output of the program beside it: the
  * code runs in the workspace's JavaScript runner and the boat goes where the calls say.
  */
-export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPractice, onOpenProject }: FrontDoorProps) {
+export function FrontDoor({ account, note, returning, onLeave, onNewProject, onOpenPractice, onOpenProject }: FrontDoorProps) {
   const [source, setSource] = useState(savedProgram)
   const [report, setReport] = useState<VoyageReport>(START)
   /** The program a report is about. Its fix and "Keep going" are for that text only. */
@@ -91,6 +95,8 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
   const sliderRef = useRef<HTMLInputElement>(null)
   const chartRef = useRef<GuamChartHandle>(null)
   const runCountRef = useRef(0)
+  /** JavaScript has loaded here once. It loads again after a program had to be cut short, only faster. */
+  const loadedRef = useRef(false)
   /** The program whose last run here ended by itself. */
   const finishedRef = useRef<string | null>(null)
   const { run, warm } = useQuickRun()
@@ -121,16 +127,23 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
     setHasRun(true)
     setPicked(null)
     setReplaced(null)
+    let waited = false
+    let started = false
     const slow = window.setTimeout(() => {
-      if (current()) setReport({ tone: 'idle', title: 'Getting JavaScript ready…', detail: 'Only the first run takes this long.' })
+      waited = true
+      if (current()) setReport(started ? RUNNING : { tone: 'idle', title: 'Getting JavaScript ready…', detail: loadedRef.current ? ' ' : 'Only the first run takes this long.' })
     }, 900)
-    const { stdout, stderr, limited, finished } = await run('route.js', sailProgram(source))
+    const { stdout, stderr, limited, finished } = await run('route.js', sailProgram(source), () => {
+      loadedRef.current = true
+      started = true
+      if (waited && current()) setReport(RUNNING)
+    })
     window.clearTimeout(slow)
     if (!current()) return
     const { legs, problem } = readSailCalls(stdout)
     if (finished && !stderr && !problem) finishedRef.current = source.trimEnd()
     const voyage = plotVoyage(legs)
-    setReport({ tone: 'idle', title: 'Running your code…', detail: legs.length ? `${legs.length} ${legs.length === 1 ? 'command' : 'commands'} for the boat.` : ' ' })
+    setReport({ ...RUNNING, detail: legs.length ? `${legs.length} ${legs.length === 1 ? 'command' : 'commands'} for the boat.` : ' ' })
     await chartRef.current?.sail(voyage.course)
     if (!current()) return
     setBusy(false)
@@ -203,7 +216,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
             language="javascript"
             onChange={setSource}
             onRun={() => { void runProgram() }}
-            numbers={numbers.map(({ start, end, value, direction }) => ({ start, end, label: `Change ${value} miles ${direction}` }))}
+            numbers={numbers.map(({ start, end, value, direction }) => ({ start, end, label: `Change ${value} ${value === 1 ? 'mile' : 'miles'} ${direction}` }))}
             pickedNumber={picked}
             onPickNumber={(index, typing) => {
               setPicked(index)
@@ -304,7 +317,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
 
       <footer className="door-footer">
         <span className="door-brand"><img src="/icons/mark.png" alt="" width="36" height="36" loading="lazy" />Hafa Code</span>
-        <p>Your work stays in this browser until you sign in or share it.</p>
+        <p>{note}</p>
         <nav aria-label="About and support">
           <a href="https://github.com/Shimizu-Technology/hafa-code" target="_blank" rel="noreferrer">Code on GitHub</a>
           <a href="https://cheerpj.com/" target="_blank" rel="noreferrer">Java powered by CheerpJ</a>

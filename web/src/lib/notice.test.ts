@@ -8,6 +8,7 @@ describe('notice tones', () => {
     ['Share snapshot link copied.', 'success'],
     ['Share snapshot link is ready to copy.', 'info'],
     ['Cloud save failed: offline. Your local copy is safe; retry 1 of 3 is scheduled.', 'danger'],
+    ["No answer came back, so we can't tell if this went through. Your local copy is safe; retry 1 of 3 is scheduled.", 'warning'],
     ['Could not duplicate project: Classroom service unavailable', 'danger'],
     ['Clipboard blocked. Select the link to copy it.', 'warning'],
     ['Keep at least one active project in the library.', 'warning'],

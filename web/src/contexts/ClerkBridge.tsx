@@ -13,6 +13,8 @@ export interface ClerkSnapshot {
   getToken: () => Promise<string | null>
   openSignIn: () => void
   openSignUp: () => void
+  /** Rejects when Clerk could not be reached. */
+  signOut: () => Promise<void>
   /** Mounts Clerk's account menu into `node`; returns the unmount function. */
   mountUserButton: (node: HTMLDivElement) => () => void
 }
@@ -58,6 +60,8 @@ function ClerkReporter({ onSnapshot }: Pick<ClerkBridgeProps, 'onSnapshot'>) {
       // Clerk queues these until its script has loaded, then opens the modal.
       openSignIn: () => clerk.openSignIn(),
       openSignUp: () => clerk.openSignUp(),
+      // With a callback Clerk leaves the page where it is, so an invitation stays open for the right person.
+      signOut: () => clerk.signOut(() => {}),
       mountUserButton: (node) => {
         clerk.mountUserButton(node)
         return () => clerk.unmountUserButton(node)

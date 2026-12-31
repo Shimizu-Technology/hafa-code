@@ -61,6 +61,7 @@ function snapshot(overrides: Partial<ClerkSnapshot> = {}): ClerkSnapshot {
     getToken: async () => 'clerk-token',
     openSignIn: vi.fn(),
     openSignUp: vi.fn(),
+    signOut: vi.fn(async () => {}),
     mountUserButton: () => () => {},
     ...overrides,
   }
@@ -79,6 +80,9 @@ async function renderProvider() {
         <p data-testid="state">{`${auth.cloudAuth.status}|${auth.isLoading ? 'loading' : 'settled'}|${auth.isSignedIn ? 'in' : 'out'}|${auth.user?.email ?? '-'}`}</p>
         <p data-testid="account">{auth.account?.id ?? 'browser'}</p>
         <button type="button" onClick={auth.cloudAuth.openSignIn}>Sign in</button>
+        <p data-testid="unconfirmed">{auth.unconfirmed?.message}</p>
+        <button type="button" onClick={() => { void auth.unconfirmed?.retry() }}>Ask again</button>
+        <button type="button" onClick={() => { void auth.unconfirmed?.signOut() }}>Sign out</button>
       </div>
     )
   }
@@ -148,6 +152,166 @@ describe('CloudAuthProvider', () => {
     expect(api.createSession).toHaveBeenCalledTimes(1)
     await expect(api.tokenGetter!()).resolves.toBe('clerk-token')
     expect(localStorage.getItem('hafa-code-signed-in-hint-v1')).toBe('1')
+  })
+
+  it('says that the email address could not be confirmed, and keeps asking by itself or when told to', async () => {
+    const problem = "We couldn't confirm your email address right now. Try again in a moment."
+    const refused = { data: null, error: problem, status: 503, code: 'email_unconfirmed' } as never
+    api.createSession.mockResolvedValueOnce(refused).mockResolvedValueOnce(refused)
+    document.cookie = '__client_uat_abc123=1729400000; path=/'
+    await renderProvider()
+    await waitFor(() => expect(bridge.props).not.toBeNull())
+    act(() => bridge.props!.onSnapshot(snapshot({ isSignedIn: true, userId: 'user_1' })))
+    await waitFor(() => expect(screen.getByTestId('unconfirmed').textContent).toBe(problem))
+    // The browser's own workspace stays open meanwhile.
+    expect(state()).toBe('checking|settled|out|-')
+    expect(screen.getByTestId('account').textContent).toBe('browser')
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Ask again' }))
+    expect(api.createSession).toHaveBeenCalledTimes(2)
+    expect(screen.getByTestId('unconfirmed').textContent).toBe(problem)
+    await waitFor(() => expect(state()).toBe('ready|settled|in|learner@example.com'), { timeout: 7_000 })
+    expect(screen.getByTestId('unconfirmed').textContent).toBe('')
+    // The first refusal's own next try did not come on top.
+    expect(api.createSession).toHaveBeenCalledTimes(3)
+  }, 10_000)
+
+  describe('while the email address can’t be confirmed', () => {
+    const refused = { data: null, error: 'Not confirmed.', status: 503, code: 'email_unconfirmed' } as never
+    const welcome = (name: string) => ({ data: { user: { id: 7, email: 'learner@example.com' }, organizations: [{ id: 3, name }] } })
+    const passed = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    const press = (name: string) => act(async () => screen.getByRole('button', { name }).click())
+    const asked = () => api.createSession.mock.calls.length
+    async function refuseFirst(overrides: Partial<ClerkSnapshot> = {}) {
+      api.createSession.mockResolvedValueOnce(refused)
+      await renderProvider()
+      await press('Sign in')
+      await waitFor(() => expect(bridge.props).not.toBeNull())
+      vi.useFakeTimers()
+      act(() => bridge.props!.onSnapshot(snapshot({ isSignedIn: true, userId: 'user_1', ...overrides })))
+      await passed(0)
+      expect(screen.getByTestId('unconfirmed').textContent).toBe('Not confirmed.')
+    }
+    /** The server's next answer, when it is told to give it. */
+    function nextAnswer() {
+      let give!: (answer: ReturnType<typeof welcome>) => void
+      api.createSession.mockReturnValueOnce(new Promise((resolve) => { give = resolve }))
+      return (answer: ReturnType<typeof welcome>) => act(async () => give(answer))
+    }
+    afterEach(() => { vi.useRealTimers() })
+
+    it('asks once when told to just before it would have asked by itself', async () => {
+      await refuseFirst()
+      const answer = nextAnswer()
+      await passed(4_900)
+      await press('Ask again')
+      await press('Ask again')
+      await passed(200)
+      expect(asked()).toBe(2)
+      await answer(welcome('Period 1'))
+      expect(state()).toBe('ready|settled|in|learner@example.com')
+      await passed(20_000)
+      expect(asked()).toBe(2)
+    })
+
+    it('can sign out, and no answer or next try opens the account after that', async () => {
+      const signOut = vi.fn(async () => {})
+      await refuseFirst({ signOut })
+      const answer = nextAnswer()
+      await press('Ask again')
+      await press('Sign out')
+      expect(signOut).toHaveBeenCalledTimes(1)
+      // Clerk has not said yet that nobody is signed in.
+      await press('Ask again')
+      await answer(welcome('Period 1'))
+      await passed(20_000)
+      expect(asked()).toBe(2)
+      expect([state(), screen.getByTestId('account').textContent]).toEqual(['checking|settled|out|-', 'browser'])
+      act(() => bridge.props!.onSnapshot(snapshot()))
+      await passed(20_000)
+      expect(asked()).toBe(2)
+      expect([state(), screen.getByTestId('unconfirmed').textContent]).toEqual(['ready|settled|out|-', ''])
+      expect(localStorage.getItem('hafa-code-last-account-v1')).toBeNull()
+    })
+
+    it('says that signing out failed, and opens the account only when told to try again', async () => {
+      const signOut = vi.fn(async () => {}).mockRejectedValueOnce(new Error('offline'))
+      await refuseFirst({ signOut })
+      const answer = nextAnswer()
+      await press('Ask again')
+      await press('Sign out')
+      expect(screen.getByTestId('unconfirmed').textContent).toBe("We couldn't sign you out. Check your connection, then press Sign out again.")
+      await answer(welcome('Period 1'))
+      await passed(20_000)
+      expect([asked(), state()]).toEqual([2, 'checking|settled|out|-'])
+      await press('Sign out')
+      expect(signOut).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([
+      ['answers with an error', () => Promise.resolve({ data: null, error: 'Request failed with status 502', status: 502 } as never)],
+      ['refuses the sign-in', () => Promise.resolve({ data: null, error: 'Unable to authenticate user', status: 401 } as never)],
+      ['can’t be reached', () => Promise.resolve({ data: null, error: 'Failed to fetch', status: 0 } as never)],
+      ['does not answer', () => new Promise<never>(() => {})],
+    ])('can sign out too while the server %s', async (_name, answer) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const signOut = vi.fn(async () => {})
+      api.createSession.mockImplementationOnce(answer)
+      await renderProvider()
+      await press('Sign in')
+      await waitFor(() => expect(bridge.props).not.toBeNull())
+      vi.useFakeTimers()
+      act(() => bridge.props!.onSnapshot(snapshot({ isSignedIn: true, userId: 'user_1', signOut })))
+      await passed(4_000)
+      if (_name === 'does not answer') await passed(1_000)
+      expect(screen.getByTestId('unconfirmed').textContent).toBe("We couldn't open your account right now. Try again in a moment.")
+      await press('Sign out')
+      expect(signOut).toHaveBeenCalledTimes(1)
+      const before = asked()
+      await passed(20_000)
+      expect([asked(), state()]).toEqual([before, 'checking|settled|out|-'])
+      vi.mocked(console.error).mockRestore()
+    })
+
+    it.each([
+      ['the connection drops', 0, 'Failed to fetch'],
+      ['the server fails', 502, 'Request failed with status 502'],
+    ])('keeps Sign out and the retry when %s on the next try by itself, and signing out ends every try', async (_name, status, error) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const signOut = vi.fn(async () => {})
+      await refuseFirst({ signOut })
+      const failed = { data: null, error, status } as never
+      api.createSession.mockResolvedValueOnce(failed).mockResolvedValueOnce(failed)
+      await passed(5_000)
+      const notOpened = "We couldn't open your account right now. Try again in a moment."
+      expect([asked(), screen.getByTestId('unconfirmed').textContent]).toEqual([2, notOpened])
+      await press('Ask again')
+      expect([asked(), screen.getByTestId('unconfirmed').textContent]).toEqual([3, notOpened])
+      await press('Sign out')
+      expect(signOut).toHaveBeenCalledTimes(1)
+      await passed(20_000)
+      expect([asked(), state()]).toEqual([3, 'checking|settled|out|-'])
+      vi.mocked(console.error).mockRestore()
+    })
+
+    it('leaves the next student alone when the last one’s sign-out fails late', async () => {
+      let fail!: () => void
+      await refuseFirst({ signOut: () => new Promise((_, reject) => { fail = () => reject(new Error('gone already')) }) })
+      await press('Sign out')
+      nextAnswer()
+      act(() => bridge.props!.onSnapshot(snapshot({ isSignedIn: true, userId: 'user_2' })))
+      await act(async () => fail())
+      expect(screen.getByTestId('unconfirmed').textContent).not.toContain('sign you out')
+    })
+
+    it('shows the next student nothing of the last one’s, also no button that would act for them', async () => {
+      await refuseFirst()
+      nextAnswer()
+      act(() => bridge.props!.onSnapshot(snapshot({ isSignedIn: true, userId: 'user_2' })))
+      await passed(0)
+      expect(asked()).toBe(2)
+      expect(screen.getByTestId('unconfirmed').textContent).toBe('')
+    })
   })
 
   it('forgets the marker when a likely session turns out to be signed out', async () => {
@@ -291,6 +455,20 @@ describe('CloudAuthProvider', () => {
       expect(localStorage.getItem(LAST)).toBeNull()
     })
 
+    it('takes in what was just typed before it forgets the account', async () => {
+      const { LEAVING_EVENT } = await import('../lib/workspaceOpening')
+      const noted: Array<string | null> = []
+      const heard = () => noted.push(localStorage.getItem(LAST))
+      window.addEventListener(LEAVING_EVENT, heard)
+      await start()
+      say({ isSignedIn: true, userId: 'user_1' })
+      await waitFor(() => expect(state()).toContain('|in|'))
+      say({})
+      await waitFor(() => expect(account()).toBe('browser'))
+      window.removeEventListener(LEAVING_EVENT, heard)
+      expect(noted).toEqual([JSON.stringify({ id: 7, person: 'user_1' })])
+    })
+
     it('names nobody and leaves no mark after a sign-out that a full storage refuses to write down', async () => {
       await start()
       say({ isSignedIn: true, userId: 'user_1' })
@@ -397,6 +575,7 @@ describe('CloudAuthProvider', () => {
       })
       await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: 'another' })) })
       read.mockRestore()
+      expect(account()).toBe('7')
       openWorkspaceFor(null)
       expect(localStorage.getItem('hafa-code-projects-v2') ?? '').not.toContain('Made here')
       expect(localStorage.getItem('hafa-code-projects-v2:7')).toContain('Made here')

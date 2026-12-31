@@ -156,6 +156,7 @@ describe('reading the program', () => {
     const files = sailProjectFiles('sail("west", 3)\n')
     expect(files.map(({ path }) => path)).toEqual(['route.js', 'index.html', 'boat.js', 'style.css'])
     expect(files[0].content).toBe('sail("west", 3)\n')
+    expect(files[1].content).toContain(`>${GOAL_NAME}</text>`)
   })
 
   test('stays on the map for a distance too small to move the boat', () => {

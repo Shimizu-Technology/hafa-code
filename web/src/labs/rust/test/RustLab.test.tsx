@@ -73,7 +73,7 @@ const runButton = () => within(screen.getByRole('region', { name: 'Output' })).g
 afterEach(cleanup)
 
 beforeEach(() => {
-  // jsdom has no matchMedia: a desktop window under 1600px (the learning sidecar opens as a drawer).
+  // jsdom has no matchMedia: a window under 1180px (the learning sidecar opens as a drawer).
   window.matchMedia = ((query: string) => ({
     matches: false, media: query, onchange: null,
     addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
@@ -136,6 +136,11 @@ describe('Rust Lab page', () => {
     harness.readiness = { status: 'ready', warnings: [] }
     render(<RustLab />)
     expect(within(screen.getByRole('region', { name: 'Editor' })).getAllByRole('button').map((button) => button.textContent?.trim())).toEqual(['Run Rust'])
+  })
+
+  it('links the licenses it names', () => {
+    render(<RustLab />)
+    expect(screen.getByRole('link', { name: 'licenses' }).getAttribute('href')).toBe('https://github.com/Shimizu-Technology/hafa-code/blob/main/THIRD_PARTY_NOTICES.md')
   })
 
   it('lets a learner hide the experiment note, and remembers that in this browser', async () => {

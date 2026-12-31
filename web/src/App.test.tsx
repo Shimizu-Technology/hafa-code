@@ -3,7 +3,7 @@ import { useLayoutEffect } from 'react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
-import { LEARNING_SIDECAR_OVERLAY_QUERY } from './hooks/useOverlaySidecar'
+import { COACH_WAITS_QUERY, LEARNING_SIDECAR_OVERLAY_QUERY } from './hooks/useOverlaySidecar'
 import { RUNNER_STARTUP_TIMEOUT_MS, RUNNER_TIMEOUT_MS, type ProjectCheckpoint, type ProjectFile, type SavedProject } from './lib/codeRunner'
 import type { ErrorCoachContext } from './lib/errorCoach'
 import { languageGuideFor } from './lib/languageGuides'
@@ -16,7 +16,7 @@ import { api } from './lib/api'
 import { createAccountLibrary } from './lib/accountLibrary'
 import { fingerprint, readList } from './lib/accountLists'
 import { rememberLastAccount, setOpenWorkspace } from './lib/workspaceAccount'
-import { noteDeparture, resetArrivalForTests } from './lib/workspaceOpening'
+import { noteDeparture, passOnTyped, resetArrivalForTests } from './lib/workspaceOpening'
 import type { useAuthContext } from './contexts/AuthContext'
 import { createWorkspaceBackup, serializeWorkspaceBackup } from './lib/workspaceBackup'
 import { buildStarterLink } from './lib/starterLinks'
@@ -154,6 +154,7 @@ describe('App language guide practice projects', () => {
   afterEach(() => {
     cleanup()
     vi.useRealTimers()
+    vi.unstubAllEnvs()
     vi.restoreAllMocks()
   })
 
@@ -760,7 +761,10 @@ describe('App language guide practice projects', () => {
     /** The page says this once the sign-in service has answered, and the account provider has noted who left. */
     const become = (id: number | null) => {
       const left = authHarness.account()
-      if (left) noteDeparture({ left: left.id, signedIn: id, mistaken: false })
+      if (left) {
+        passOnTyped()
+        noteDeparture({ left: left.id, signedIn: id, mistaken: false })
+      }
       authHarness.value = id ? student(id) : { ...student(0), isSignedIn: false, user: null }
     }
     const withText = (project: SavedProject, content: string): SavedProject => ({ ...project, files: [{ ...project.files[0], content }] })
@@ -857,6 +861,22 @@ describe('App language guide practice projects', () => {
       act(() => editorHarness.onChange?.('# typed while cut off'))
       expect(createAccountLibrary(1).isUnsent(storedLibrary().projects[0])).toBe(true)
       expect(api.getProjects).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['the account cannot be checked', false, /^New work stays in this browser until you sign in again/],
+      ['the browser keeps nothing', true, /^This browser can't keep your work/],
+    ])('says on a phone where the work is, while %s', async (_name, full, note) => {
+      const own = inCloud('11', 1, 'Loops')
+      localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [own], confirmed: { 11: fingerprint(own) } }))
+      rememberLastAccount({ id: 1, person: 'person_1' })
+      authHarness.value = { ...student(1), isSignedIn: false, user: null, account: { id: 1, person: 'person_1' }, cloudAuth: { ...TEST_CLOUD_AUTH, status: 'unavailable', retryReloadsPage: true } }
+      if (full) vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+      vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_ZXhhbXBsZS5jb20k')
+      vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({ matches: query.includes('max-width: 640px'), media: query, addEventListener: () => {}, removeEventListener: () => {} }) as unknown as MediaQueryList)
+      render(<App />)
+      await userEvent.setup().click(within(screen.getByRole('navigation', { name: 'Workspace sections' })).getByRole('button', { name: 'Home' }))
+      expect(await screen.findByText(note)).toBeTruthy()
     })
 
     it('puts nothing more into the list of a student who signed out in another tab', async () => {
@@ -1016,6 +1036,59 @@ describe('App language guide practice projects', () => {
         await waitFor(() => expect(api.createProject).toHaveBeenCalled(), { timeout: 3_000 })
       })
 
+      it.each([
+        ['nothing else in it, and makes one', [], 'Python Playground'],
+        ['a project of that language', [inCloud('31', 1, 'My loops')], 'My loops'],
+      ])('opens the language, not other work that is added, in an account with %s', async (_name, inAccount, title) => {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: 'r', projects: [{ ...withText(createProject('ruby', 'Ruby work'), '# ruby'), id: 'r' }] }))
+        getProjects.mockResolvedValue({ data: inAccount, error: null })
+        window.history.replaceState(null, '', '/?lang=python')
+        become(null)
+        const open = render(<App />)
+        await act(async () => {})
+        become(1)
+        open.rerender(<App />)
+        await act(async () => {})
+        await userEvent.setup().click(screen.getByRole('button', { name: 'Add to my account' }))
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe(title)
+        expect(names()).toEqual(expect.arrayContaining(['Ruby work', title]))
+        expect(names()).toHaveLength(2)
+      })
+
+      it('opens the added work of that language, when there is other work too', async () => {
+        const made = (kind: 'python' | 'ruby', title: string) => ({ ...withText(createProject(kind, title), `# ${title}`), id: title })
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: 'Ruby work', projects: [made('ruby', 'Ruby work'), made('python', 'Python work')] }))
+        getProjects.mockResolvedValue({ data: [{ ...inCloud('31', 1, 'My loops'), updatedAt: new Date(Date.now() + 60_000).toISOString() }], error: null })
+        window.history.replaceState(null, '', '/?lang=python')
+        become(null)
+        const open = render(<App />)
+        await act(async () => {})
+        become(1)
+        open.rerender(<App />)
+        await act(async () => {})
+        await userEvent.setup().click(screen.getByRole('button', { name: 'Choose all' }))
+        await userEvent.setup().click(screen.getByRole('button', { name: 'Add to my account' }))
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Python work')
+      })
+
+      it('passes over an archived project, when the one that was open stays behind', async () => {
+        const made = (title: string, minute: number) => ({ ...withText(createProject('python', title), `# ${title}`), id: title, updatedAt: `2026-12-01T00:0${minute}:00.000Z` })
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: 'Newest', projects: [{ ...made('Put away', 1), archivedAt: '2026-12-01T00:01:00.000Z' }, made('In use', 2), made('Newest', 3)] }))
+        getProjects.mockResolvedValue({ data: [inCloud('31', 1, 'My loops')].map((own) => ({ ...own, updatedAt: '2026-12-01T00:04:00.000Z' })), error: null })
+        window.history.replaceState(null, '', '/?lang=python')
+        become(null)
+        const open = render(<App />)
+        await act(async () => {})
+        become(1)
+        open.rerender(<App />)
+        await act(async () => {})
+        const user = userEvent.setup()
+        await user.click(screen.getByRole('checkbox', { name: /Put away/ }))
+        await user.click(screen.getByRole('checkbox', { name: /In use/ }))
+        await user.click(screen.getByRole('button', { name: 'Add to my account' }))
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('In use')
+      })
+
       it('is no link for the next student, when the first one never answered', async () => {
         const open = await start('/?lang=ruby')
         getProjects.mockResolvedValue({ data: [inCloud('21', 2, 'Page')], error: null })
@@ -1064,6 +1137,103 @@ describe('App language guide practice projects', () => {
       become(1)
       open.rerender(<App />)
       await waitFor(() => expect(accept).toHaveBeenCalledWith('token'))
+    })
+
+    const openInvitation = async (...answers: Array<Awaited<ReturnType<typeof api.acceptInvitation>>>) => {
+      const invitation = { id: 5, role: 'student' as const, organization: { id: 7, name: 'Period 1', slug: 'period-1' }, token: 'token', expires_at: '2027-02-01T00:00:00Z' }
+      window.history.replaceState(null, '', '/#invite=token')
+      vi.spyOn(api, 'getInvitation').mockResolvedValue({ data: invitation as unknown as Awaited<ReturnType<typeof api.getInvitation>>['data'], error: null })
+      const accept = vi.spyOn(api, 'acceptInvitation')
+      answers.forEach((answer) => accept.mockResolvedValueOnce(answer))
+      become(1)
+      render(<App />)
+      await act(async () => {})
+      return accept
+    }
+    const unconfirmed = { data: null, error: "We couldn't confirm your email address right now. Try again in a moment.", status: 503, code: 'email_unconfirmed' }
+
+    it('still says that the student joined once the class’s projects have loaded', async () => {
+      let answer!: (result: Awaited<ReturnType<typeof api.getProjects>>) => void
+      vi.mocked(api.getProjects).mockImplementation((organizationId) => organizationId ? new Promise((resolve) => { answer = resolve }) : Promise.resolve({ data: [], error: null }))
+      await openInvitation({ data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null, status: 200 })
+      expect(await screen.findByText('Joined Period 1.')).toBeTruthy()
+      await act(async () => answer({ data: [{ ...inCloud('31', 1, 'Class work'), organizationId: '7' }], error: null }))
+      expect(sidebar()).toContain('Class work')
+      expect(screen.getByText('Joined Period 1.')).toBeTruthy()
+    })
+
+    it('says that an email address could not be confirmed, and joins on the next try without a reload', async () => {
+      const accept = await openInvitation(unconfirmed, unconfirmed, { data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null, status: 200 })
+      const card = screen.getByRole('region', { name: 'Organization invitation' })
+      expect(within(card).getByRole('alert').textContent).toBe(unconfirmed.error)
+      // It waits for the student, and stays when it fails again.
+      expect(accept).toHaveBeenCalledTimes(1)
+      const user = userEvent.setup()
+      await user.click(within(card).getByRole('button', { name: 'Try again' }))
+      expect(within(card).getByRole('alert').textContent).toBe(unconfirmed.error)
+      await user.click(within(card).getByRole('button', { name: 'Try again' }))
+      expect(await screen.findByText('Joined Period 1.')).toBeTruthy()
+      expect(accept).toHaveBeenCalledTimes(3)
+      expect(screen.queryByRole('region', { name: 'Organization invitation' })).toBeNull()
+      expect(window.location.hash).toBe('')
+    })
+
+    it.each([['there is no connection', 0, 'Failed to fetch'], ['the server fails', 502, 'Request failed with status 502']])('keeps the invitation open when %s, and joins on the next try', async (_name, status, error) => {
+      const accept = await openInvitation(unconfirmed, { data: null, error, status }, { data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null, status: 200 })
+      const card = screen.getByRole('region', { name: 'Organization invitation' })
+      const user = userEvent.setup()
+      await user.click(within(card).getByRole('button', { name: 'Try again' }))
+      expect(within(card).getByRole('alert').textContent).toBe("We couldn't accept the invitation right now. Try again in a moment.")
+      expect(accept).toHaveBeenCalledTimes(2)
+      await user.click(within(card).getByRole('button', { name: 'Try again' }))
+      expect(await screen.findByText('Joined Period 1.')).toBeTruthy()
+    })
+
+    it('says so before the account of a new student can open, keeps the work here usable, and joins by itself afterwards', async () => {
+      const accept = await openInvitation()
+      become(null)
+      const [retry, signOut] = [vi.fn(async () => {}), vi.fn(async () => {})]
+      authHarness.value = { ...authHarness.value, cloudAuth: { ...TEST_CLOUD_AUTH, status: 'checking' }, unconfirmed: { message: unconfirmed.error, retry, signOut } }
+      cleanup()
+      accept.mockReset().mockResolvedValue({ data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null, status: 200 })
+      const open = render(<App />)
+      const card = await screen.findByRole('region', { name: 'Organization invitation' })
+      expect(within(card).getByRole('alert').textContent).toBe(unconfirmed.error)
+      expect(within(card).queryByRole('button', { name: /Sign in|Create account/ })).toBeNull()
+      expect(screen.getByLabelText('Project name')).toBeTruthy()
+      await userEvent.setup().click(within(card).getByRole('button', { name: 'Try again' }))
+      expect(retry).toHaveBeenCalledTimes(1)
+      expect(accept).not.toHaveBeenCalled()
+      await userEvent.setup().click(within(card).getByRole('button', { name: 'Sign out' }))
+      expect(signOut).toHaveBeenCalledTimes(1)
+
+      // This button asks for the account again. It must not look like the way to sign out.
+      authHarness.value = { ...authHarness.value, unconfirmed: { message: 'Still here.', signOutFailed: true, retry, signOut } }
+      open.rerender(<App />)
+      expect(within(card).queryByRole('button', { name: 'Try again' })).toBeNull()
+      await userEvent.setup().click(within(card).getByRole('button', { name: 'Retry sign-in' }))
+      expect([retry.mock.calls.length, signOut.mock.calls.length]).toEqual([2, 1])
+
+      become(1)
+      open.rerender(<App />)
+      expect(await screen.findByText('Joined Period 1.')).toBeTruthy()
+      expect(accept).toHaveBeenCalledTimes(1)
+    })
+
+    it('says that an invitation is for someone else, and to whom this account belongs, until it is closed', async () => {
+      let refuse!: (answer: Awaited<ReturnType<typeof api.acceptInvitation>>) => void
+      vi.spyOn(api, 'acceptInvitation').mockReturnValueOnce(new Promise((resolve) => { refuse = resolve }))
+      const accept = await openInvitation()
+      await act(async () => refuse({ data: null, error: 'This invitation is for a different account.', status: 403 }))
+      const card = screen.getByRole('region', { name: 'Organization invitation' })
+      expect(within(card).getByRole('alert').textContent).toBe("This invitation is for a different account. You're signed in as student1@example.com.")
+      expect(within(card).queryByRole('button', { name: 'Try again' })).toBeNull()
+      // Still there for the right person, who may sign in next.
+      expect(window.location.hash).toBe('#invite=token')
+      await userEvent.setup().click(within(card).getByRole('button', { name: 'Close' }))
+      expect(screen.queryByRole('region', { name: 'Organization invitation' })).toBeNull()
+      expect(window.location.hash).toBe('')
+      expect(accept).toHaveBeenCalledTimes(1)
     })
 
     it('gives a backup that was still being read to nobody else', async () => {
@@ -1140,12 +1310,16 @@ describe('App language guide practice projects', () => {
       expect(readList(1)!.projects.map(({ files }) => files[0].content).sort()).toEqual(['# typed here', '# typed there'])
     })
 
-    it('leaves a letter typed in the same moment as the sign-out with the account', async () => {
+    it.each([['online', true], ['offline', false]])('leaves a letter typed in the same moment as the sign-out in its own project, and says that it is only here: %s', async (_name, online) => {
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(online)
+      sessionStorage.clear()
       const own = inCloud('11', 1, 'Loops', '# loops')
       getProjects.mockResolvedValue({ data: [own], error: null })
       become(1)
       const open = render(<App />)
       await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Loops'))
+      // Drawn is not yet ready: nobody can type and sign out before the page has finished opening the project.
+      await act(async () => {})
       act(() => {
         editorHarness.onChange?.('# typed her')
         editorHarness.onChange?.('# typed here')
@@ -1153,9 +1327,529 @@ describe('App language guide practice projects', () => {
         open.rerender(<App />)
       })
       await act(async () => {})
-      expect(readList(1)!.projects.map(({ files }) => files[0].content)).toContain('# typed here')
+      expect(readList(1)!.projects.map(({ id, files }) => [id, files[0].content])).toEqual([['11', '# typed here']])
+      expect(await screen.findByText(/^You're signed out\. 1 project has changes that are only on this computer\./)).toBeTruthy()
       expect(localStorage.getItem(STORAGE_KEY) ?? '').not.toContain('typed')
       expect(everywhere()).not.toContain('typed here')
+    })
+
+    it('sends nothing after a project was archived or restored: the account has it already', async () => {
+      const [own, other] = [inCloud('11', 1, 'Loops'), inCloud('12', 1, 'Lists')]
+      const answer = (archivedAt: string | null, lockVersion: number) => ({ data: { ...own, archivedAt, lockVersion, updatedAt: `2026-12-02T00:00:0${lockVersion}.000Z` }, error: null, status: 200, code: null, conflictProject: null })
+      getProjects.mockResolvedValue({ data: [own, other], error: null })
+      // Archiving saves the project first.
+      const saves = vi.mocked(api.updateProject).mockResolvedValue(answer(null, 1))
+      vi.spyOn(api, 'archiveProject').mockResolvedValue(answer('2026-12-02T00:00:00.000Z', 2))
+      let restored!: (result: ReturnType<typeof answer>) => void
+      vi.spyOn(api, 'unarchiveProject').mockReturnValue(new Promise((resolve) => { restored = resolve }))
+      become(1)
+      render(<App />)
+      await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Loops'))
+      const user = userEvent.setup()
+      await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Archive' }))
+      await user.click(screen.getByRole('button', { name: 'Archive project' }))
+      await screen.findByText('Loops archived.')
+      const list = document.querySelector<HTMLElement>('.sidebar-content')!
+      await user.click(within(list).getByRole('button', { name: /^Archived/ }))
+      await user.click(within(list).getByRole('button', { name: /Loops/ }))
+      await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Restore' }))
+      const later = () => act(() => new Promise((resolve) => { setTimeout(resolve, 1_000) }))
+      await later()
+      expect(saves).toHaveBeenCalledTimes(1)
+      await act(async () => restored(answer(null, 3)))
+      await later()
+      expect(saves).toHaveBeenCalledTimes(1)
+    }, 15_000)
+
+    describe('a new project, when answers are slow or lost', () => {
+      afterEach(() => { vi.useRealTimers() })
+      const texts = (projects: SavedProject[]) => projects.map(({ files }) => files[0].content)
+      const kept = () => texts(readList(1)!.projects)
+      const type = (text: string) => act(async () => editorHarness.onChange!(text))
+      const later = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+      const send = async () => { await type('# line 1'); await later(1_000) }
+
+      /** An account whose API knows the key of each project, as Rails does. Answers come `after` so many milliseconds, or never. */
+      async function openEmpty(delays: number[], owner = 1) {
+        vi.useFakeTimers()
+        const made = new Map<string, SavedProject>()
+        const keys: string[] = []
+        vi.mocked(api.createProject).mockRestore()
+        vi.mocked(api.updateProject).mockRestore()
+        vi.mocked(api.getProjects).mockImplementation(async () => ({ data: [...made.values()], error: null }))
+        const reply = async (project: SavedProject, status: number) => {
+          const answer = Response.json({ project: { ...project, id: Number(project.id), entry_path: project.entryPath, owner: { id: owner, full_name: 'Student' }, lock_version: project.lockVersion, created_at: project.createdAt, updated_at: project.updatedAt } }, { status })
+          await new Promise((resolve) => { setTimeout(resolve, delays.shift() ?? 0) })
+          return answer
+        }
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+          const id = /projects\/(\d+)$/.exec(String(url))?.[1]
+          if (!options?.body || !(id || String(url).endsWith('/api/v1/projects'))) return Response.json({ comments: [], unread_count: 0 })
+          const sent = JSON.parse(String(options.body)) as { title: string; kind: SavedProject['kind']; entry_path: string; client_key: string; lock_version?: number; files: SavedProject['files'] }
+          if (id) {
+            const [key, stored] = [...made].find(([, project]) => project.id === id)!
+            if (stored.lockVersion !== sent.lock_version) return Response.json({ error: 'Conflict', code: 'project_conflict', project: { ...stored, id: Number(id), lock_version: stored.lockVersion, created_at: stored.createdAt, updated_at: stored.updatedAt } }, { status: 409 })
+            made.set(key, { ...stored, title: sent.title, files: sent.files, lockVersion: stored.lockVersion! + 1 })
+            return reply(made.get(key)!, 200)
+          }
+          keys.push(sent.client_key)
+          const known = made.get(sent.client_key)
+          if (!known) made.set(sent.client_key, { ...inCloud(String(50 + made.size), owner, sent.title), kind: sent.kind, entryPath: sent.entry_path, files: sent.files })
+          return reply(made.get(sent.client_key)!, known ? 200 : 201)
+        })
+        become(owner)
+        const open = render(<App />)
+        await later(0)
+        return { open, keys, inAccount: () => texts([...made.values()]), made }
+      }
+
+      it('is made once however late the answers are, and is not called saved before it is', async () => {
+        const { keys, inAccount } = await openEmpty(Array(4).fill(5 * 60_000))
+        await send()
+        for (let line = 2; line <= 8; line += 1) {
+          await type(`# line ${line}`)
+          await later(30_000)
+          expect(screen.queryByText(/Saved to cloud/)).toBeNull()
+        }
+        expect(kept()).toEqual(['# line 8'])
+        await later(5 * 60_000)
+        expect(inAccount()).toEqual(['# line 8'])
+        expect(kept()).toEqual(['# line 8'])
+        expect(screen.getByText(/Saved to cloud/)).toBeTruthy()
+        expect(keys.length).toBeGreaterThan(1)
+        expect(new Set(keys).size).toBe(1)
+      })
+
+      it('is one project after a reload too, with what was typed since', async () => {
+        const { open, inAccount } = await openEmpty([5 * 60_000])
+        await send()
+        await type('# line 2')
+        act(() => { window.dispatchEvent(new Event('pagehide')) })
+        open.unmount()
+        setOpenWorkspace(null)
+        resetArrivalForTests()
+        render(<App />)
+        for (let second = 0; second < 5; second += 1) await later(1_000)
+        expect(inAccount()).toEqual(['# line 2'])
+        expect(kept()).toEqual(['# line 2'])
+        expect(screen.getByLabelText<HTMLTextAreaElement>('Code editor').value).toBe('# line 2')
+      })
+
+      it.each([['the only project', false], ['one of two', true]])('stays in the list when its unsent double is deleted while that is being sent again: %s', async (_name, hasOther) => {
+        const { open, made, keys } = await openEmpty([5 * 60_000, 30_000])
+        await send()
+        if (hasOther) made.set('other', inCloud('12', 1, 'Lists', '# lists'))
+        act(() => { window.dispatchEvent(new Event('pagehide')) })
+        open.unmount()
+        setOpenWorkspace(null)
+        resetArrivalForTests()
+        render(<App />)
+        for (let second = 0; second < 3; second += 1) await later(1_000)
+        expect(keys).toHaveLength(2)
+        const ids = () => readList(1)!.projects.map(({ id }) => id).sort()
+        expect(ids()).toHaveLength(hasOther ? 3 : 2)
+        const press = (name: string) => act(async () => screen.getByRole('button', { name }).click())
+        await press('More project actions')
+        await press('Delete')
+        await press('Delete project')
+        await later(500)
+        const left = hasOther ? ['12', '50'] : ['50']
+        expect(ids()).toEqual(left)
+        await later(60_000)
+        expect(ids()).toEqual(left)
+        expect(screen.getByLabelText('Project name')).toBeTruthy()
+      })
+
+      it('becomes a project of its own when someone went on with the one it made', async () => {
+        const { made, inAccount } = await openEmpty([5 * 60_000])
+        await send()
+        const [key, first] = [...made][0]
+        made.set(key, { ...withText(first, '# from the other computer'), lockVersion: 1 })
+        await type('# line 2')
+        await later(70_000)
+        expect(inAccount()).toEqual(['# from the other computer', '# line 2'])
+        expect(kept()).toEqual(['# line 2'])
+        expect(screen.queryByText(/conflict/i)).toBeNull()
+      })
+
+      it('waits here for its owner after a sign-out', async () => {
+        const { open } = await openEmpty([5 * 60_000])
+        await send()
+        await type('# line 2')
+        expect(sessionStorage.getItem('hafa-code-sent-v1')).toMatch(/\d/)
+        become(null)
+        open.rerender(<App />)
+        await later(0)
+        expect(everywhere()).not.toContain('line 2')
+        expect(sessionStorage.getItem('hafa-code-sent-v1')).toBeNull()
+        expect(screen.getByText(/1 project has changes that are only on this computer/)).toBeTruthy()
+        await later(5 * 60_000)
+        expect(kept()).toEqual(['# line 2'])
+      })
+    })
+
+    it('keeps the open file open when a project that is only in this browser is restored', async () => {
+      const own = withText(createProject('python', 'Loops'), '# loops')
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: own.id, projects: [{ ...own, files: [...own.files, { path: 'helper.py', language: 'python', content: '# helps' }], archivedAt: '2026-12-01T00:00:00.000Z' }, createProject('python', 'Lists')] }))
+      render(<App />)
+      await act(async () => {})
+      const helper = () => screen.getAllByText('helper.py').map((label) => label.closest<HTMLButtonElement>('.file-tabs button, .file-row-main')).find(Boolean)!
+      const user = userEvent.setup()
+      await user.click(helper())
+      await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Restore' }))
+      await screen.findByText('Loops restored.')
+      expect(helper().closest('.active')).toBeTruthy()
+    })
+
+    it.each([
+      ['signed in', true, 'New work is saved to your account.'],
+      ['still being checked', undefined, ''],
+      ['not checked yet', null, 'New work stays in this browser until you sign in again.'],
+      ['signed out', false, 'Your work stays in this browser until you sign in or share it.'],
+    ])('says on the front page where work is, for someone %s', async (_name, signedIn, line) => {
+      window.history.replaceState(null, '', '/?about')
+      // While it is being checked, this browser may not know of an account yet.
+      if (signedIn || signedIn === null) rememberLastAccount({ id: 1, person: 'person_1' })
+      authHarness.value = signedIn ? student(1) : { ...student(1), isSignedIn: false, isLoading: signedIn === undefined, user: null, account: signedIn === null ? { id: 1, person: 'person_1' } : null }
+      render(<App />)
+      await act(async () => {})
+      expect(document.querySelector('.door-footer p')?.textContent).toBe(line)
+    })
+
+    describe('typing while the account is asked to do something with the project', () => {
+      type SaveResult = Awaited<ReturnType<typeof api.updateProject>>
+
+      /** An account whose server refuses a save made on an older version, as Rails does. Each answer waits for the test. */
+      async function openLoops(archived = false) {
+        const user = userEvent.setup()
+        const main = inCloud('11', 1, 'Loops')
+        let stored: SavedProject = { ...main, files: [...main.files, { path: 'helper.py', language: 'python', content: '# helps' }], archivedAt: archived ? '2026-12-01T00:00:00.000Z' : null }
+        getProjects.mockResolvedValue({ data: archived ? [inCloud('12', 1, 'Lists'), stored] : [stored, inCloud('12', 1, 'Lists')], error: null })
+        const waiting: Array<{ name: string; answer: (arrives?: boolean) => void }> = []
+        const asked = (name: string, change: () => Partial<SavedProject> | null) => new Promise<SaveResult>((resolve) => {
+          waiting.push({ name, answer: (arrives = true) => {
+            const next = change()
+            if (next) stored = { ...stored, ...next, lockVersion: stored.lockVersion! + 1, updatedAt: new Date(Date.now() + 1_000).toISOString() }
+            resolve(!arrives ? { data: null, error: "No answer came back, so we can't tell if this went through", status: 0, code: 'no_answer', conflictProject: null } : next
+              ? { data: stored, error: null, status: 200, code: null, conflictProject: null }
+              : { data: null, error: 'Conflict', status: 409, code: 'project_conflict', conflictProject: stored })
+          } })
+        })
+        vi.mocked(api.updateProject).mockImplementation((sent) => asked('save', () => sent.lockVersion === stored.lockVersion ? { title: sent.title, files: sent.files } : null))
+        vi.spyOn(api, 'archiveProject').mockImplementation(() => asked('archive', () => ({ archivedAt: '2026-12-02T00:00:00.000Z' })))
+        vi.spyOn(api, 'unarchiveProject').mockImplementation(() => asked('restore', () => ({ archivedAt: null })))
+        vi.spyOn(api, 'createCheckpoint').mockResolvedValue({ data: null, error: 'Not in this test' } as Awaited<ReturnType<typeof api.createCheckpoint>>)
+        become(1)
+        render(<App />)
+        await screen.findAllByText('Lists')
+        if (archived) {
+          const list = document.querySelector<HTMLElement>('.sidebar-content')!
+          await user.click(within(list).getByRole('button', { name: /^Archived/ }))
+          await user.click(within(list).getByRole('button', { name: /Loops/ }))
+        }
+        await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Loops'))
+        return {
+          user,
+          type: (text: string) => act(async () => editorHarness.onChange!(text)),
+          server: () => stored,
+          /** The student's other computer saves the same project. */
+          saveElsewhere: (text: string) => { stored = { ...withText(stored, text), lockVersion: stored.lockVersion! + 1 } },
+          /** Lets the server answer the next request, which has to be this one. */
+          answer: async (name: string, arrives = true) => {
+            await waitFor(() => expect(waiting[0]?.name).toBe(name), { timeout: 3_000 })
+            await act(async () => waiting.shift()!.answer(arrives))
+          },
+          expectKept: async (text: string) => {
+            const mine = () => readList(1)!.projects.filter(({ title }) => title.includes('Loops')).map(({ id, files }) => [id, files[0].content])
+            await waitFor(() => expect(mine()).toEqual([['11', text]]))
+            // Every save that is still to come gets its answer.
+            await waitFor(async () => {
+              const next = waiting.shift()
+              if (next) await act(async () => next.answer())
+              expect(stored.files[0].content).toBe(text)
+            }, { timeout: 4_000 })
+            await act(async () => {})
+            expect(mine()).toEqual([['11', text]])
+          },
+        }
+      }
+      const archive = async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Archive' }))
+        await user.click(screen.getByRole('button', { name: 'Archive project' }))
+      }
+      const restore = async (user: ReturnType<typeof userEvent.setup>) => user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Restore' }))
+
+      it('keeps what is typed while a checkpoint saves the project first', async () => {
+        const { user, type, answer, expectKept } = await openLoops()
+        await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+        await type('# typed meanwhile')
+        await answer('save')
+        await expectKept('# typed meanwhile')
+      }, 15_000)
+
+      it.each(['save', 'archive'])('keeps what is typed while an archive waits for its %s', async (moment) => {
+        const { user, type, answer, expectKept } = await openLoops()
+        await archive(user)
+        if (moment === 'archive') await answer('save')
+        await type('# typed meanwhile')
+        if (moment === 'save') await answer('save')
+        await answer('archive')
+        await screen.findByText('Loops archived.')
+        await expectKept('# typed meanwhile')
+      }, 15_000)
+
+      it.each(['before', 'during'])('keeps what is typed in an archived project just %s its restore', async (moment) => {
+        const { user, type, answer, expectKept } = await openLoops(true)
+        if (moment === 'before') await type('# typed meanwhile')
+        await restore(user)
+        if (moment === 'before') await answer('save')
+        else await type('# typed meanwhile')
+        await answer('restore')
+        await screen.findByText('Loops restored.')
+        await expectKept('# typed meanwhile')
+      }, 15_000)
+
+      it.each(['archive', 'restore'])('keeps both texts when another computer saved just before the %s', async (action) => {
+        const { user, type, answer, server, saveElsewhere } = await openLoops(action === 'restore')
+        if (action === 'archive') {
+          await archive(user)
+          await answer('save')
+        } else await restore(user)
+        saveElsewhere('# from the other computer')
+        await type('# typed meanwhile')
+        await answer(action)
+        await answer('save')
+        await screen.findByText(/^Another tab saved first/)
+        expect(server().files[0].content).toBe('# from the other computer')
+        expect(readList(1)!.projects.filter(({ title }) => title.includes('Loops')).map(({ title, files }) => [title, files[0].content]).sort()).toEqual([
+          ['Loops Conflict Copy', '# typed meanwhile'],
+          ['Loops', '# from the other computer'],
+        ])
+      }, 15_000)
+
+      it('keeps a second edit made in the same millisecond as the text that was sent', async () => {
+        const { user, type, answer, expectKept } = await openLoops()
+        vi.spyOn(Date.prototype, 'toISOString').mockImplementation(() => '2026-12-05T00:00:00.000Z')
+        await type('# one')
+        await answer('save')
+        await type('# two')
+        await waitFor(() => expect(api.updateProject).toHaveBeenCalledTimes(2), { timeout: 3_000 })
+        await type('# three')
+        await answer('save')
+        await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+        await type('# four')
+        await answer('save')
+        await expectKept('# four')
+      }, 15_000)
+
+      it('finds out by itself about a save whose answer never came, and makes no copy of it', async () => {
+        const { user, type, answer, server } = await openLoops()
+        await type('# typed first')
+        await archive(user)
+        // Rails has saved it, and nobody here knows.
+        await answer('save', false)
+        expect(await screen.findByText(/^No answer came back, so we can't tell if this went through\. Your local copy is still safe/)).toBeTruthy()
+        expect(screen.queryByText(/failed/)).toBeNull()
+        await answer('save')
+        await screen.findByText('Saved to cloud + local backup')
+        expect(server().files[0].content).toBe('# typed first')
+        await archive(user)
+        await answer('save')
+        await answer('archive')
+        await screen.findByText('Loops archived.')
+        expect(readList(1)!.projects.filter(({ title }) => title.includes('Conflict'))).toEqual([])
+      }, 15_000)
+
+      it.each(['the next save', 'a checkpoint'])('goes over its own earlier text when %s finds out that the account has it', async (finder) => {
+        const { user, type, answer, server } = await openLoops()
+        await type('# typed first')
+        await answer('save', false)
+        await type('# typed since')
+        if (finder === 'a checkpoint') await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+        await answer('save')
+        await answer('save')
+        await waitFor(() => expect(server().files[0].content).toBe('# typed since'))
+        await screen.findByText('Saved to cloud + local backup')
+        expect(readList(1)!.projects.filter(({ title }) => title.includes('Conflict'))).toEqual([])
+      }, 15_000)
+
+      it.each([[401, 'the next save'], [429, 'the next save'], [500, 'the next save'], [401, 'a checkpoint'], [500, 'a checkpoint']] as const)('still knows its own earlier text after a %s in between, for %s', async (status, finder) => {
+        const { user, type, answer, server } = await openLoops()
+        await type('# typed first')
+        await answer('save', false)
+        const before = vi.mocked(api.updateProject).mock.calls.length
+        // Says nothing about what the account has.
+        vi.mocked(api.updateProject).mockResolvedValueOnce({ data: null, error: 'Not now', status, code: null, conflictProject: null })
+        await type('# typed since')
+        if (finder === 'a checkpoint') await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+        await waitFor(() => expect(api.updateProject).toHaveBeenCalledTimes(before + 1), { timeout: 5_000 })
+        await type('# typed last')
+        await answer('save')
+        await answer('save')
+        await waitFor(() => expect(server().files[0].content).toBe('# typed last'))
+        await screen.findByText('Saved to cloud + local backup')
+        expect(readList(1)!.projects.filter(({ title }) => title.includes('Conflict'))).toEqual([])
+      }, 15_000)
+
+      it('keeps the text of a second Save in mind when the first one is answered', async () => {
+        const { user, type, answer, server } = await openLoops()
+        const save = () => user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+        await save()
+        await type('# typed first')
+        await save()
+        await answer('save')
+        await answer('save', false)
+        await type('# typed since')
+        await answer('save')
+        await answer('save')
+        await waitFor(() => expect(server().files[0].content).toBe('# typed since'))
+        await screen.findByText('Saved to cloud + local backup')
+        expect(readList(1)!.projects.filter(({ title }) => title.includes('Conflict'))).toEqual([])
+      }, 15_000)
+
+      it('asks for the same copy again when nobody knows if it was made, and for a new one after that', async () => {
+        const { user, answer } = await openLoops()
+        const lost = { data: null, error: "No answer came back, so we can't tell if this went through", status: 0, code: 'no_answer', conflictProject: null }
+        const copy = vi.spyOn(api, 'duplicateProject').mockResolvedValueOnce(lost).mockResolvedValueOnce({ ...lost, error: 'Not now', status: 500, code: null }).mockResolvedValue({ data: inCloud('13', 1, 'Loops Copy'), error: null, status: 200, code: null, conflictProject: null })
+        const duplicate = async () => {
+          await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Duplicate' }))
+          await user.click(screen.getByRole('button', { name: 'Duplicate here' }))
+          await answer('save')
+        }
+        await duplicate()
+        await screen.findByText(/^No answer came back/)
+        const keys = () => copy.mock.calls.map(([, , key]) => key)
+        // A server in trouble does not say if it was made.
+        for (const says of [/^Could not duplicate project: Not now/, /^Project duplicated/]) {
+          await user.click(screen.getByRole('button', { name: 'Duplicate here' }))
+          await answer('save')
+          await screen.findByText(says)
+        }
+        expect(new Set(keys()).size).toBe(1)
+        await user.click(within(document.querySelector<HTMLElement>('.sidebar-content')!).getByRole('button', { name: /^Loops(?! Copy)/ }))
+        await duplicate()
+        await waitFor(() => expect(keys()).toHaveLength(4))
+        expect(keys()[3]).not.toBe(keys()[0])
+      }, 15_000)
+
+      it.each([
+        ['the copy is in the account', 'at the copy', [404, 'Loops Copy'], /^Project duplicated/],
+        ['the copy is in the account', 'at the save before it', [404, 'Loops Copy'], /^Project duplicated/],
+        ['the original was closed to them', 'at the copy', [403, 'Loops Copy'], /^Project duplicated/],
+        ['no copy arrived', 'at the copy', [404, 'Other Copy'], /^Could not duplicate project: Gone/],
+      ] as const)('looks for the copy when the original has gone since a lost answer: %s, found out %s', async (_name, foundOut, [status, title], says) => {
+        const { user, answer, server } = await openLoops()
+        const nothing = { data: null, conflictProject: null }
+        const gone = { ...nothing, error: 'Gone', status, code: null }
+        vi.spyOn(api, 'duplicateProject').mockResolvedValueOnce({ ...nothing, error: "No answer came back, so we can't tell if this went through", status: 0, code: 'no_answer' }).mockResolvedValue(gone)
+        await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Duplicate' }))
+        await user.click(screen.getByRole('button', { name: 'Duplicate here' }))
+        await answer('save')
+        await screen.findByText(/^No answer came back/)
+        vi.mocked(api.getProjects).mockClear()
+        getProjects.mockResolvedValue({ data: [{ ...server(), id: '13', title, lockVersion: 0 }], error: null })
+        if (foundOut === 'at the save before it') vi.mocked(api.updateProject).mockResolvedValue(gone)
+        await user.click(screen.getByRole('button', { name: 'Duplicate here' }))
+        if (foundOut === 'at the copy') await answer('save')
+        await screen.findByText(says)
+        expect(api.getProjects).toHaveBeenCalledTimes(1)
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe(title === 'Loops Copy' ? title : 'Loops')
+      }, 15_000)
+
+      it('sends a letter that arrives just as the project is archived', async () => {
+        const { user, answer, server } = await openLoops()
+        await archive(user)
+        await answer('save')
+        // The editor passes the letter on after the answer, as it lets go of the project.
+        await act(async () => {
+          const passOn = editorHarness.onChange!
+          await answer('archive')
+          passOn('# last letter')
+        })
+        await screen.findByText('Loops archived.')
+        await answer('save')
+        expect(server().files[0].content).toBe('# last letter')
+      }, 15_000)
+
+      it('keeps the open file open when the project is restored', async () => {
+        const { user, answer } = await openLoops(true)
+        const helper = () => screen.getAllByText('helper.py').map((label) => label.closest<HTMLButtonElement>('.file-tabs button, .file-row-main')).find(Boolean)!
+        await user.click(helper())
+        await restore(user)
+        await answer('restore')
+        await screen.findByText('Loops restored.')
+        expect(helper().closest('.active')).toBeTruthy()
+      }, 15_000)
+
+      it('waits for a save already on its way before it archives', async () => {
+        const { user, type, answer, expectKept } = await openLoops()
+        await type('# typed first')
+        await waitFor(() => expect(api.updateProject).toHaveBeenCalledTimes(1), { timeout: 3_000 })
+        await archive(user)
+        await answer('save')
+        await answer('save')
+        await answer('archive')
+        await screen.findByText('Loops archived.')
+        await expectKept('# typed first')
+      }, 15_000)
+
+      it.each(['Archive', 'Duplicate', 'Save checkpoint', 'Restore'])('%s takes in a save on its way before it sends what was typed since', async (action) => {
+        const { user, type, answer, server } = await openLoops(action === 'Restore')
+        vi.spyOn(api, 'duplicateProject').mockResolvedValue({ data: null, error: 'Not in this test', status: 422, code: null, conflictProject: null })
+        await type('# typed first')
+        await waitFor(() => expect(api.updateProject).toHaveBeenCalledTimes(1), { timeout: 3_000 })
+        await type('# typed since')
+        if (action === 'Archive') await archive(user)
+        else if (action === 'Restore') await restore(user)
+        else if (action === 'Save checkpoint') await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+        else {
+          await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Duplicate' }))
+          await user.click(screen.getByRole('button', { name: 'Duplicate here' }))
+        }
+        await answer('save')
+        await answer('save')
+        if (action === 'Archive' || action === 'Restore') await answer(action.toLowerCase())
+        if (action === 'Duplicate') await waitFor(() => expect(api.duplicateProject).toHaveBeenCalledTimes(1))
+        if (action === 'Save checkpoint') await waitFor(() => expect(api.createCheckpoint).toHaveBeenCalledTimes(1))
+        expect(vi.mocked(api.updateProject).mock.calls.map(([{ lockVersion }]) => lockVersion)).toEqual([0, 1])
+        expect(server().files[0].content).toBe('# typed since')
+        expect(screen.queryByText(/conflict/i)).toBeNull()
+      }, 15_000)
+
+      it('does not call a checkpoint failed when nobody knows if its save went through', async () => {
+        const { user, type, answer } = await openLoops()
+        await type('# typed first')
+        await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+        await answer('save', false)
+        expect(await screen.findByText(/^No answer came back, so we can't tell if this went through\..* The checkpoint was saved in this browser only\.$/)).toBeTruthy()
+        // Feedback has its own line, and nothing answers it in this test.
+        expect(screen.queryAllByText(/failed|could not/i).filter((line) => !line.matches('.feedback-error'))).toEqual([])
+      }, 15_000)
+
+      it('says so when a save was never confirmed and no other try is coming', async () => {
+        const { type, answer } = await openLoops()
+        await type('# typed first')
+        for (let tries = 0; tries < 4; tries += 1) {
+          await waitFor(() => expect(api.updateProject).toHaveBeenCalledTimes(tries + 1), { timeout: 7_000 })
+          await answer('save', false)
+        }
+        expect(screen.getByText('Not confirmed · edit or reconnect to try again')).toBeTruthy()
+        expect(screen.queryByText(/failed/)).toBeNull()
+      }, 25_000)
+
+      it('still keeps both texts when a checkpoint is what finds out that another computer saved', async () => {
+        const { user, type, answer, server, saveElsewhere } = await openLoops(true)
+        await restore(user)
+        saveElsewhere('# from the other computer')
+        await type('# typed meanwhile')
+        await answer('restore')
+        await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+        await answer('save')
+        await answer('save')
+        await screen.findByText(/^Another tab saved first/)
+        expect(server().files[0].content).toBe('# from the other computer')
+        expect(readList(1)!.projects.map(({ files }) => files[0].content)).toEqual(expect.arrayContaining(['# typed meanwhile', '# from the other computer']))
+      }, 15_000)
     })
 
     it('hands a project that another tab made meanwhile to nobody, when it learns that someone else is here', async () => {
@@ -1242,12 +1936,13 @@ describe('App language guide practice projects', () => {
       act(() => {
         editorHarness.onChange?.('# visitor a')
         editorHarness.onChange?.('# visitor ab')
+        passOnTyped()
         noteDeparture({ left: 1, signedIn: null, mistaken: true })
         authHarness.value = { ...student(1), isSignedIn: false, user: null, account: null }
         open.rerender(<App />)
       })
       await act(async () => {})
-      expect(localStorage.getItem(STORAGE_KEY)).toContain('# visitor')
+      expect(localStorage.getItem(STORAGE_KEY)).toContain('# visitor ab')
       expect(localStorage.getItem(`${STORAGE_KEY}:1`) ?? '').not.toContain('visitor')
     })
   })
@@ -1747,12 +2442,15 @@ describe('App language guide practice projects', () => {
     expect(screen.getByRole('heading', { name: 'Ruby cannot find that name' })).toBeTruthy()
   })
 
-  it('keeps compact error advice behind the non-disruptive Coach launcher', async () => {
+  it.each([
+    ['a drawer', 'dialog', [COACH_WAITS_QUERY, LEARNING_SIDECAR_OVERLAY_QUERY]],
+    ['a column that moves Output', 'complementary', [COACH_WAITS_QUERY]],
+  ])('keeps compact error advice behind the non-disruptive Coach launcher where the Coach is %s', async (_name, role, matching) => {
     const user = userEvent.setup()
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       value: vi.fn((query: string) => ({
-        matches: query === LEARNING_SIDECAR_OVERLAY_QUERY,
+        matches: matching.includes(query),
         media: query,
         onchange: null,
         addListener: vi.fn(),
@@ -1775,9 +2473,9 @@ describe('App language guide practice projects', () => {
       },
     }))
 
-    expect(screen.queryByRole('dialog', { name: 'Ruby learning' })).toBeNull()
+    expect(screen.queryByRole(role, { name: 'Ruby learning' })).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Fix this error' }))
-    expect(screen.getByRole('dialog', { name: 'Ruby learning' })).toBeTruthy()
+    expect(screen.getByRole(role, { name: 'Ruby learning' })).toBeTruthy()
     expect(screen.getByRole('tab', { name: /Coach/ }).getAttribute('aria-selected')).toBe('true')
   })
 
@@ -2107,8 +2805,8 @@ describe('App language guide practice projects', () => {
     // The unsynced local starter also saves to the cloud; keep that quiet so it cannot replace the copy notice.
     vi.spyOn(api, 'createProject').mockImplementation(async (localProject) => ({ data: { ...localProject, id: '99' }, error: null, status: 201, code: null, conflictProject: null }) as never)
     const duplicateCloudProject = vi.spyOn(api, 'duplicateProject')
-      .mockResolvedValueOnce({ data: null, error: 'Classroom service unavailable' })
-      .mockResolvedValueOnce({ data: cloudCopy, error: null })
+      .mockResolvedValueOnce({ data: null, error: 'Classroom service unavailable', status: 503, code: null, conflictProject: null })
+      .mockResolvedValueOnce({ data: cloudCopy, error: null, status: 201, code: null, conflictProject: null })
 
     render(<App />)
     await user.click((await screen.findAllByRole('button', { name: /^Cloud starter Ruby/ }))[0])
@@ -2120,7 +2818,7 @@ describe('App language guide practice projects', () => {
 
     // A failed copy is an error toast, announced as an alert.
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/Classroom service unavailable/i))
-    expect(duplicateCloudProject).toHaveBeenLastCalledWith('42', '20')
+    expect(duplicateCloudProject).toHaveBeenLastCalledWith('42', '20', expect.any(String))
     expect(within(dialog).getByRole('button', { name: 'Duplicate here' })).toHaveProperty('disabled', false)
     expect(updateProject).toHaveBeenCalledWith(expect.objectContaining({ id: '42' }))
 
@@ -2161,7 +2859,7 @@ describe('App language guide practice projects', () => {
     await user.click(within(screen.getByRole('dialog', { name: 'Where should the copy live?' })).getByRole('button', { name: 'Duplicate here' }))
     await waitFor(() => expect(duplicate).toHaveBeenCalled())
     await act(async () => {
-      resolveDuplicate({ data: copy, error: null })
+      resolveDuplicate({ data: copy, error: null, status: 201, code: null, conflictProject: null })
       resolveCreate({ data: { ...autosavingProject, id: '44', owner: source.owner, lockVersion: 0 }, error: null, status: 201, code: null, conflictProject: null })
       await Promise.all([duplicateResult, createResult])
     })

@@ -465,7 +465,7 @@ export function sailProjectFiles(source: string): ProjectFile[] {
       <polygon class="land" points="${COCOS_COAST}" />
       <polyline id="wake" />
       <text x="16" y="16.6">Hagåtña</text>
-      <text x="10.7" y="29.7">Malesso'</text>
+      <text x="10.7" y="29.7">${GOAL_NAME}</text>
       <g id="boat">
         <path d="M-1.3 0 Q0 .9 1.3 0 Z" fill="white" />
         <path d="M-.9 -.1 L.65 -2.4 Q1 -.9 .8 -.1 Z" fill="#ff6a47" />

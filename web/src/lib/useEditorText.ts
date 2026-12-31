@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type * as MonacoApi from 'monaco-editor'
+import { LEAVING_EVENT } from './workspaceOpening'
 
 type Editor = Pick<MonacoApi.editor.IStandaloneCodeEditor, 'executeEdits' | 'getModel' | 'getValue' | 'pushUndoStop' | 'setValue'>
 
@@ -14,7 +15,7 @@ type EditorTextOptions = {
   readOnly: boolean
   /** A typed change, with the app text it was made on. */
   onType: (content: string, basedOn: string) => void
-  /** The page closes, and all that was typed has been passed on. */
+  /** The page closes, or its account leaves, and all that was typed has been passed on. */
   onLeave?: () => void
 }
 
@@ -113,7 +114,11 @@ export function useEditorText({ document, content, revision, readOnly, onType, o
       onLeave?.()
     }
     window.addEventListener('pagehide', leave, true)
-    return () => window.removeEventListener('pagehide', leave, true)
+    window.addEventListener(LEAVING_EVENT, leave)
+    return () => {
+      window.removeEventListener('pagehide', leave, true)
+      window.removeEventListener(LEAVING_EVENT, leave)
+    }
   }, [onLeave, sendTyped])
 
   useEffect(() => {

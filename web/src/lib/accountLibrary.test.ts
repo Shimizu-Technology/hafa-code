@@ -122,6 +122,21 @@ describe('two tabs of one account, online', () => {
   })
 })
 
+test('text that was typed over stays as a copy, also when a visitor has a project of the same number, unless that one just went back to them', () => {
+  const restored = createProject('python', 'From a backup')
+  localStorage.setItem(PROJECT_LIBRARY_STORAGE_KEY, JSON.stringify(list(type(restored, 'the visitor’s'))))
+  const left = (handedBack?: ReadonlySet<string>) => {
+    store(restored)
+    const [a, b] = [createAccountLibrary(FIRST), createAccountLibrary(FIRST)]
+    a.save(list(type(restored, 'typed in a')), true)
+    b.save(list(type(restored, 'typed in b')), true)
+    a.leave(list(type(restored, 'typed in a')), handedBack)
+    return texts(readList(FIRST))
+  }
+  expect(left()).toEqual(['typed in a', 'typed in b'])
+  expect(left(new Set([restored.id]))).toEqual(['typed in b'])
+})
+
 describe('two tabs of one account, one of them gone', () => {
   const one = cloud('1', 'one')
   beforeEach(() => store(one))

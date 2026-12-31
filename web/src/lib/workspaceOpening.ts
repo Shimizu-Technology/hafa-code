@@ -3,6 +3,7 @@ import { clearSentWork, moveProjects, projectsToOffer, readList, sortBrowserList
 import { resetLessonLinksCache } from './lessonLinks'
 import { resetPracticeProgressCache } from './practiceProgress'
 import type { SavedProject } from './projectTypes'
+import { forgetAllSent } from './sentTexts'
 import { requestedStarterKind } from './workspace'
 import { setOpenWorkspace, type WorkspaceAccount } from './workspaceAccount'
 
@@ -20,6 +21,9 @@ const SIGN_OUT_NOTE_KEY = 'hafa-code-signed-out-note'
 const SIGN_OUT_NOTE_MS = 10_000
 
 let departure: Departure | null = null
+/** What just went from the closed account's list back to the visitor who made it. */
+let handedBack: ReadonlySet<string> = new Set()
+export const handedBackIds = () => handedBack
 /** The address and the account's projects when this page first opened. */
 let arrival: { account: number; address: string; ids: Set<string> } | null = null
 /** The projects on this page's screen. Other tabs may have stored more. */
@@ -43,7 +47,14 @@ export function resetArrivalForTests() {
   languageLink = null
 }
 
+export const LEAVING_EVENT = 'hafa-code-leaving'
+/** Before the account is forgotten here: letters still on their way are stored with it, and count as its unsent work. */
+export function passOnTyped() {
+  window.dispatchEvent(new Event(LEAVING_EVENT))
+}
+
 export function noteDeparture(next: Departure) {
+  forgetAllSent()
   departure = next
 }
 
@@ -67,7 +78,7 @@ export function openWorkspaceFor(account: WorkspaceAccount | null) {
   if (!departure) return
   const { left, signedIn, mistaken } = departure
   departure = null
-  if (mistaken) handBackArrival(left)
+  handedBack = mistaken ? handBackArrival(left) : new Set()
   const waiting = clearSentWork(signedIn, left)
   if (signedIn !== null || mistaken) return
   try {
@@ -85,13 +96,15 @@ export function takeLanguageLink() {
 }
 
 /** What this visitor opened by a link, or made, in the few seconds that the page showed someone else's list. */
-function handBackArrival(left: number) {
-  if (arrival?.account !== left) return
+function handBackArrival(left: number): ReadonlySet<string> {
+  if (arrival?.account !== left) return new Set()
   const { address, ids } = arrival
   const made = new Set(shown.filter(({ id }) => !ids.has(id) && !isCloudProjectId(id)).map(({ id }) => id))
   const moved = moveProjects(left, null, made)
   // The link opened something of the other person's, so it is followed again.
-  if (!moved?.length) window.history.replaceState(null, '', address)
+  if (moved?.length) return made
+  window.history.replaceState(null, '', address)
+  return new Set()
 }
 
 /** What to say on the first page after a sign-out. It names no project and no person. */

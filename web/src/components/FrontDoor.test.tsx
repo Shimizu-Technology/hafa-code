@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { WORK_NOT_KEPT, WORK_STAYS_HERE } from '../lib/whereWorkIs'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
@@ -13,8 +14,8 @@ function calls(...legs: Array<[string, number]>) {
   return { stdout: legs.map((leg) => `\u0001sail ${JSON.stringify(leg)}\n`).join(''), stderr: '', finished: true }
 }
 
-function open(returning = false) {
-  const props = { account: <button type="button">Sign in</button>, returning, onLeave: vi.fn(), onNewProject: vi.fn(), onOpenPractice: vi.fn(), onOpenProject: vi.fn() }
+function open(returning = false, note = WORK_STAYS_HERE) {
+  const props = { account: <button type="button">Sign in</button>, note, returning, onLeave: vi.fn(), onNewProject: vi.fn(), onOpenPractice: vi.fn(), onOpenProject: vi.fn() }
   render(<FrontDoor {...props} />)
   return props
 }
@@ -41,6 +42,63 @@ describe('FrontDoor', () => {
     const project = onOpenProject.mock.calls[0][0]
     expect(project).toMatchObject({ kind: 'web', entryPath: 'index.html', openPath: 'route.js' })
     expect(project.files[0].content).toContain('sail("south", 15)')
+  })
+
+  it('says that JavaScript is loading only while it is, and that it is the first time only when it is', async () => {
+    vi.useFakeTimers()
+    try {
+      open()
+      const says = () => document.querySelector('.door-report')!.textContent
+      const press = () => {
+        let start!: () => void
+        let end!: (result: ReturnType<typeof calls>) => void
+        run.mockImplementationOnce((_path, _code, onStart) => { start = onStart; return new Promise((resolve) => { end = resolve }) })
+        fireEvent.click(screen.getByRole('button', { name: 'Run' }))
+        return { start, end }
+      }
+      const wait = () => act(() => vi.advanceTimersByTimeAsync(1_000))
+
+      const first = press()
+      await wait()
+      expect(says()).toContain('Getting JavaScript ready…')
+      act(() => first.start())
+      expect(says()).toContain('Running your code…')
+      await act(async () => first.end(calls(['west', 2])))
+
+      const second = press()
+      act(() => second.start())
+      await wait()
+      expect(says()).toContain('Running your code…')
+      expect(says()).not.toContain('first run')
+      await act(async () => second.end(calls(['west', 2])))
+
+      // A program that was cut short leaves a runner that has to load again.
+      const third = press()
+      await wait()
+      expect(says()).toContain('Getting JavaScript ready…')
+      expect(says()).not.toContain('first run')
+      act(() => third.start())
+      expect(says()).toContain('Running your code…')
+      await act(async () => third.end(calls(['west', 2])))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('promises to keep work here only when the browser does', () => {
+    open()
+    expect(screen.getByText(/stays in this browser/)).toBeTruthy()
+    cleanup()
+    open(false, WORK_NOT_KEPT)
+    expect(screen.queryByText(/stays in this browser/)).toBeNull()
+    expect(screen.getByText(/can't keep your work/)).toBeTruthy()
+  })
+
+  it('counts one mile as one mile', () => {
+    open()
+    fireEvent.change(screen.getByLabelText(/^Your first program/), { target: { value: 'sail("north", 1)\nsail("east", 2)' } })
+    expect(screen.getByRole('button', { name: 'Change 1 mile north' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Change 2 miles east' })).toBeTruthy()
   })
 
   it.each([

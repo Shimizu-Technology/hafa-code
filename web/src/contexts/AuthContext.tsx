@@ -11,7 +11,7 @@ import { createLazyModule } from '../lib/lazyModule'
 import { holdOptionalDownloadsUntil, runAfterEditor } from '../lib/startupScheduler'
 import { accountOfOlderList } from '../lib/accountLists'
 import { accountLeft, nobodyNoted, noteSignOut, openWorkspace, readLastAccount, rememberLastAccount, signOutMark, type WorkspaceAccount } from '../lib/workspaceAccount'
-import { noteDeparture } from '../lib/workspaceOpening'
+import { noteDeparture, passOnTyped } from '../lib/workspaceOpening'
 import type { ClerkSnapshot } from './ClerkBridge'
 
 /**
@@ -37,6 +37,17 @@ export interface CloudAuthControls {
   mountUserButton: ((node: HTMLDivElement) => () => void) | null
 }
 
+/**
+ * Someone is signed in, but the server has not said whose account that is: it could not confirm their email
+ * address, it failed, or it takes long. The page asks again by itself; `retry` asks now. After `signOut` no answer opens the account.
+ */
+export interface UnconfirmedSignIn {
+  message: string
+  signOutFailed?: boolean
+  retry: () => Promise<void>
+  signOut: () => Promise<void>
+}
+
 interface AuthContextType {
   /**
    * Whose workspace to show: the last account signed in here, until Clerk answers that nobody or someone
@@ -48,6 +59,7 @@ interface AuthContextType {
   user: CloudUser | null
   organizations: CloudOrganization[]
   syncSession: () => Promise<void>
+  unconfirmed?: UnconfirmedSignIn | null
   cloudAuth: CloudAuthControls
 }
 
@@ -105,6 +117,7 @@ let startupPlan: { startup: ClerkStartup; settle: () => void } | null = null
 
 /** The next try to learn from Rails whose account a sign-in is. */
 const SESSION_RETRY_MS = 5_000
+const NOT_OPENED = "We couldn't open your account right now. Try again in a moment."
 
 /** The account whose workspace is shown, and the one way to change it. */
 function useShownAccount(initial: () => WorkspaceAccount | null) {
@@ -117,6 +130,7 @@ function useShownAccount(initial: () => WorkspaceAccount | null) {
     const left = before?.id === next?.id ? undefined : before?.id
     const mistaken = first && left !== undefined && markOnArrival !== null && signOutMark(left) === markOnArrival
     if (!noted) {
+      if (left !== undefined) passOnTyped()
       if (left !== undefined && !mistaken) noteSignOut(left)
       rememberLastAccount(next, mistaken)
     }
@@ -186,6 +200,7 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
   const { account, shownRef, show } = useShownAccount(() => lastAccountHere(expectingSession))
   const [user, setUser] = useState<CloudUser | null>(null)
   const [organizations, setOrganizations] = useState<CloudOrganization[]>([])
+  const [unconfirmed, setUnconfirmed] = useState<UnconfirmedSignIn | null>(null)
   const answeredRef = useRef(false)
   const [firstAnswer, setFirstAnswer] = useState(false)
   const [bridgeCrashed, setBridgeCrashed] = useState(false)
@@ -212,8 +227,8 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
   useEffect(() => {
     const heard = () => {
       const current = snapshotRef.current
-      // Asked twice: one failed read says so too, and must not hand the student's new work to a visitor.
-      if ((!current?.isLoaded || current.unsure) && accountLeft()) show(null, !answeredRef.current && accountLeft(), true)
+      // Asked twice: one failed read says so too, and must neither close the workspace nor hand its new work to a visitor.
+      if ((!current?.isLoaded || current.unsure) && accountLeft() && accountLeft()) show(null, !answeredRef.current, true)
     }
     window.addEventListener('storage', heard)
     return () => window.removeEventListener('storage', heard)
@@ -257,6 +272,7 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
       rememberSignedIn(false)
       queueMicrotask(() => {
         show(null, first)
+        setUnconfirmed(null)
         setUser(null)
         setOrganizations([])
         setFirstAnswer(true)
@@ -266,16 +282,46 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
 
     rememberSignedIn(true)
     let asking = true
+    let request: Promise<void> | null = null
     let retry = 0
-    const ask = async () => {
+    /** One request at a time, however often it is told to ask. An answer that comes after `stop` counts for nothing. */
+    const ask = () => {
+      window.clearTimeout(retry)
+      if (asking && !request) {
+        const mine: Promise<void> = openAccount(() => request === mine)
+        request = mine
+      }
+      return request ?? Promise.resolve()
+    }
+    const stop = () => {
+      asking = false
+      request = null
+      window.clearTimeout(retry)
+    }
+    const signOut = async () => {
+      stop()
+      try {
+        await snapshotRef.current?.signOut()
+      } catch {
+        if (snapshotRef.current?.userId !== person) return
+        asking = true
+        setUnconfirmed({ message: "We couldn't sign you out. Check your connection, then press Sign out again.", signOutFailed: true, retry: ask, signOut })
+      }
+    }
+    const openAccount = async (wanted: () => boolean) => {
+      const slow = window.setTimeout(() => { if (wanted()) setUnconfirmed({ message: NOT_OPENED, retry: ask, signOut }) }, SESSION_RETRY_MS)
       const res = await api.createSession(await snapshotRef.current?.getToken() ?? null)
-      if (!asking) return
+      window.clearTimeout(slow)
+      if (!wanted()) return
+      request = null
       if (res.data?.user) {
         setUser(res.data.user)
         setOrganizations(res.data.organizations ?? [])
+        setUnconfirmed(null)
         show({ id: res.data.user.id, person }, first)
       } else {
         console.error('Session sync failed:', res.error)
+        setUnconfirmed({ message: res.code === 'email_unconfirmed' && res.error ? res.error : NOT_OPENED, retry: ask, signOut })
         retry = window.setTimeout(() => { void ask() }, SESSION_RETRY_MS)
       }
       setFirstAnswer(true)
@@ -286,8 +332,9 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
     })
     void ask()
     return () => {
-      asking = false
-      window.clearTimeout(retry)
+      stop()
+      // Its buttons act for this person only.
+      setUnconfirmed(null)
     }
   }, [isLoaded, person, show, shownRef, unsure])
 
@@ -352,7 +399,7 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
   const Bridge = bridge?.default
 
   return (
-    <AuthContext.Provider value={{ account, isSignedIn, isLoading, user: isSignedIn ? user : null, organizations: isSignedIn ? organizations : NO_ORGANIZATIONS, syncSession, cloudAuth }}>
+    <AuthContext.Provider value={{ account, isSignedIn, isLoading, user: isSignedIn ? user : null, organizations: isSignedIn ? organizations : NO_ORGANIZATIONS, syncSession, unconfirmed, cloudAuth }}>
       {children}
       {Bridge && !bridgeCrashed && (
         <ClerkErrorBoundary onError={handleBridgeCrash}>
