@@ -3,42 +3,77 @@ require "cgi"
 class OrganizationInviteEmailService
   BRAND_NAME = "Hafa Code"
   DEFAULT_REPLY_TO_EMAIL = "support@shimizu-technology.com"
-  class ConfigurationError < StandardError; end
+  NOT_SENT = "The email wasn't sent. Copy the link and send it yourself."
+  NOT_SURE = "We couldn't tell if the email went out. Copy the link and send it yourself to be sure."
+  # The service said no, or we never reached it. After any other error the email may have gone out.
+  REFUSED = [ Resend::Error, Net::OpenTimeout, SocketError, Errno::ECONNREFUSED, Errno::EHOSTUNREACH, Errno::ENETUNREACH ].freeze
 
   class << self
-    def send_invite!(invitation:, invitation_url:)
-      raise ConfigurationError, "Invitation email is not configured" unless configured?
-
-      response = Resend::Emails.send(
-        {
-          from: from_email,
-          reply_to: reply_to_email,
-          to: invitation.email,
-          subject: "#{invitation.invited_by.full_name} invited you to #{invitation.organization.name} on #{BRAND_NAME}",
-          html: invite_html(invitation: invitation, invitation_url: invitation_url),
-          text: invite_text(invitation: invitation, invitation_url: invitation_url)
-        }
-      )
-
-      Rails.logger.info("[OrgInviteEmail] sent invitation #{invitation.id}")
-      response
+    def configured?
+      ENV["RESEND_API_KEY"].present? && from_email.present?
     end
 
-    def configured?
-      if ENV["RESEND_API_KEY"].blank?
-        Rails.logger.warn("[OrgInviteEmail] RESEND_API_KEY not configured; skipping invite email")
-        return false
-      end
+    # Emails each invitation its link, in one request, and notes on each what became of it.
+    # Takes up to 100 invitations as { invitation => link }.
+    def deliver(links)
+      return unless configured?
 
-      if from_email.blank?
-        Rails.logger.warn("[OrgInviteEmail] RESEND_FROM_EMAIL or MAILER_FROM_EMAIL not configured; skipping invite email")
-        return false
-      end
-
-      true
+      invitations = links.keys
+      response = Resend::Batch.send(
+        links.map { |invitation, invitation_url| message(invitation, invitation_url) },
+        options: { batch_validation: "permissive", idempotency_key: idempotency_key(invitations) }
+      )
+      refused, sent = invitations.partition.with_index { |_, index| Array(response[:errors]).any? { |error| error["index"] == index } }
+      sent.zip(Array(response[:data])) { |invitation, email| note_sent(invitation, email) }
+      note_not_sent(refused, "refused address")
+    rescue Resend::Error::InternalServerError => e
+      note_not_sure(invitations, e.class)
+    rescue *REFUSED => e
+      note_not_sent(invitations, e.class)
+    rescue SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError, HTTParty::Error => e
+      note_not_sure(invitations, e.class)
     end
 
     private
+
+    # The same until an answer is clear, so that a second try can't send a second email. A renewed link is a new email.
+    def idempotency_key(invitations)
+      Digest::SHA256.hexdigest(invitations.map { |invitation| [ invitation.id, invitation.token, invitation.send_attempts ] }.to_json)
+    end
+
+    # What went wrong is logged by its kind only: the message can quote someone's address.
+    def note_sent(invitation, email)
+      Rails.logger.info("[OrgInviteEmail] sent invitation #{invitation.id}")
+      invitation.update!(
+        delivery_status: "sent", delivery_error: nil, last_sent_at: Time.current,
+        send_attempts: invitation.send_attempts + 1, provider_message_id: email&.fetch("id", nil)
+      )
+    end
+
+    def note_not_sent(invitations, reason)
+      invitations.each do |invitation|
+        Rails.logger.error("[OrgInviteEmail] invitation #{invitation.id} not sent: #{reason}")
+        invitation.update!(delivery_status: "failed", delivery_error: NOT_SENT, send_attempts: invitation.send_attempts + 1)
+      end
+    end
+
+    def note_not_sure(invitations, reason)
+      invitations.each do |invitation|
+        Rails.logger.error("[OrgInviteEmail] no clear answer for invitation #{invitation.id}: #{reason}")
+        invitation.update!(delivery_status: "unknown", delivery_error: NOT_SURE)
+      end
+    end
+
+    def message(invitation, invitation_url)
+      {
+        from: from_email,
+        reply_to: reply_to_email,
+        to: invitation.email,
+        subject: "#{invitation.invited_by.full_name} invited you to #{invitation.organization.name} on #{BRAND_NAME}",
+        html: invite_html(invitation: invitation, invitation_url: invitation_url),
+        text: invite_text(invitation: invitation, invitation_url: invitation_url)
+      }
+    end
 
     def from_email
       ENV["RESEND_FROM_EMAIL"].presence || ENV["MAILER_FROM_EMAIL"].presence

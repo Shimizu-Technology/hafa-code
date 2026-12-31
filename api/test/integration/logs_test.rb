@@ -3,8 +3,6 @@ require "test_helper"
 # Whoever can read the server's log must not find what a person typed there. Every line counts, also the
 # database lines that only a more detailed log level writes.
 class LogsTest < ActionDispatch::IntegrationTest
-  include ActiveJob::TestHelper
-
   # Everything a request can carry that nobody types: numbers, choices from a list the server checks, and `files`,
   # whose own fields are checked one by one.
   NOT_TYPED = %w[
@@ -102,34 +100,45 @@ class LogsTest < ActionDispatch::IntegrationTest
   end
 
   test "a class and its invitations" do
-    sent = nil
-    with_mail(->(payload) { sent = payload; { "id" => "typed-nothing" } }) do
-      log = logged do
-        post "/api/v1/organizations", params: { name: "Typed class", school_year: "Typed term" }.to_json, headers: headers_for(@teacher, admin: true)
-        assert_response :created
-        patch "/api/v1/organizations/#{@organization.id}", params: { name: "Typed class again", school_year: "Typed again" }.to_json, headers: headers_for(@teacher)
-        assert_response :success
-        perform_enqueued_jobs do
-          post "/api/v1/organizations/#{@organization.id}/invite",
-            params: { email: "nina.typed@example.test", role: "student" }.to_json, headers: headers_for(@teacher)
-          assert_response :created
-          post "/api/v1/organizations/#{@organization.id}/bulk_invite",
-            params: { emails: "kiko.typed@example.test, dua.typed@example.test" }.to_json, headers: headers_for(@teacher)
-          assert_response :success
-          post "/api/v1/organizations/#{@organization.id}/invitations/#{response.parsed_body.dig("invitations", 0, "id")}/resend", params: "{}", headers: headers_for(@teacher)
-          assert_response :success
-        end
-        get "/api/v1/organizations/#{@organization.id}/export", headers: headers_for(@teacher)
-        assert_response :success
-      end
+    sent = []
+    log = with_mail(->(messages) { sent.concat(messages); { data: messages.map { { "id" => "typed-nothing" } } } }) { logged { invite_people } }
 
-      assert sent, "no invitation was sent"
+    assert_equal 4, sent.size
+    assert_nothing_typed log
+    assert_no_match(/#invite=/, log)
+  end
+
+  test "invitations that the email service refuses, address by address or all at once, or never answers" do
+    refused = ->(messages) { { data: [], errors: messages.each_with_index.map { |message, index| { "index" => index, "message" => "#{message[:to]} is not allowed" } } } }
+    all_refused = ->(messages) { raise Resend::Error::InvalidRequestError, "#{messages.first[:to]} is not allowed" }
+    no_answer = ->(messages) { raise Net::ReadTimeout, messages.first[:text] }
+
+    [ refused, all_refused, no_answer ].each do |answer|
+      log = with_mail(answer) { logged { invite_people } }
+
+      assert_match(/invitation \d+/, log)
       assert_nothing_typed log
       assert_no_match(/#invite=/, log)
     end
   end
 
   private
+
+  def invite_people
+    post "/api/v1/organizations", params: { name: "Typed class", school_year: "Typed term" }.to_json, headers: headers_for(@teacher, admin: true)
+    assert_response :created
+    url = "/api/v1/organizations/#{@organization.id}"
+    patch url, params: { name: "Typed class again", school_year: "Typed again" }.to_json, headers: headers_for(@teacher)
+    assert_response :success
+    post "#{url}/invite", params: { email: "nina.typed@example.test", role: "student" }.to_json, headers: headers_for(@teacher)
+    assert_response :created
+    post "#{url}/bulk_invite", params: { emails: "kiko.typed@example.test, dua.typed@example.test" }.to_json, headers: headers_for(@teacher)
+    assert_response :created
+    post "#{url}/invitations/#{response.parsed_body.dig("invitations", 0, "id")}/resend", params: "{}", headers: headers_for(@teacher)
+    assert_response :success
+    get "#{url}/export", headers: headers_for(@teacher)
+    assert_response :success
+  end
 
   def typed_project
     {
@@ -167,11 +176,11 @@ class LogsTest < ActionDispatch::IntegrationTest
   def with_mail(answer)
     before = ENV.to_h.slice("RESEND_API_KEY", "RESEND_FROM_EMAIL", "FRONTEND_URL")
     ENV.update("RESEND_API_KEY" => "re_test_key", "RESEND_FROM_EMAIL" => "noreply@example.test", "FRONTEND_URL" => "https://hafa.example.test")
-    original = Resend::Emails.method(:send)
-    Resend::Emails.define_singleton_method(:send) { |payload| answer.call(payload) }
+    original = Resend::Batch.method(:send)
+    Resend::Batch.define_singleton_method(:send) { |messages, **| answer.call(messages) }
     yield
   ensure
-    Resend::Emails.define_singleton_method(:send, original)
+    Resend::Batch.define_singleton_method(:send, original)
     %w[RESEND_API_KEY RESEND_FROM_EMAIL FRONTEND_URL].each { |key| ENV[key] = before[key] }
   end
 
