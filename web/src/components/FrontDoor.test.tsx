@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { WORK_NOT_KEPT, WORK_STAYS_HERE } from '../lib/whereWorkIs'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
@@ -13,8 +14,8 @@ function calls(...legs: Array<[string, number]>) {
   return { stdout: legs.map((leg) => `\u0001sail ${JSON.stringify(leg)}\n`).join(''), stderr: '', finished: true }
 }
 
-function open(returning = false) {
-  const props = { account: <button type="button">Sign in</button>, returning, onLeave: vi.fn(), onNewProject: vi.fn(), onOpenPractice: vi.fn(), onOpenProject: vi.fn() }
+function open(returning = false, note = WORK_STAYS_HERE) {
+  const props = { account: <button type="button">Sign in</button>, note, returning, onLeave: vi.fn(), onNewProject: vi.fn(), onOpenPractice: vi.fn(), onOpenProject: vi.fn() }
   render(<FrontDoor {...props} />)
   return props
 }
@@ -43,7 +44,7 @@ describe('FrontDoor', () => {
     expect(project.files[0].content).toContain('sail("south", 15)')
   })
 
-  it('says that JavaScript is still loading only until it has loaded, also when the first program never ends', async () => {
+  it('says that JavaScript is loading only while it is, and that it is the first time only when it is', async () => {
     vi.useFakeTimers()
     try {
       open()
@@ -65,13 +66,32 @@ describe('FrontDoor', () => {
       await act(async () => first.end(calls(['west', 2])))
 
       const second = press()
+      act(() => second.start())
       await wait()
       expect(says()).toContain('Running your code…')
       expect(says()).not.toContain('first run')
       await act(async () => second.end(calls(['west', 2])))
+
+      // A program that was cut short leaves a runner that has to load again.
+      const third = press()
+      await wait()
+      expect(says()).toContain('Getting JavaScript ready…')
+      expect(says()).not.toContain('first run')
+      act(() => third.start())
+      expect(says()).toContain('Running your code…')
+      await act(async () => third.end(calls(['west', 2])))
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('promises to keep work here only when the browser does', () => {
+    open()
+    expect(screen.getByText(/stays in this browser/)).toBeTruthy()
+    cleanup()
+    open(false, WORK_NOT_KEPT)
+    expect(screen.queryByText(/stays in this browser/)).toBeNull()
+    expect(screen.getByText(/can't keep your work/)).toBeTruthy()
   })
 
   it('counts one mile as one mile', () => {

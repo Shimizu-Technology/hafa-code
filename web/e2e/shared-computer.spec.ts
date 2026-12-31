@@ -142,6 +142,8 @@ test('two students one after the other: unsent work waits for its owner, and nob
   await page.getByLabel('Project name').fill(`${title}, the second one's`)
   await type(page, '// by the second student')
   await expect.poll(() => inAccount(page, SECOND, title), { timeout: 15_000 }).toEqual([`${title}, the second one's: // by the second student`])
+  // The server has it a moment before the page hears so.
+  await expect(page.getByText('Saved to cloud + local backup')).toBeVisible({ timeout: 15_000 })
   await account(page, 'Sign out').click()
   await expect(page.getByText("You're signed out. Your projects are in your account.")).toBeVisible()
   // Someone types without signing in, too.

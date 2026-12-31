@@ -2303,7 +2303,7 @@ textarea {
 
 /* On laptops the learning column takes Output's place, the code stays where it is, and Output moves under it. */
 @media (min-width: 1180px) and (max-width: 1599px) {
-  .app-shell:has(> .coding-stage.learning-open) { --editor-height: clamp(280px, 46dvh, 620px); }
+  .app-shell:not(.editor-expanded):has(> .coding-stage.learning-open) { --editor-height: clamp(280px, 46dvh, 620px); }
   .coding-stage.learning-open { grid-template-columns: minmax(0, 1fr) clamp(380px, 33vw, 460px); }
   .coding-stage.learning-open .workspace { grid-template-columns: minmax(0, 1fr); }
 }
@@ -2517,7 +2517,7 @@ textarea {
 
 /* Output sits below the code here: Run stays above the code, and the editor leaves Output in view. */
 @media (min-width: 641px) and (max-width: 1179px) and (min-height: 501px) {
-  .app-shell { --editor-height: clamp(280px, 42dvh, 620px); }
+  .app-shell:not(.editor-expanded) { --editor-height: clamp(280px, 42dvh, 620px); }
   .mobile-code-runbar:not([data-kind="web"]) { display: flex; padding: var(--space-2); border-bottom: 1px solid var(--border-code); background: var(--surface-code); }
   .mobile-code-runbar button { min-height: var(--control-lg); border-color: var(--border-code); background: var(--surface-code-raised); color: var(--text-on-code); }
   /* Practice is in the bar at the top. The Rust Lab's only button here can be its download. */
@@ -5259,7 +5259,7 @@ textarea {
 
   .mobile-tab-projects .project-sidebar { height: calc(100dvh - 76px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
   .mobile-tab-home .mobile-home-panel { grid-template-columns: 1fr 1fr; }
-  .mobile-home-panel h2 { grid-column: 1 / -1; }
+  .mobile-home-panel :is(h2, .mobile-home-account) { grid-column: 1 / -1; }
   .mobile-home-resume { grid-row: span 2; }
 
   .popover-panel {

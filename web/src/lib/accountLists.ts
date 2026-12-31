@@ -50,6 +50,9 @@ export function fingerprint(project: SavedProject) {
   return made
 }
 
+/** Whether two versions differ at most in being archived. */
+export const sameText = (one: SavedProject, other: SavedProject) => fingerprint({ ...one, archivedAt: other.archivedAt }) === fingerprint(other)
+
 function readJson(key: string, owner: Owner): unknown {
   try {
     return JSON.parse(localStorage.getItem(storageKey(key, owner)) ?? 'null')

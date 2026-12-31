@@ -215,3 +215,86 @@ describe('an answer that comes after another account’s workspace opened', () =
     expect(arrived).toHaveBeenCalledWith(expect.objectContaining({ data: null, error: 'Still checking who is signed in. Try again in a moment.' }))
   })
 })
+
+describe('a request that changes a project', () => {
+  const asks = () => [
+    ['create', () => api.createProject(createProject('python'))],
+    ['save', () => api.updateProject({ ...createProject('python'), id: '7' })],
+    ['duplicate', () => api.duplicateProject('7', null)],
+    ['archive', () => api.archiveProject('7')],
+    ['restore', () => api.unarchiveProject('7')],
+    ['restore a checkpoint of', () => api.restoreCheckpoint('7', '1')],
+  ] as const
+
+  it.each(asks())('always answers, also when the reply to %s cannot be read', async (_name, ask) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ project: { id: 7, files: null } }))
+    expect(await ask()).toMatchObject({ data: null, error: expect.stringContaining("can't tell"), code: 'no_answer' })
+  })
+
+  const lost: Array<[string, () => Promise<Response>]> = [
+    ['the connection drops', async () => { throw new TypeError('Failed to fetch') }],
+    ['the reply breaks off', async () => new Response('{', { status: 200 })],
+    ['the reply is a page', async () => new Response('<html></html>', { status: 200 })],
+    ['the reply is empty', async () => new Response(null, { status: 204 })],
+    ['the reply says nothing', async () => Response.json(null)],
+    ...[502, 503, 504].map((status): [string, () => Promise<Response>] => [`something on the way answers ${status}`, async () => new Response('<html></html>', { status })]),
+  ]
+  it.each(lost.flatMap(([what, reply]) => asks().map(([name, ask]) => [name, what, reply, ask] as const)))('does not call %s failed when %s', async (_name, _what, reply, ask) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(reply)
+    expect(await ask()).toMatchObject({ data: null, error: expect.stringContaining("can't tell"), code: 'no_answer' })
+  })
+
+  it('says what the server itself says, and what was never sent', async () => {
+    const save = () => api.updateProject({ ...createProject('python'), id: '7' })
+    const request = vi.spyOn(globalThis, 'fetch').mockReset().mockImplementation(async () => Response.json({ error: 'Not now', code: 'email_unconfirmed' }, { status: 503 }))
+    expect(await save()).toMatchObject({ error: 'Not now', code: 'email_unconfirmed' })
+    setAuthTokenGetter(async () => undefined)
+    try {
+      expect(await save()).toMatchObject({ error: 'Still checking who is signed in. Try again in a moment.', code: null })
+      expect(request).toHaveBeenCalledTimes(1)
+    } finally {
+      setAuthTokenGetter(async () => null)
+    }
+  })
+
+  it('does not call a checkpoint failed either, when its answer is lost', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new TypeError('Failed to fetch') })
+    expect(await api.createCheckpoint('7', 'Before lunch')).toMatchObject({ data: null, error: expect.stringContaining("can't tell"), code: 'no_answer' })
+  })
+
+  it('also when a refusal cannot be read', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ code: 'project_conflict', project: { id: 7, files: null } }, { status: 409 }))
+    expect(await api.updateProject({ ...createProject('python'), id: '7' })).toMatchObject({ data: null, error: expect.any(String), conflictProject: null })
+  })
+
+  it('waits for a new project as long as it takes, because asking twice would make two', async () => {
+    vi.useFakeTimers()
+    try {
+      const request = vi.spyOn(globalThis, 'fetch').mockReset().mockImplementation(() => new Promise(() => {}))
+      const answered = vi.fn()
+      void api.createProject(createProject('python')).then(answered)
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(answered).not.toHaveBeenCalled()
+      expect(request).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(asks().slice(1))('gives up on %s after a minute without an answer, and does not call it unsaved', async (_name, ask) => {
+    vi.useFakeTimers()
+    try {
+      let signal: AbortSignal | null | undefined
+      vi.spyOn(globalThis, 'fetch').mockImplementation((_url, options) => { signal = options?.signal; return new Promise(() => {}) })
+      const answered = vi.fn()
+      void ask().then(answered)
+      await vi.advanceTimersByTimeAsync(59_000)
+      expect(answered).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(answered).toHaveBeenCalledWith(expect.objectContaining({ data: null, code: 'no_answer', error: expect.stringContaining("can't tell") }))
+      expect(signal?.aborted).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
