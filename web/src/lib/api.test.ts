@@ -215,3 +215,41 @@ describe('an answer that comes after another account’s workspace opened', () =
     expect(arrived).toHaveBeenCalledWith(expect.objectContaining({ data: null, error: 'Still checking who is signed in. Try again in a moment.' }))
   })
 })
+
+describe('a request that changes a project', () => {
+  const asks = () => [
+    ['create', () => api.createProject(createProject('python'))],
+    ['save', () => api.updateProject({ ...createProject('python'), id: '7' })],
+    ['duplicate', () => api.duplicateProject('7', null)],
+    ['archive', () => api.archiveProject('7')],
+    ['restore', () => api.unarchiveProject('7')],
+    ['restore a checkpoint of', () => api.restoreCheckpoint('7', '1')],
+  ] as const
+
+  it.each(asks())('always answers, also when the reply to %s cannot be read', async (_name, ask) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ project: { id: 7, files: null } }))
+    expect(await ask()).toMatchObject({ data: null, error: expect.stringContaining("can't tell"), code: 'no_answer' })
+  })
+
+  it('also when a refusal cannot be read', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ code: 'project_conflict', project: { id: 7, files: null } }, { status: 409 }))
+    expect(await api.updateProject({ ...createProject('python'), id: '7' })).toMatchObject({ data: null, error: expect.any(String), conflictProject: null })
+  })
+
+  it.each(asks())('gives up on %s after a minute without an answer, and does not call it unsaved', async (_name, ask) => {
+    vi.useFakeTimers()
+    try {
+      let signal: AbortSignal | null | undefined
+      vi.spyOn(globalThis, 'fetch').mockImplementation((_url, options) => { signal = options?.signal; return new Promise(() => {}) })
+      const answered = vi.fn()
+      void ask().then(answered)
+      await vi.advanceTimersByTimeAsync(59_000)
+      expect(answered).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(answered).toHaveBeenCalledWith(expect.objectContaining({ data: null, code: 'no_answer', error: expect.stringContaining("can't tell") }))
+      expect(signal?.aborted).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

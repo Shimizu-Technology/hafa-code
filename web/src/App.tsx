@@ -100,7 +100,7 @@ import { copyPreviewNote, notePreviewStarted } from './lib/unfinishedPreviews'
 import { createTabLibrary, withTypedSince, type SyncResult } from './lib/tabLibrary'
 import { createAccountLibrary } from './lib/accountLibrary'
 import { WORK_NOT_KEPT, WORK_STAYS_HERE, WORK_WAITS_HERE } from './lib/whereWorkIs'
-import { fingerprint, moveProjects, projectsToOffer, readList, rememberOffer } from './lib/accountLists'
+import { fingerprint, moveProjects, projectsToOffer, readList, rememberOffer, sameText } from './lib/accountLists'
 import { accountLeft, openWorkspace, setOpenWorkspace, storageKey, type WorkspaceAccount } from './lib/workspaceAccount'
 import { handedBackIds, noteCopy, noteShown, openWorkspaceFor, signOutNotice, takeLanguageLink } from './lib/workspaceOpening'
 import { BrowserProjectsDialog } from './components/BrowserProjectsDialog'
@@ -168,6 +168,8 @@ const PUT_BACK_DELAY_MS = 1_000
 
 const versionKey = (project: SavedProject) => `${project.id}@${project.lockVersion}`
 const CLOUD_SAVE_RETRY_DELAYS = [1_500, 3_000, 6_000]
+/** A change that nobody confirmed is not called a failure: the server may have made it. */
+const problem = (failure: string, { error, code }: { error: string | null; code?: string | null }) => code === 'no_answer' ? error : `${failure}: ${error || 'unknown error'}`
 const UNCHECKED_NOTICE = "We can't check who's signed in. This is the work of the last person signed in here."
 
 /** Another account's workspace starts afresh: nothing of the last one stays in dialogs, output or memory. */
@@ -553,11 +555,10 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       ? api.updateProject(projectToSave)
       : api.createProject(projectToSave)
     projectRequestsRef.current.set(projectId, request)
-    const res = await request
-    projectRequestsRef.current.delete(projectId)
+    const res = await request.finally(() => projectRequestsRef.current.delete(projectId))
 
     // Another tab, or an answer that never arrived, may have saved this very text already.
-    const savedProject = res.data ?? (res.conflictProject && fingerprint(res.conflictProject) === fingerprint(projectToSave) ? res.conflictProject : null)
+    const savedProject = res.data ?? (res.conflictProject && sameText(res.conflictProject, projectToSave) ? res.conflictProject : null)
     if (!savedProject) {
       if (res.code === 'project_conflict') {
         syncRetryCountsRef.current.delete(projectId)
@@ -609,10 +610,10 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
         syncRetryCountsRef.current.set(projectId, retryCount + 1)
         updateCloudSaveStatus(projectId, 'pending')
         scheduleCloudSave(projectId, retryDelay)
-        setNotice(`Cloud save failed: ${res.error || 'unknown error'}. Your local copy is safe; retry ${retryCount + 1} of ${CLOUD_SAVE_RETRY_DELAYS.length} is scheduled.`)
+        setNotice(`${problem('Cloud save failed', res)}. Your local copy is safe; retry ${retryCount + 1} of ${CLOUD_SAVE_RETRY_DELAYS.length} is scheduled.`)
       } else {
-        updateCloudSaveStatus(projectId, 'failed')
-        setNotice(`Cloud save failed after ${CLOUD_SAVE_RETRY_DELAYS.length} retries: ${res.error || 'unknown error'}. Your local copy is safe; edit again or reconnect to retry.`)
+        updateCloudSaveStatus(projectId, res.code === 'no_answer' ? 'pending' : 'failed')
+        setNotice(`${problem(`Cloud save failed after ${CLOUD_SAVE_RETRY_DELAYS.length} retries`, res)}. Your local copy is safe; edit again or reconnect to retry.`)
       }
       return
     }
@@ -629,9 +630,11 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       if (runStartRef.current?.projectId === projectId) runStartRef.current = { ...runStartRef.current, projectId: savedProject.id }
     }
     const latestProject = libraryRef.current.projects.find((candidate) => candidate.id === projectId)
-    const changedWhileSaving = Boolean(latestProject && latestProject.updatedAt !== projectToSave.updatedAt)
+    // Compared by its text: two edits can carry the same time.
+    const isAsSent = (latest: SavedProject) => fingerprint(latest) === fingerprint(projectToSave)
+    const changedWhileSaving = Boolean(latestProject && !isAsSent(latestProject))
     // Newer edits win over the copy that was sent, including a letter typed since the last render.
-    const withSavedDetails = (latest: SavedProject): SavedProject => latest.updatedAt === projectToSave.updatedAt
+    const withSavedDetails = (latest: SavedProject): SavedProject => isAsSent(latest)
       ? savedProject
       : {
           ...latest,
@@ -1597,30 +1600,33 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   const changeInCloud = async <Answer extends { data: SavedProject | null }>(projectId: string, ask: (newest: SavedProject) => Promise<Answer>, inAccount?: SavedProject) => {
     while (projectRequestsRef.current.has(projectId)) await projectRequestsRef.current.get(projectId)
     const newest = libraryRef.current.projects.find((candidate) => candidate.id === projectId) ?? project
-    const { updatedAt } = inAccount ?? newest
+    const known = inAccount ?? newest
     const request = ask(newest)
     projectRequestsRef.current.set(projectId, request)
-    const res = await request
-    const answer = res.data
-    if (answer) {
-      accountLibrary?.confirm(answer)
-      const typedSince = (candidate: SavedProject) => candidate.id === projectId && candidate.updatedAt !== updatedAt
-      const typed = libraryRef.current.projects.some(typedSince)
-      // Another computer saved in between: on its old version, the next save is refused and becomes a Conflict Copy.
-      const savedElsewhere = inAccount && fingerprint({ ...answer, archivedAt: inAccount.archivedAt }) !== fingerprint(inAccount)
-      const keep = (current: ProjectLibrary): ProjectLibrary => ({
-        ...current,
-        projects: current.projects.map((candidate) => typedSince(candidate)
-          ? { ...candidate, lockVersion: savedElsewhere ? candidate.lockVersion : answer.lockVersion, archivedAt: answer.archivedAt }
-          : candidate.id === projectId ? answer : candidate),
-      })
-      libraryRef.current = keep(libraryRef.current)
-      setLibrary(keep)
-      updateCloudSaveStatus(projectId, typed ? 'pending' : 'saved')
-      if (typed) scheduleCloudSave(projectId)
+    try {
+      const res = await request
+      const answer = res.data
+      if (answer) {
+        accountLibrary?.confirm(answer)
+        const typedSince = (candidate: SavedProject) => candidate.id === projectId && fingerprint(candidate) !== fingerprint(known)
+        const typed = libraryRef.current.projects.some(typedSince)
+        // Saved on another computer since: on its old version, the next save is refused and becomes a Conflict Copy.
+        const savedElsewhere = inAccount && !sameText(answer, inAccount)
+        const keep = (current: ProjectLibrary): ProjectLibrary => ({
+          ...current,
+          projects: current.projects.map((candidate) => typedSince(candidate)
+            ? { ...candidate, lockVersion: savedElsewhere ? candidate.lockVersion : answer.lockVersion, archivedAt: answer.archivedAt }
+            : candidate.id === projectId ? answer : candidate),
+        })
+        libraryRef.current = keep(libraryRef.current)
+        setLibrary(keep)
+        updateCloudSaveStatus(projectId, typed ? 'pending' : 'saved')
+        if (typed) scheduleCloudSave(projectId)
+      }
+      return res
+    } finally {
+      projectRequestsRef.current.delete(projectId)
     }
-    projectRequestsRef.current.delete(projectId)
-    return res
   }
 
   const flushCloudProject = async (projectToFlush: SavedProject) => {
@@ -1632,15 +1638,18 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       syncTimersRef.current.delete(projectToFlush.id)
     }
 
-    const res = await changeInCloud(projectToFlush.id, (newest) => {
+    const res = await changeInCloud(projectToFlush.id, async (newest) => {
       accountLibrary?.sending(newest)
-      return api.updateProject(newest)
+      const saved = await api.updateProject(newest)
+      // An earlier save whose answer never arrived.
+      return saved.conflictProject && sameText(saved.conflictProject, newest) ? { ...saved, data: saved.conflictProject, error: null } : saved
     })
     if (res.error || !res.data) {
-      updateCloudSaveStatus(projectToFlush.id, res.code === 'project_conflict' ? 'conflict' : 'failed')
+      updateCloudSaveStatus(projectToFlush.id, res.code === 'project_conflict' ? 'conflict' : 'pending')
       setNotice(res.code === 'project_conflict'
         ? 'Cloud save conflict: this project changed in another tab. Export your local copy before reloading.'
-        : `Cloud save failed: ${res.error || 'unknown error'}. Your local copy is still safe.`)
+        : `${problem('Cloud save failed', res)}. Your local copy is still safe.`)
+      if (res.code !== 'project_conflict') scheduleCloudSave(projectToFlush.id)
       return null
     }
 
@@ -1663,11 +1672,13 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     if (isSignedIn && isCloudProjectId(flushedProject.id)) {
       const res = await changeInCloud(flushedProject.id, () => api.archiveProject(flushedProject.id), flushedProject)
       if (res.error || !res.data) {
-        setNotice(`Cloud archive failed: ${res.error || 'unknown error'}`)
+        setNotice(`${problem('Cloud archive failed', res)}.`)
         return
       }
 
       activateFallbackProject(libraryRef.current.projects, false)
+      // For a letter that the editor passes on only as it lets go of the project.
+      scheduleCloudSave(flushedProject.id)
       setShowArchived(false)
       setNotice(`${projectToArchive.title || 'Project'} archived.`)
       return
@@ -1695,13 +1706,12 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       if (!inAccount) return
       const res = await changeInCloud(projectToRestore.id, () => api.unarchiveProject(projectToRestore.id), inAccount)
       if (res.error || !res.data) {
-        setNotice(`Cloud restore failed: ${res.error || 'unknown error'}`)
+        setNotice(`${problem('Cloud restore failed', res)}.`)
         return
       }
 
       clearPendingPracticeCheck()
       setLibrary((current) => ({ ...current, activeProjectId: projectToRestore.id }))
-      setActivePath(res.data.files[0].path)
       setShowArchived(false)
       setNotice(`${projectToRestore.title || 'Project'} restored.`)
       return
@@ -1749,7 +1759,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       if (isSignedIn && isCloudProjectId(sourceProject.id)) {
         const response = await api.duplicateProject(sourceProject.id, copyDestinationId)
         if (response.error || !response.data) {
-          setNotice(`Could not duplicate project: ${response.error || 'unknown error'}`)
+          setNotice(`${problem('Could not duplicate project', response)}.`)
           return
         }
         copy = response.data
@@ -2067,7 +2077,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
         setNotice(`Restored ${checkpoint.title}.`)
         return
       }
-      setNotice(`Restore failed: ${res.error || 'unknown error'}`)
+      setNotice(`${problem('Restore failed', res)}.`)
       return
     }
 
@@ -2304,7 +2314,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       return
     }
     // The link names a language: added work of that language opens first, then the account's own, then a new project.
-    const wanted = kind ? moved.filter((project) => project.kind === kind) : moved
+    const wanted = kind ? moved.filter((project) => project.kind === kind && !isArchived(project)) : moved
     const first = wanted.find(({ id }) => id === openThere) ?? wanted[0] ?? moved[0]
     const merged = { activeProjectId: first?.id ?? libraryRef.current.activeProjectId, projects: [...moved, ...others(libraryRef.current)] }
     const next = kind ? openRequestedKind(merged, kind).library : merged

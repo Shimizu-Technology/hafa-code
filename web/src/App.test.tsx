@@ -1071,6 +1071,24 @@ describe('App language guide practice projects', () => {
         expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Python work')
       })
 
+      it('passes over an archived project, when the one that was open stays behind', async () => {
+        const made = (title: string, minute: number) => ({ ...withText(createProject('python', title), `# ${title}`), id: title, updatedAt: `2026-12-01T00:0${minute}:00.000Z` })
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: 'Newest', projects: [{ ...made('Put away', 1), archivedAt: '2026-12-01T00:01:00.000Z' }, made('In use', 2), made('Newest', 3)] }))
+        getProjects.mockResolvedValue({ data: [inCloud('31', 1, 'My loops')].map((own) => ({ ...own, updatedAt: '2026-12-01T00:04:00.000Z' })), error: null })
+        window.history.replaceState(null, '', '/?lang=python')
+        become(null)
+        const open = render(<App />)
+        await act(async () => {})
+        become(1)
+        open.rerender(<App />)
+        await act(async () => {})
+        const user = userEvent.setup()
+        await user.click(screen.getByRole('checkbox', { name: /Put away/ }))
+        await user.click(screen.getByRole('checkbox', { name: /In use/ }))
+        await user.click(screen.getByRole('button', { name: 'Add to my account' }))
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('In use')
+      })
+
       it('is no link for the next student, when the first one never answered', async () => {
         const open = await start('/?lang=ruby')
         getProjects.mockResolvedValue({ data: [inCloud('21', 2, 'Page')], error: null })
@@ -1349,14 +1367,15 @@ describe('App language guide practice projects', () => {
       /** An account whose server refuses a save made on an older version, as Rails does. Each answer waits for the test. */
       async function openLoops(archived = false) {
         const user = userEvent.setup()
-        let stored: SavedProject = { ...inCloud('11', 1, 'Loops'), archivedAt: archived ? '2026-12-01T00:00:00.000Z' : null }
+        const main = inCloud('11', 1, 'Loops')
+        let stored: SavedProject = { ...main, files: [...main.files, { path: 'helper.py', language: 'python', content: '# helps' }], archivedAt: archived ? '2026-12-01T00:00:00.000Z' : null }
         getProjects.mockResolvedValue({ data: archived ? [inCloud('12', 1, 'Lists'), stored] : [stored, inCloud('12', 1, 'Lists')], error: null })
-        const waiting: Array<{ name: string; answer: () => void }> = []
+        const waiting: Array<{ name: string; answer: (arrives?: boolean) => void }> = []
         const asked = (name: string, change: () => Partial<SavedProject> | null) => new Promise<SaveResult>((resolve) => {
-          waiting.push({ name, answer: () => {
+          waiting.push({ name, answer: (arrives = true) => {
             const next = change()
             if (next) stored = { ...stored, ...next, lockVersion: stored.lockVersion! + 1, updatedAt: new Date(Date.now() + 1_000).toISOString() }
-            resolve(next
+            resolve(!arrives ? { data: null, error: "No answer came back, so we can't tell if this went through", status: 0, code: 'no_answer', conflictProject: null } : next
               ? { data: stored, error: null, status: 200, code: null, conflictProject: null }
               : { data: null, error: 'Conflict', status: 409, code: 'project_conflict', conflictProject: stored })
           } })
@@ -1381,9 +1400,9 @@ describe('App language guide practice projects', () => {
           /** The student's other computer saves the same project. */
           saveElsewhere: (text: string) => { stored = { ...withText(stored, text), lockVersion: stored.lockVersion! + 1 } },
           /** Lets the server answer the next request, which has to be this one. */
-          answer: async (name: string) => {
+          answer: async (name: string, arrives = true) => {
             await waitFor(() => expect(waiting[0]?.name).toBe(name), { timeout: 3_000 })
-            await act(async () => waiting.shift()!.answer())
+            await act(async () => waiting.shift()!.answer(arrives))
           },
           expectKept: async (text: string) => {
             const mine = () => readList(1)!.projects.filter(({ title }) => title.includes('Loops')).map(({ id, files }) => [id, files[0].content])
@@ -1451,6 +1470,64 @@ describe('App language guide practice projects', () => {
           ['Loops Conflict Copy', '# typed meanwhile'],
           ['Loops', '# from the other computer'],
         ])
+      }, 15_000)
+
+      it('keeps a second edit made in the same millisecond as the text that was sent', async () => {
+        const { user, type, answer, expectKept } = await openLoops()
+        vi.spyOn(Date.prototype, 'toISOString').mockImplementation(() => '2026-12-05T00:00:00.000Z')
+        await type('# one')
+        await answer('save')
+        await type('# two')
+        await waitFor(() => expect(api.updateProject).toHaveBeenCalledTimes(2), { timeout: 3_000 })
+        await type('# three')
+        await answer('save')
+        await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+        await type('# four')
+        await answer('save')
+        await expectKept('# four')
+      }, 15_000)
+
+      it('finds out by itself about a save whose answer never came, and makes no copy of it', async () => {
+        const { user, type, answer, server } = await openLoops()
+        await type('# typed first')
+        await archive(user)
+        // Rails has saved it, and nobody here knows.
+        await answer('save', false)
+        expect(await screen.findByText(/^No answer came back, so we can't tell if this went through\. Your local copy is still safe/)).toBeTruthy()
+        expect(screen.queryByText(/failed/)).toBeNull()
+        await answer('save')
+        await screen.findByText('Saved to cloud + local backup')
+        expect(server().files[0].content).toBe('# typed first')
+        await archive(user)
+        await answer('save')
+        await answer('archive')
+        await screen.findByText('Loops archived.')
+        expect(readList(1)!.projects.filter(({ title }) => title.includes('Conflict'))).toEqual([])
+      }, 15_000)
+
+      it('sends a letter that arrives just as the project is archived', async () => {
+        const { user, answer, server } = await openLoops()
+        await archive(user)
+        await answer('save')
+        // The editor passes the letter on after the answer, as it lets go of the project.
+        await act(async () => {
+          const passOn = editorHarness.onChange!
+          await answer('archive')
+          passOn('# last letter')
+        })
+        await screen.findByText('Loops archived.')
+        await answer('save')
+        expect(server().files[0].content).toBe('# last letter')
+      }, 15_000)
+
+      it('keeps the open file open when the project is restored', async () => {
+        const { user, answer } = await openLoops(true)
+        const helper = () => screen.getAllByText('helper.py').map((label) => label.closest<HTMLButtonElement>('.file-tabs button, .file-row-main')).find(Boolean)!
+        await user.click(helper())
+        await restore(user)
+        await answer('restore')
+        await screen.findByText('Loops restored.')
+        expect(helper().closest('.active')).toBeTruthy()
       }, 15_000)
 
       it('waits for a save already on its way before it archives', async () => {
@@ -2419,8 +2496,8 @@ describe('App language guide practice projects', () => {
     // The unsynced local starter also saves to the cloud; keep that quiet so it cannot replace the copy notice.
     vi.spyOn(api, 'createProject').mockImplementation(async (localProject) => ({ data: { ...localProject, id: '99' }, error: null, status: 201, code: null, conflictProject: null }) as never)
     const duplicateCloudProject = vi.spyOn(api, 'duplicateProject')
-      .mockResolvedValueOnce({ data: null, error: 'Classroom service unavailable' })
-      .mockResolvedValueOnce({ data: cloudCopy, error: null })
+      .mockResolvedValueOnce({ data: null, error: 'Classroom service unavailable', status: 503, code: null, conflictProject: null })
+      .mockResolvedValueOnce({ data: cloudCopy, error: null, status: 201, code: null, conflictProject: null })
 
     render(<App />)
     await user.click((await screen.findAllByRole('button', { name: /^Cloud starter Ruby/ }))[0])
@@ -2473,7 +2550,7 @@ describe('App language guide practice projects', () => {
     await user.click(within(screen.getByRole('dialog', { name: 'Where should the copy live?' })).getByRole('button', { name: 'Duplicate here' }))
     await waitFor(() => expect(duplicate).toHaveBeenCalled())
     await act(async () => {
-      resolveDuplicate({ data: copy, error: null })
+      resolveDuplicate({ data: copy, error: null, status: 201, code: null, conflictProject: null })
       resolveCreate({ data: { ...autosavingProject, id: '44', owner: source.owner, lockVersion: 0 }, error: null, status: 201, code: null, conflictProject: null })
       await Promise.all([duplicateResult, createResult])
     })
