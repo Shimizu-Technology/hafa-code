@@ -100,7 +100,7 @@ import { createTabLibrary, withTypedSince, type SyncResult } from './lib/tabLibr
 import { createAccountLibrary } from './lib/accountLibrary'
 import { fingerprint, moveProjects, projectsToOffer, readList, rememberOffer } from './lib/accountLists'
 import { accountLeft, openWorkspace, setOpenWorkspace, storageKey, type WorkspaceAccount } from './lib/workspaceAccount'
-import { noteShown, openWorkspaceFor, signOutNotice, takeLanguageLink } from './lib/workspaceOpening'
+import { noteCopy, noteShown, openWorkspaceFor, signOutNotice, takeLanguageLink } from './lib/workspaceOpening'
 import { BrowserProjectsDialog } from './components/BrowserProjectsDialog'
 import {
   COLOR_MODE_STORAGE_KEY,
@@ -743,6 +743,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       if (saved) savedLibraryRef.current = current
       queueMicrotask(() => setLocalBackupAvailable(saved))
       if (copies.length > 0) {
+        copies.forEach((copy) => noteCopy(copy))
         const withCopies = (latest: ProjectLibrary) => ({ ...latest, projects: [...copies, ...latest.projects] })
         libraryRef.current = withCopies(libraryRef.current)
         queueMicrotask(() => {
@@ -1700,6 +1701,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
             ? { id: destinationOrganization.id, name: destinationOrganization.name, slug: destinationOrganization.slug }
             : null,
         })
+        noteCopy(copy, sourceProject)
       }
 
       clearPendingPracticeCheck()

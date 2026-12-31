@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { clearSentWork, fingerprint, moveProjects, projectsToOffer, readList, rememberOffer, settleLateSave, sortBrowserList } from './accountLists'
 import { markProjectPendingCloudSync } from './cloudSyncStorage'
+import { LESSON_LINKS_STORAGE_KEY } from './lessonLinks'
+import { PRACTICE_PROGRESS_STORAGE_KEY } from './practiceProgress'
 import { CHECKPOINT_STORAGE_KEY, PROJECT_LIBRARY_STORAGE_KEY, createLocalCheckpoint, createProject, loadProjectLibrary } from './projectStorage'
 import { createTabLibrary } from './tabLibrary'
 import type { SavedProject } from './projectTypes'
@@ -53,8 +55,16 @@ describe('moving projects into an account', () => {
 
   test('tells what the account’s list holds now, when that had other unsent text under the same number', () => {
     store(FIRST, [{ ...picked, files: [{ ...picked.files[0], content: 'typed in the account' }] }])
+    localStorage.setItem(PRACTICE_PROGRESS_STORAGE_KEY, JSON.stringify({ completedChallengeIds: [], projectChallenges: { [picked.id]: 'python-variables' } }))
+    const lesson = { returnUrl: null, returnLabel: null, starterKey: 'lesson-1', updatedAt: at(0) }
+    localStorage.setItem(LESSON_LINKS_STORAGE_KEY, JSON.stringify({ projects: { [picked.id]: lesson }, starters: { 'lesson-1': picked.id } }))
     const moved = moveProjects(null, FIRST, new Set([picked.id]))!
     expect(moved.map(({ title, files }) => [title, files[0].content])).toEqual([['Picked Conflict Copy', 'text of Picked']])
+    // What belongs to it goes along under its new number, and the account's own project gets none of it.
+    const stored = (key: string) => JSON.parse(localStorage.getItem(`${key}:${FIRST}`)!)
+    expect(stored(CHECKPOINT_STORAGE_KEY)).toEqual({ [moved[0].id]: [expect.objectContaining({ title: 'Before lunch' })] })
+    expect(stored(PRACTICE_PROGRESS_STORAGE_KEY).projectChallenges).toEqual({ [moved[0].id]: 'python-variables' })
+    expect(stored(LESSON_LINKS_STORAGE_KEY)).toEqual({ projects: { [moved[0].id]: lesson }, starters: { 'lesson-1': moved[0].id } })
     expect(readList(FIRST)!.projects.find(({ id }) => id === moved[0].id)).toEqual(moved[0])
     expect(texts(FIRST)).toEqual(['text of Picked', 'typed in the account'])
   })
@@ -138,6 +148,25 @@ describe('the one list of older versions of the site', () => {
     full.mockRestore()
     sortBrowserList()
     expect([texts(FIRST), texts(null)]).toEqual([['text of 7'], ['typed']])
+  })
+
+  test('still knows whose it is after a guest has saved, when only the list said so', () => {
+    store(null, [cloud('7', null)], [], { account: FIRST })
+    const full = fullFor((key) => key.endsWith(`:${FIRST}`))
+    sortBrowserList()
+    const library = loadProjectLibrary()
+    expect(library.projects.map(({ title }) => title)).toEqual(['Ruby Playground'])
+    const tab = createTabLibrary('a')
+    tab.signedOut(library, false)
+    const typed = { ...library, projects: [withText(library.projects[0], 'by a guest', 5)] }
+    tab.sync(typed, true)
+    // The next page has no room for it either.
+    sortBrowserList()
+    expect(loadProjectLibrary().projects.map(({ files }) => files[0].content)).toEqual(['by a guest'])
+    createTabLibrary('b').sync({ ...typed, projects: [withText(typed.projects[0], 'by another guest', 6)] }, true)
+    full.mockRestore()
+    sortBrowserList()
+    expect([texts(FIRST), texts(null)]).toEqual([['text of 7'], ['by another guest']])
   })
 
   test('keeps it also when it is all there is', () => {

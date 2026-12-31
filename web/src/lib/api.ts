@@ -194,7 +194,8 @@ async function fetchApi<T>(endpoint: string, { token: givenToken, late, ...optio
 
   try {
     const token = givenToken !== undefined ? givenToken : getAuthToken ? await getAuthToken() : null
-    if (token === undefined || isLate()) return nobodyWaits()
+    if (isLate()) return nobodyWaits()
+    if (token === undefined) return { data: null, error: 'Still checking who is signed in. Try again in a moment.', status: 0 }
     if (token) headers.Authorization = `Bearer ${token}`
 
     const response = await fetch(`${API_BASE_URL}${endpoint}`, { ...options, headers })

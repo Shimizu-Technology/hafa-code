@@ -7,6 +7,7 @@ import {
   isStranded,
   normalizeProjectLibrary,
   sameProjectContent,
+  strandedIds,
   type ProjectLibrary,
 } from './projectStorage'
 import type { SavedProject } from './projectTypes'
@@ -92,6 +93,9 @@ export function withTypedSince(next: ProjectLibrary, before: ProjectLibrary, cur
 }
 
 /** This tab's side of the shared list: what it last saw there, and which text is its own. */
+/** Only the list may have said whose it is, and a guest's save takes that off. */
+const withOwner = (project: SavedProject): SavedProject => strandedIds.has(project.id) && !project.owner ? { ...project, owner: { id: strandedIds.get(project.id)!, fullName: '' } } : project
+
 export function createTabLibrary(tab: string = crypto.randomUUID()) {
   const start = read()
   const loaded = parse(start.raw)
@@ -149,7 +153,7 @@ export function createTabLibrary(tab: string = crypto.randomUUID()) {
 
   const writeAsGuest = (library: ProjectLibrary, extra: readonly SavedProject[]) => {
     const held = new Set(library.projects.map(({ id }) => id))
-    const projects = [...library.projects.flatMap((project) => savedSince.has(project.id) ? savedSince.get(project.id) ?? [] : project), ...extra.filter(({ id }) => !held.has(id))]
+    const projects = [...library.projects.flatMap((project) => savedSince.has(project.id) ? savedSince.get(project.id) ?? [] : project), ...extra.filter(({ id }) => !held.has(id)).map(withOwner)]
     const others = Object.entries(tabs).filter(([name]) => name !== tab)
     const nextTabs = Object.fromEntries([...others.slice(1 - MOST_TABS), [tab, writes + 1]])
     const kept = projects.filter(({ id }) => apart.has(id)).map(({ id }) => id)

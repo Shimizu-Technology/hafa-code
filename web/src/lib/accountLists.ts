@@ -132,14 +132,18 @@ export function moveProjects(from: Owner, to: Owner, ids: ReadonlySet<string>, u
       return target.projects.find((candidate) => !projects.includes(candidate)) ?? projects.find(({ id }) => id === project.id)!
     })
     const there = withRecords(to)
+    // What belongs to a project follows it to the number it has there.
+    const numbers = new Map(moving.map(({ id }, index) => [id, moved[index].id]))
+    const renumbered = <T,>(all: Record<string, T>) => Object.fromEntries(Object.entries(all).filter(([id]) => numbers.has(id)).map(([id, record]) => [numbers.get(id)!, record]))
+    const links = [...numbers].reduce((all, [id, number]) => replaceLessonProjectId(all, id, number), lessonLinksForProjects(records.links, ids))
     writeRecords(to, {
-      checkpoints: mergeCheckpointLibraries(there.checkpoints, only(records.checkpoints, (id) => ids.has(id))),
+      checkpoints: mergeCheckpointLibraries(there.checkpoints, renumbered(records.checkpoints)),
       practice: mergePracticeProgress(there.practice, {
         // Which exercises were done here was never kept by person.
         completedChallengeIds: from === null ? records.practice.completedChallengeIds : [],
-        projectChallenges: only(records.practice.projectChallenges, (id) => ids.has(id)),
+        projectChallenges: renumbered(records.practice.projectChallenges),
       }),
-      links: mergeLessonLinks(there.links, lessonLinksForProjects(records.links, ids), target.projects.map(({ id }) => id)),
+      links: mergeLessonLinks(there.links, links, target.projects.map(({ id }) => id)),
     })
     writeList(to, ids.has(source.activeProjectId) ? { ...target, activeProjectId: source.activeProjectId } : target)
   } catch {
@@ -208,7 +212,7 @@ export function sortBrowserList() {
     if (whose !== null) byOwner.set(whose, (byOwner.get(whose) ?? new Set()).add(id))
   })
   strandedIds.clear()
-  byOwner.forEach((ids, owner) => { if (!moveProjects(null, owner, ids, unsent)) ids.forEach((id) => strandedIds.add(id)) })
+  byOwner.forEach((ids, owner) => { if (!moveProjects(null, owner, ids, unsent)) ids.forEach((id) => strandedIds.set(id, owner)) })
   // A move that was cut short left two equal copies.
   accountsHere().forEach((owner) => {
     const there = new Map(readList(owner)?.projects.map((project) => [project.id, fingerprint(project)]))

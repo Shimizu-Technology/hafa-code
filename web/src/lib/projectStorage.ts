@@ -138,8 +138,8 @@ export function loadProjectLibrary(starterKind: ProjectKind = DEFAULT_STARTER_KI
   return loadProjectLibraryWithStatus(starterKind).library
 }
 
-/** Projects of an account that are still in the browser's own list, because storage had no room to move them. Kept there, never shown. */
-export const strandedIds = new Set<string>()
+/** Projects of an account that are still in the browser's own list, because storage had no room to move them. Kept there under that account's number, never shown. */
+export const strandedIds = new Map<string, number>()
 export const isStranded = ({ id }: SavedProject) => strandedIds.has(id) && !openWorkspace().account
 
 /** A tab on an older version of the site can write a deleted project back. */

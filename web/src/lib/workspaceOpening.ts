@@ -29,6 +29,11 @@ export function noteShown(projects: readonly SavedProject[]) {
   shown = projects
 }
 
+/** A copy of what this page found on arrival belongs to the same person, though it was made here. */
+export function noteCopy({ id }: SavedProject, of?: SavedProject) {
+  if (!of || arrival?.ids.has(of.id)) arrival?.ids.add(id)
+}
+
 /** The address this page was opened with, when it asks for a language (`?lang=python`). */
 let languageLink: string | null = null
 

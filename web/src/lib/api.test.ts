@@ -206,4 +206,12 @@ describe('an answer that comes after another account’s workspace opened', () =
     await settle()
     expect(fetchSpy).not.toHaveBeenCalled()
   })
+
+  it('answers a request that nobody can sign yet, so that Share does not wait for good', async () => {
+    setAuthTokenGetter(async () => undefined)
+    const arrived = waitFor(api.createShare(own))
+    await settle()
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(arrived).toHaveBeenCalledWith(expect.objectContaining({ data: null, error: 'Still checking who is signed in. Try again in a moment.' }))
+  })
 })

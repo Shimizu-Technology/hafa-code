@@ -13,7 +13,7 @@ import type { ProjectLibrary } from './lib/projectStorage'
 import type { RunnerOutcome } from './lib/runnerOutcome'
 import { api } from './lib/api'
 import { createAccountLibrary } from './lib/accountLibrary'
-import { fingerprint } from './lib/accountLists'
+import { fingerprint, readList } from './lib/accountLists'
 import { rememberLastAccount, setOpenWorkspace } from './lib/workspaceAccount'
 import { noteDeparture, resetArrivalForTests } from './lib/workspaceOpening'
 import type { useAuthContext } from './contexts/AuthContext'
@@ -1130,7 +1130,38 @@ describe('App language guide practice projects', () => {
       expect(guestList()).not.toContain('Private draft')
     })
 
-    it('brings a lesson that was opened before anyone could say who was signed in to the person who opened it', async () => {
+    it.each([
+      ['another tab’s text of it, kept as a Conflict Copy', async (theirs: SavedProject) => {
+        createAccountLibrary(1).save({ activeProjectId: '11', projects: [withText(theirs, '# Private, from the other tab')] }, false)
+        fireEvent.change(screen.getByLabelText('Project name'), { target: { value: 'Private, renamed here' } })
+        await screen.findByText(/Its version is safe in a new Conflict Copy/)
+      }],
+      ['a duplicate of it', async () => {
+        const user = userEvent.setup()
+        await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Duplicate' }))
+        await user.click(screen.getByRole('button', { name: 'Duplicate here' }))
+        await waitFor(() => expect(readList(1)!.projects).toHaveLength(2))
+      }],
+    ])('hands no copy of an account’s project to a guest, when it learns that nobody is here: %s', async (_name, copy) => {
+      const theirs = inCloud('11', 1, 'Private loops', '# Private')
+      localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: fingerprint(theirs) } }))
+      rememberLastAccount({ id: 1, person: 'person_1' })
+      authHarness.value = { ...student(1), isSignedIn: false, isLoading: true, user: null, account: { id: 1, person: 'person_1' } }
+      const open = render(<App />)
+      await act(async () => {})
+      await copy(theirs)
+      expect(readList(1)!.projects).toHaveLength(2)
+      noteDeparture({ left: 1, signedIn: null, mistaken: true })
+      authHarness.value = { ...student(1), isSignedIn: false, user: null, account: null }
+      open.rerender(<App />)
+      await act(async () => {})
+      expect(everywhere()).not.toContain('Private')
+      expect(localStorage.getItem(STORAGE_KEY) ?? '').not.toContain('Private')
+      // It waits for the student it belongs to.
+      expect(readList(1)!.projects.map(({ title }) => title)).toContainEqual(expect.stringMatching(/ Copy$/))
+    })
+
+    it.each([['', ['Lesson one']], [', with their duplicate of it', ['Lesson one Copy', 'Lesson one']]])('brings a lesson that was opened before anyone could say who was signed in to the person who opened it%s', async (_name, titles) => {
       const theirs = inCloud('11', 1, 'Private loops')
       localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: fingerprint(theirs) } }))
       window.history.replaceState(null, '', `/#project=${encodeProjectForShare({ ...createProject('python', 'Lesson one'), files: [{ path: 'main.py', language: 'python', content: '# lesson' }] })}`)
@@ -1139,12 +1170,18 @@ describe('App language guide practice projects', () => {
       const open = render(<App />)
       await act(async () => {})
       expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Lesson one')
+      if (titles.length > 1) {
+        const user = userEvent.setup()
+        await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Duplicate' }))
+        await user.click(screen.getByRole('button', { name: 'Duplicate here' }))
+        await waitFor(() => expect(readList(1)!.projects).toHaveLength(3))
+      }
       noteDeparture({ left: 1, signedIn: null, mistaken: true })
       authHarness.value = { ...student(1), isSignedIn: false, user: null, account: null }
       open.rerender(<App />)
       await act(async () => {})
-      expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Lesson one')
-      expect(guestList()).toContain('Lesson one')
+      expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe(titles[0])
+      expect(guestList()).toEqual(expect.arrayContaining(titles))
       expect(everywhere()).not.toContain('Private loops')
       expect(localStorage.getItem(`${STORAGE_KEY}:1`) ?? '').not.toContain('Lesson one')
     })
