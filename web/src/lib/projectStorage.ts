@@ -178,8 +178,9 @@ export function loadProjectLibraryWithStatus(starterKind: ProjectKind = DEFAULT_
     return { library: migrated, isNew: false }
   }
 
-  // The first save writes it. By then another tab may have stored something, and that is merged.
-  return { library: starterProjectLibrary(starterKind), isNew: true }
+  const library = starterProjectLibrary(starterKind)
+  saveProjectLibrary(library)
+  return { library, isNew: true }
 }
 
 function starterProjectLibrary(kind: ProjectKind = DEFAULT_STARTER_KIND): ProjectLibrary {
