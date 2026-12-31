@@ -10,7 +10,7 @@ import {
 import { createLazyModule } from '../lib/lazyModule'
 import { holdOptionalDownloadsUntil, runAfterEditor } from '../lib/startupScheduler'
 import { accountOfOlderList } from '../lib/accountLists'
-import { accountLeft, openWorkspace, readLastAccount, rememberLastAccount, type WorkspaceAccount } from '../lib/workspaceAccount'
+import { accountLeft, leftByMistake, openWorkspace, readLastAccount, rememberLastAccount, type WorkspaceAccount } from '../lib/workspaceAccount'
 import { noteDeparture } from '../lib/workspaceOpening'
 import type { ClerkSnapshot } from './ClerkBridge'
 
@@ -113,7 +113,7 @@ function useShownAccount(first: () => WorkspaceAccount | null) {
   /** `noted` keeps what another tab has noted about who is signed in. */
   const show = useCallback((next: WorkspaceAccount | null, mistaken = false, noted = false) => {
     const left = shownRef.current
-    if (!noted) rememberLastAccount(next)
+    if (!noted) rememberLastAccount(next, mistaken && left !== null && left.id !== next?.id)
     if (left?.id === next?.id && left?.person === next?.person) return
     if (left && left.id !== next?.id) noteDeparture({ left: left.id, signedIn: (noted ? readLastAccount() : next)?.id ?? null, mistaken })
     shownRef.current = next
@@ -206,7 +206,7 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
   useEffect(() => {
     const heard = () => {
       const current = snapshotRef.current
-      if ((!current?.isLoaded || current.unsure) && accountLeft()) show(null, false, true)
+      if ((!current?.isLoaded || current.unsure) && accountLeft()) show(null, !answeredRef.current && leftByMistake(), true)
     }
     window.addEventListener('storage', heard)
     return () => window.removeEventListener('storage', heard)

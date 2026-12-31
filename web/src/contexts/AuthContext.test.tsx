@@ -260,6 +260,19 @@ describe('CloudAuthProvider', () => {
       await start()
       say({})
       await waitFor(() => expect(account()).toBe('browser'))
+      // It names nobody, and tells other tabs that student 7 was not signed in here to begin with.
+      expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ mistaken: true })
+    })
+
+    it('notes nobody after a sign-out, also of a student who took the place of the one noted', async () => {
+      // From an older version of the site: whose sign-in it was is not known.
+      localStorage.setItem(LAST, JSON.stringify({ id: 6, person: null }))
+      await start()
+      say({ isSignedIn: true, userId: 'user_1' })
+      await waitFor(() => expect(state()).toContain('|in|'))
+      expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ id: 7, person: 'user_1', mistaken: true })
+      say({})
+      await waitFor(() => expect(account()).toBe('browser'))
       expect(localStorage.getItem(LAST)).toBeNull()
     })
 
@@ -302,6 +315,45 @@ describe('CloudAuthProvider', () => {
       // A tab that hears late can clear the note of a student who has just signed in here.
       await elsewhere(null)
       expect(account()).toBe('7')
+    })
+
+    it.each([
+      ['goes back to the visitor who made it, when nobody was signed in to begin with', false, ['Made here']],
+      ['stays with the student, when they signed out there', true, []],
+    ])('work made in a tab that is still asking, when another tab hears first that nobody is signed in: %s', async (_name, signedInThere, inBrowser) => {
+      const list = 'hafa-code-projects-v2'
+      const { createProject } = await import('../lib/projectStorage')
+      const [theirs, made] = [{ ...createProject('ruby', 'Theirs'), id: '11' }, createProject('ruby', 'Made here')]
+      localStorage.setItem(`${list}:7`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: 'typed since' } }))
+      // The other tab, with its own copy of the site's code.
+      await start()
+      if (signedInThere) {
+        say({ isSignedIn: true, userId: 'user_1' })
+        await waitFor(() => expect(state()).toContain('|in|'))
+      }
+      say({})
+      await waitFor(() => expect(account()).toBe('browser'))
+      const heard = localStorage.getItem(LAST)
+
+      cleanup()
+      vi.resetModules()
+      localStorage.setItem('hafa-code-signed-in-hint-v1', '1')
+      localStorage.setItem(LAST, JSON.stringify({ id: 7, person: 'user_1' }))
+      await start()
+      const { noteShown, openWorkspaceFor } = await import('../lib/workspaceOpening')
+      openWorkspaceFor({ id: 7, person: 'user_1' })
+      localStorage.setItem(`${list}:7`, JSON.stringify({ activeProjectId: made.id, projects: [made, theirs], confirmed: { 11: 'typed since' } }))
+      noteShown([made, theirs])
+      await act(async () => {
+        if (heard === null) localStorage.removeItem(LAST)
+        else localStorage.setItem(LAST, heard)
+        window.dispatchEvent(new StorageEvent('storage', { key: LAST }))
+      })
+      expect(account()).toBe('browser')
+      openWorkspaceFor(null)
+      const titles = (key: string) => (JSON.parse(localStorage.getItem(key) ?? '{"projects":[]}') as { projects: Array<{ title: string }> }).projects.map(({ title }) => title)
+      expect(titles(list)).toEqual(inBrowser)
+      expect(titles(`${list}:7`)).toEqual(inBrowser.length > 0 ? ['Theirs'] : ['Made here', 'Theirs'])
     })
 
     it('gives no token when someone else is signed in than the open workspace belongs to', async () => {

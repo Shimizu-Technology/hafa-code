@@ -92,10 +92,10 @@ export function withTypedSince(next: ProjectLibrary, before: ProjectLibrary, cur
   return { activeProjectId: all.some(({ id }) => id === active) ? active : all[0].id, projects: all }
 }
 
-/** This tab's side of the shared list: what it last saw there, and which text is its own. */
 /** Only the list may have said whose it is, and a guest's save takes that off. */
 const withOwner = (project: SavedProject): SavedProject => strandedIds.has(project.id) && !project.owner ? { ...project, owner: { id: strandedIds.get(project.id)!, fullName: '' } } : project
 
+/** This tab's side of the shared list: what it last saw there, and which text is its own. */
 export function createTabLibrary(tab: string = crypto.randomUUID()) {
   const start = read()
   const loaded = parse(start.raw)

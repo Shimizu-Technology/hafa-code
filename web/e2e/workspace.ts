@@ -10,8 +10,8 @@ export async function openWorkspaceFromFrontPage(page: Page) {
 /** What this browser stores under a key for whoever's workspace is open: an account's own list, or the browser's. */
 export function storedHere(page: Page, key = 'hafa-code-projects-v2') {
   return page.evaluate((plain) => {
-    const last = JSON.parse(localStorage.getItem('hafa-code-last-account-v1') ?? 'null') as { id: number } | null
-    return localStorage.getItem(last ? `${plain}:${last.id}` : plain) ?? ''
+    const last = JSON.parse(localStorage.getItem('hafa-code-last-account-v1') ?? 'null') as { id?: number } | null
+    return localStorage.getItem(last?.id ? `${plain}:${last.id}` : plain) ?? ''
   }, key)
 }
 

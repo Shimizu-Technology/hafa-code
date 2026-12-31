@@ -37,13 +37,23 @@ export function readLastAccount(): WorkspaceAccount | null {
   }
 }
 
+/** The last account's sign-in had ended before the page that noticed it was opened. */
+export function leftByMistake() {
+  try {
+    return (JSON.parse(localStorage.getItem(LAST_ACCOUNT_STORAGE_KEY) ?? 'null') as { mistaken?: boolean } | null)?.mistaken === true
+  } catch {
+    return false
+  }
+}
+
 /** Another tab has noted that nobody, or someone else, is signed in. */
 export const accountLeft = () => open.account !== null && readLastAccount()?.id !== open.account.id
 
-export function rememberLastAccount(account: WorkspaceAccount | null) {
+/** `mistaken`: the account noted until now was not signed in when this page opened. Other tabs that show it have to know. */
+export function rememberLastAccount(account: WorkspaceAccount | null, mistaken = false) {
   try {
-    if (account) localStorage.setItem(LAST_ACCOUNT_STORAGE_KEY, JSON.stringify(account))
-    else localStorage.removeItem(LAST_ACCOUNT_STORAGE_KEY)
+    if (account || mistaken) localStorage.setItem(LAST_ACCOUNT_STORAGE_KEY, JSON.stringify({ ...account, ...(mistaken ? { mistaken } : {}) }))
+    else if (readLastAccount()) localStorage.removeItem(LAST_ACCOUNT_STORAGE_KEY)
   } catch {
     // Without storage every page starts with nobody and waits for the sign-in service.
   }
