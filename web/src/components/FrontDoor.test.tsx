@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { WORK_NOT_KEPT, WORK_STAYS_HERE } from '../lib/whereWorkIs'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
+import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_OUTPUT_CLASS } from '../lib/analytics'
 import { PROJECT_KINDS, projectKindDefinition } from '../lib/codeRunner'
 import { FIRST_PROGRAM } from '../lib/sailGuam'
 import { FrontDoor } from './FrontDoor'
@@ -207,7 +207,7 @@ describe('FrontDoor', () => {
     const shown = [...document.querySelectorAll('*')].filter(({ childNodes }) => [...childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.includes(secret)))
     expect(shown.length).toBeGreaterThanOrEqual(3)
     for (const element of shown) {
-      expect(element.closest(REPLAY_MASK_TEXT_SELECTOR), element.outerHTML).toBeTruthy()
+      expect(element.closest(`.${REPLAY_MASK_OUTPUT_CLASS}`), element.outerHTML).toBeTruthy()
       expect(element.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`), element.outerHTML).toBeTruthy()
     }
   })

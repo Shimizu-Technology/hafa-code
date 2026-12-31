@@ -667,12 +667,12 @@ describe('RunnerPanel', () => {
     expect(terminal.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
 
     const outputLine = screen.getByText('secret student output')
-    expect(outputLine.closest(REPLAY_MASK_TEXT_SELECTOR)).toBe(terminal)
+    expect(outputLine.closest(`.${REPLAY_MASK_OUTPUT_CLASS}`)).toBe(terminal)
     expect(outputLine.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBe(terminal)
 
     const fullTracebackPre = terminal.querySelector('details.terminal-full-traceback pre')
     expect(fullTracebackPre?.textContent).toContain('print(secret_var)')
-    expect(fullTracebackPre?.closest(REPLAY_MASK_TEXT_SELECTOR)).toBe(terminal)
+    expect(fullTracebackPre?.closest(`.${REPLAY_MASK_OUTPUT_CLASS}`)).toBe(terminal)
     expect(fullTracebackPre?.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBe(terminal)
 
     const announcement = screen.getByTestId('run-announcement')
