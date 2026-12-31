@@ -5,6 +5,9 @@ module Api
       MAX_FILE_BYTES = 500_000
       MAX_TOTAL_BYTES = Project::MAX_TOTAL_CONTENT_BYTES
       SHARE_TTL = 30.days
+      SHARES_PER_PERSON = 60
+      # A whole school can have one address.
+      SHARES_PER_ADDRESS = 300
 
       def create
         organization = classroom_share_organization
@@ -72,11 +75,32 @@ module Api
       end
 
       def share_rate_limited?
-        ApiRateLimit.exceeded?("share-create:#{request.remote_ip}", limit: 60, period: 1.hour)
+        limit = signed_in_id ? SHARES_PER_PERSON : SHARES_PER_ADDRESS
+        ApiRateLimit.exceeded?(share_limit_key, limit: limit, period: 1.hour)
+      end
+
+      def share_limit_key
+        "share-create:#{signed_in_id || request.remote_ip}"
+      end
+
+      # Sharing needs no account, so a sign-in that can't be read only means that the address is counted.
+      def signed_in_id
+        return @signed_in_id if defined?(@signed_in_id)
+
+        @signed_in_id = ClerkAuth.verify(request.headers["Authorization"].to_s.split.last)&.dig("sub").presence
+      rescue StandardError
+        @signed_in_id = nil
       end
 
       def render_rate_limited
-        render json: { error: "Too many share links created. Please try again later." }, status: :too_many_requests
+        left = ApiRateLimit.minutes_left(share_limit_key, period: 1.hour)
+        again = "Try again in #{left} #{"minute".pluralize(left)}"
+        error = if signed_in_id
+          "You made #{SHARES_PER_PERSON} share links in an hour. #{again}. The links you have still work."
+        else
+          "Too many links were made from this internet connection in an hour. #{again}, or sign in: then only your own links count."
+        end
+        render json: { error: error }, status: :too_many_requests
       end
 
       def normalized_snapshot

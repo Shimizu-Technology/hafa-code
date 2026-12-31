@@ -1,7 +1,7 @@
 module Api
   module V1
     class OrganizationInvitationsController < ApplicationController
-      before_action :authenticate_user!, only: [ :accept ]
+      before_action -> { authenticate_user!(fresh: true) }, only: [ :accept ]
 
       def show
         invitation = OrganizationInvitation.pending.find_by!(token: params[:token])

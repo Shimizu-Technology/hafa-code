@@ -629,25 +629,42 @@ class ProjectsApiTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
-  test "rate limits public share creation" do
-    original_cache = Rails.cache
-    Rails.cache = ActiveSupport::Cache::MemoryStore.new
-    payload = {
-      title: "Shared Ruby",
-      kind: "ruby",
-      files: [ { path: "main.rb", language: "ruby", content: "puts 'hafa'" } ]
-    }
+  test "a school's 300 links an hour are counted by address, and the answer says what to do and when" do
+    assert_equal :created, share_link
+    window = ApiRateLimit.find_by!(key: "share-create:127.0.0.1")
+    window.update!(request_count: 299, window_started_at: 48.5.minutes.ago)
 
-    60.times do
-      post "/api/v1/shares", params: payload.to_json, headers: { "Content-Type" => "application/json" }
-      assert_response :created
-    end
+    assert_equal :created, share_link
+    assert_equal :too_many_requests, share_link
+    assert_equal "Too many links were made from this internet connection in an hour. Try again in 12 minutes, or sign in: then only your own links count.",
+      response.parsed_body["error"]
 
-    post "/api/v1/shares", params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    window.update!(window_started_at: 61.minutes.ago)
+    assert_equal :created, share_link
+  end
 
-    assert_response :too_many_requests
+  test "a signed-in person's 60 links an hour are their own, whatever the address has used" do
+    user = create_user("sharing@example.test")
+    ApiRateLimit.create!(key: "share-create:127.0.0.1", window_started_at: Time.current, request_count: 300)
+
+    assert_equal :created, share_link(auth_headers(user))
+    assert_equal 300, ApiRateLimit.find_by!(key: "share-create:127.0.0.1").request_count
+    ApiRateLimit.find_by!(key: "share-create:#{user.clerk_id}").update!(request_count: 60, window_started_at: 59.5.minutes.ago)
+
+    assert_equal :too_many_requests, share_link(auth_headers(user))
+    assert_equal "You made 60 share links in an hour. Try again in 1 minute. The links you have still work.", response.parsed_body["error"]
+    assert_equal :created, share_link(auth_headers(create_user("classmate@example.test")))
+  end
+
+  test "sharing works when the sign-in can't be read, and counts for the address" do
+    assert_equal :created, share_link("Authorization" => "Bearer nonsense")
+
+    verify = ClerkAuth.method(:verify)
+    ClerkAuth.define_singleton_method(:verify) { |_| raise SocketError }
+    assert_equal :created, share_link("Authorization" => "Bearer nonsense")
+    assert_equal 2, ApiRateLimit.find_by!(key: "share-create:127.0.0.1").request_count
   ensure
-    Rails.cache = original_cache
+    ClerkAuth.define_singleton_method(:verify, verify) if verify
   end
 
   test "organization instructors can view student private organization projects but cannot edit them" do
@@ -1751,4 +1768,16 @@ class ProjectsApiTest < ActionDispatch::IntegrationTest
     assert_equal "private", project.visibility
     assert_predicate project, :valid?
   end
+
+  private
+
+  def share_link(headers = {})
+    post "/api/v1/shares", headers: { "Content-Type" => "application/json" }.merge(headers), params: {
+      title: "Shared Ruby", kind: "ruby", files: [ { path: "main.rb", language: "ruby", content: "puts 'hafa'" } ]
+    }.to_json
+    Rack::Utils::SYMBOL_TO_STATUS_CODE.key(response.status)
+  end
+
+  def create_user(email) = User.create!(clerk_id: "clerk_#{email}", email: email)
+  def auth_headers(user) = { "Authorization" => "Bearer test_token_#{user.id}" }
 end

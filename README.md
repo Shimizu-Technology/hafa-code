@@ -44,6 +44,7 @@ hafa-code/
 - [Multi-file workspace](docs/MULTI_FILE_WORKSPACE.md)
 - [Classroom, orgs, sharing, accessibility, and runner plan](docs/CLASSROOM_ORGS_AND_SHARING_PLAN.md)
 - [FDMS classroom launch readiness and action plan](docs/FDMS_CLASSROOM_LAUNCH_PLAN.md)
+- [Before your first class](docs/BEFORE_YOUR_FIRST_CLASS.md)
 - [Classroom operations and incident runbook](docs/CLASSROOM_OPERATIONS_RUNBOOK.md)
 - [Lesson starter links (CSG Learn → Hafa Code)](docs/LEARN_STARTER_LINKS.md)
 - [Rust Lab (experimental)](docs/RUST_LAB.md)

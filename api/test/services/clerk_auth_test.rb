@@ -49,7 +49,7 @@ class ClerkAuthTest < ActiveSupport::TestCase
     ENV["CLERK_SECRET_KEY"] = "test-only"
     Rails.cache.clear
     ClerkAuth.send(:fetch_jwks)
-    ApplicationController.new.send(:fetch_clerk_profile, "user_1")
+    ClerkProfiles.send(:fetch, "user_1")
 
     assert_equal [ [ 5, 5 ], [ 5, 5 ] ], limits
   ensure
