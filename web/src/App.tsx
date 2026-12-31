@@ -1605,10 +1605,12 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       accountLibrary?.confirm(answer)
       const typedSince = (candidate: SavedProject) => candidate.id === projectId && candidate.updatedAt !== updatedAt
       const typed = libraryRef.current.projects.some(typedSince)
+      // Another computer saved in between: on its old version, the next save is refused and becomes a Conflict Copy.
+      const savedElsewhere = inAccount && fingerprint({ ...answer, archivedAt: inAccount.archivedAt }) !== fingerprint(inAccount)
       const keep = (current: ProjectLibrary): ProjectLibrary => ({
         ...current,
         projects: current.projects.map((candidate) => typedSince(candidate)
-          ? { ...candidate, lockVersion: answer.lockVersion, archivedAt: answer.archivedAt }
+          ? { ...candidate, lockVersion: savedElsewhere ? candidate.lockVersion : answer.lockVersion, archivedAt: answer.archivedAt }
           : candidate.id === projectId ? answer : candidate),
       })
       libraryRef.current = keep(libraryRef.current)

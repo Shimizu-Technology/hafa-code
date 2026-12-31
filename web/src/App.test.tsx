@@ -1360,6 +1360,9 @@ describe('App language guide practice projects', () => {
         return {
           user,
           type: (text: string) => act(async () => editorHarness.onChange!(text)),
+          server: () => stored,
+          /** The student's other computer saves the same project. */
+          saveElsewhere: (text: string) => { stored = { ...withText(stored, text), lockVersion: stored.lockVersion! + 1 } },
           /** Lets the server answer the next request, which has to be this one. */
           answer: async (name: string) => {
             await waitFor(() => expect(waiting[0]?.name).toBe(name), { timeout: 3_000 })
@@ -1413,6 +1416,24 @@ describe('App language guide practice projects', () => {
         await answer('restore')
         await screen.findByText('Loops restored.')
         await expectKept('# typed meanwhile')
+      }, 15_000)
+
+      it.each(['archive', 'restore'])('keeps both texts when another computer saved just before the %s', async (action) => {
+        const { user, type, answer, server, saveElsewhere } = await openLoops(action === 'restore')
+        if (action === 'archive') {
+          await archive(user)
+          await answer('save')
+        } else await restore(user)
+        saveElsewhere('# from the other computer')
+        await type('# typed meanwhile')
+        await answer(action)
+        await answer('save')
+        await screen.findByText(/^Another tab saved first/)
+        expect(server().files[0].content).toBe('# from the other computer')
+        expect(readList(1)!.projects.filter(({ title }) => title.includes('Loops')).map(({ title, files }) => [title, files[0].content]).sort()).toEqual([
+          ['Loops Conflict Copy', '# typed meanwhile'],
+          ['Loops', '# from the other computer'],
+        ])
       }, 15_000)
 
       it('waits for a save already on its way before it archives', async () => {
