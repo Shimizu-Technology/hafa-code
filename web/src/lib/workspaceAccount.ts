@@ -55,10 +55,10 @@ export function signOutMark(id: number) {
 /** The account was here until now. */
 export function noteSignOut(id: number) {
   try {
-    localStorage.removeItem(LAST_ACCOUNT_STORAGE_KEY)
+    localStorage.removeItem(signOutKey(id))
     localStorage.setItem(signOutKey(id), crypto.randomUUID())
   } catch {
-    // With nobody noted, no page takes the account for one that was not here.
+    // Without a mark no page takes the account for one that was not here.
   }
 }
 

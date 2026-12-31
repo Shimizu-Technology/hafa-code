@@ -291,7 +291,7 @@ describe('CloudAuthProvider', () => {
       expect(localStorage.getItem(LAST)).toBeNull()
     })
 
-    it('names nobody after a sign-out that a full storage has no room to mark', async () => {
+    it('names nobody and leaves no mark after a sign-out that a full storage refuses to write down', async () => {
       await start()
       say({ isSignedIn: true, userId: 'user_1' })
       await waitFor(() => expect(state()).toContain('|in|'))
@@ -299,7 +299,7 @@ describe('CloudAuthProvider', () => {
       say({})
       await waitFor(() => expect(account()).toBe('browser'))
       full.mockRestore()
-      expect(localStorage.getItem(LAST)).toBeNull()
+      expect([localStorage.getItem(LAST), localStorage.getItem(`${LEFT}:7`)]).toEqual([null, null])
     })
 
     it('is never the last student’s for someone else, also not before the server says who that is', async () => {
