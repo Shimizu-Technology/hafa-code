@@ -212,7 +212,8 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
   useEffect(() => {
     const heard = () => {
       const current = snapshotRef.current
-      if ((!current?.isLoaded || current.unsure) && accountLeft()) show(null, !answeredRef.current, true)
+      // Asked twice: one failed read says so too, and must not hand the student's new work to a visitor.
+      if ((!current?.isLoaded || current.unsure) && accountLeft()) show(null, !answeredRef.current && accountLeft(), true)
     }
     window.addEventListener('storage', heard)
     return () => window.removeEventListener('storage', heard)
