@@ -56,6 +56,7 @@ function snapshot(overrides: Partial<ClerkSnapshot> = {}): ClerkSnapshot {
     isSignedIn: false,
     userId: null,
     failed: false,
+    unsure: false,
     getToken: async () => 'clerk-token',
     openSignIn: vi.fn(),
     openSignUp: vi.fn(),

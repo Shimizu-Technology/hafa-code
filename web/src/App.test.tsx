@@ -38,13 +38,23 @@ const runnerHarness = vi.hoisted(() => ({
 }))
 
 type AppAuthContext = ReturnType<typeof useAuthContext>
+type FakeAuth = Omit<AppAuthContext, 'account'> & Partial<Pick<AppAuthContext, 'account'>>
 
 const authHarness = vi.hoisted(() => ({
-  value: null as unknown as AppAuthContext,
+  value: null as unknown as FakeAuth,
+  accounts: new Map<number, AppAuthContext['account']>(),
+  /** Signed in, the workspace is that student's. Signed out, it is the browser's own unless a test says otherwise. */
+  account(): AppAuthContext['account'] {
+    const { account, isSignedIn, user } = authHarness.value
+    if (account !== undefined || !isSignedIn) return account ?? null
+    const id = user?.id ?? 7
+    if (!authHarness.accounts.has(id)) authHarness.accounts.set(id, { id, person: `person_${id}` })
+    return authHarness.accounts.get(id)!
+  },
 }))
 
 vi.mock('./contexts/AuthContext', () => ({
-  useAuthContext: () => authHarness.value,
+  useAuthContext: () => ({ ...authHarness.value, account: authHarness.account() }),
 }))
 
 vi.mock('./components/RunnerPanel', async () => {
@@ -86,8 +96,10 @@ async function openSettings(user: ReturnType<typeof userEvent.setup>) {
   return screen.getByRole('group', { name: 'Workspace and display settings' })
 }
 
+/** The list of the workspace that is open. */
 function storedLibrary() {
-  return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as ProjectLibrary
+  const account = authHarness.account()
+  return JSON.parse(localStorage.getItem(account ? `${STORAGE_KEY}:${account.id}` : STORAGE_KEY) ?? 'null') as ProjectLibrary
 }
 
 /** Saves as another signed-out tab does: it has taken in everything saved so far. */

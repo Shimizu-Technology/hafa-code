@@ -92,6 +92,12 @@ function writeRecords(owner: Owner, { checkpoints, practice, links }: ReturnType
 
 const only = <T,>(records: Record<string, T>, keep: (id: string) => boolean) => Object.fromEntries(Object.entries(records).filter(([id]) => keep(id)))
 
+/**
+ * The first was changed after the second was saved. Between a copy here and a newer version from the account
+ * that can only be typing: what came from the account has the time of its own, older version.
+ */
+export const isLater = (project: SavedProject, than: SavedProject) => Date.parse(project.updatedAt) > Date.parse(than.updatedAt)
+
 /** Adds a project to a list. `unsent` means the list it comes from says so. Text only this browser has is never replaced. */
 function withProject(list: AccountList, project: SavedProject, unsent: boolean): AccountList {
   const { id } = project
@@ -100,8 +106,8 @@ function withProject(list: AccountList, project: SavedProject, unsent: boolean):
   const text = fingerprint(project)
   if (text === fingerprint(here) || text === list.confirmed[id]) return list
   // An older version of the site, still open in another tab, saves its whole list again. Its other projects are old copies.
-  if (!unsent && isCloudProjectId(id) && !(project.lockVersion === here.lockVersion && Date.parse(project.updatedAt) > Date.parse(here.updatedAt))) return list
-  if (list.confirmed[id] === fingerprint(here)) return { ...list, projects: list.projects.map((candidate) => candidate === here ? project : candidate) }
+  if (!unsent && isCloudProjectId(id) && !isLater(project, here)) return list
+  if (list.confirmed[id] === fingerprint(here) && (project.lockVersion ?? 0) >= (here.lockVersion ?? 0)) return { ...list, projects: list.projects.map((candidate) => candidate === here ? project : candidate) }
   return { ...list, projects: [...list.projects, createConflictCopy(project)] }
 }
 

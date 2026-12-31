@@ -1,4 +1,4 @@
-import { fingerprint, readList, type AccountList } from './accountLists'
+import { fingerprint, isLater, readList, type AccountList } from './accountLists'
 import { isCloudProjectId } from './cloudProjectId'
 import { PROJECT_LIBRARY_STORAGE_KEY, createConflictCopy, type ProjectLibrary } from './projectStorage'
 import type { SavedProject } from './projectTypes'
@@ -43,14 +43,15 @@ export function createAccountLibrary(account: number) {
 
     /**
      * Whether the text here is not in the account yet. A project moved here from an older version of the site
-     * is taken for unsent only while the account's own copy (`cloud`) has not been saved since.
+     * is taken for unsent while the account's own copy (`cloud`) has not been saved since, or when the text here
+     * was changed after that save. An older one may have been sent, so it gives way.
      */
     isUnsent(project: SavedProject, cloud?: SavedProject) {
       const text = fingerprint(project)
       if (cloud && fingerprint(cloud) === text) return false
       const sent = sentText(project)
       if (sent !== undefined || !isCloudProjectId(project.id)) return sent !== text
-      return Boolean(cloud) && cloud!.lockVersion === project.lockVersion
+      return Boolean(cloud) && (cloud!.lockVersion === project.lockVersion || isLater(project, cloud!))
     },
 
     /**
