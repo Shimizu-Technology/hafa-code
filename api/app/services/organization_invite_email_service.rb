@@ -10,7 +10,7 @@ class OrganizationInviteEmailService
       send_invite!(invitation: invitation, invitation_url: invitation_url)
       true
     rescue StandardError => e
-      Rails.logger.error("[OrgInviteEmail] failed for #{invitation.email}: #{e.class} #{e.message}")
+      Rails.logger.error("[OrgInviteEmail] invitation #{invitation.id} failed: #{e.class}")
       false
     end
 
@@ -28,7 +28,7 @@ class OrganizationInviteEmailService
         }
       )
 
-      Rails.logger.info("[OrgInviteEmail] sent invite to #{invitation.email} response=#{response.inspect}")
+      Rails.logger.info("[OrgInviteEmail] sent invitation #{invitation.id}")
       response
     end
 
