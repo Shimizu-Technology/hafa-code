@@ -22,11 +22,24 @@ class ClerkProfilesTest < ActiveSupport::TestCase
     ClerkProfiles.forget
   end
 
-  test "one request asks: a known person's others go on without an answer, a new person's others share it" do
-    first = Thread.new { ClerkProfiles.ask("one", wait: true) }
+  test "for people we know one request asks at a time, and everyone else goes on without an answer" do
+    first = Thread.new { ClerkProfiles.ask("one", wait: false) }
     assert_equal "one", @started.pop
 
     assert_equal({}, ClerkProfiles.ask("one", wait: false))
+    assert_equal({}, ClerkProfiles.ask("two", wait: false))
+    assert_empty @started
+    @answers << PROFILE
+    assert_equal PROFILE, first.value
+
+    @answers << {}
+    ClerkProfiles.ask("two", wait: false)
+    assert_equal "two", @started.pop
+  end
+
+  test "for a new person one request asks, and the others share its answer" do
+    first = Thread.new { ClerkProfiles.ask("one", wait: true) }
+    assert_equal "one", @started.pop
     others = Array.new(3) { Thread.new { ClerkProfiles.ask("one", wait: true) } }
     Thread.pass until others.all?(&:stop?)
     @answers << PROFILE

@@ -10,18 +10,20 @@ class ClerkProfiles
       KEPT.read(key(clerk_id))
     end
 
-    # Asks now. Of several requests for one person only the first asks. The others get its answer if they `wait`,
-    # and otherwise go on without one, as they do when Clerk doesn't answer.
+    # Asks now, but not twice at once. Requests of a new person (`wait`) share one answer: they need it to go on.
+    # Someone we know gets in without one, as when Clerk doesn't answer. So for them only one request in the whole
+    # process asks at a time, and a slow Clerk can't hold up a class.
     def ask(clerk_id, wait:)
+      turn = wait ? key(clerk_id) : :known
       mine = Concurrent::IVar.new
-      asking = ASKING.put_if_absent(key(clerk_id), mine)
-      return (wait && asking.value) || {} if asking
+      asking = ASKING.put_if_absent(turn, mine)
+      return wait ? asking.value : {} if asking
 
       answer = {}
       begin
         answer = ask_alone(clerk_id)
       ensure
-        ASKING.delete(key(clerk_id))
+        ASKING.delete(turn)
         mine.set(answer)
       end
     end
