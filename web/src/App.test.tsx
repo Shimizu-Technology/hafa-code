@@ -1435,6 +1435,32 @@ describe('App language guide practice projects', () => {
       })
     })
 
+    it('keeps the open file open when a project that is only in this browser is restored', async () => {
+      const own = withText(createProject('python', 'Loops'), '# loops')
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: own.id, projects: [{ ...own, files: [...own.files, { path: 'helper.py', language: 'python', content: '# helps' }], archivedAt: '2026-12-01T00:00:00.000Z' }, createProject('python', 'Lists')] }))
+      render(<App />)
+      await act(async () => {})
+      const helper = () => screen.getAllByText('helper.py').map((label) => label.closest<HTMLButtonElement>('.file-tabs button, .file-row-main')).find(Boolean)!
+      const user = userEvent.setup()
+      await user.click(helper())
+      await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Restore' }))
+      await screen.findByText('Loops restored.')
+      expect(helper().closest('.active')).toBeTruthy()
+    })
+
+    it.each([
+      ['signed in', true, 'New work is saved to your account.'],
+      ['not checked yet', null, 'New work stays in this browser until you sign in again.'],
+      ['signed out', false, 'Your work stays in this browser until you sign in or share it.'],
+    ])('says on the front page where work is, for someone %s', async (_name, signedIn, line) => {
+      window.history.replaceState(null, '', '/?about')
+      if (signedIn !== false) rememberLastAccount({ id: 1, person: 'person_1' })
+      authHarness.value = signedIn ? student(1) : { ...student(1), isSignedIn: false, user: null, account: signedIn === null ? { id: 1, person: 'person_1' } : null }
+      render(<App />)
+      await act(async () => {})
+      expect(document.querySelector('.door-footer p')?.textContent).toBe(line)
+    })
+
     describe('typing while the account is asked to do something with the project', () => {
       type SaveResult = Awaited<ReturnType<typeof api.updateProject>>
 
@@ -1616,19 +1642,49 @@ describe('App language guide practice projects', () => {
         await expectKept('# typed first')
       }, 15_000)
 
-      it('takes in the answer to that save before it sends what was typed since', async () => {
-        const { user, type, answer, server } = await openLoops()
+      it.each(['Archive', 'Duplicate', 'Save checkpoint', 'Restore'])('%s takes in a save on its way before it sends what was typed since', async (action) => {
+        const { user, type, answer, server } = await openLoops(action === 'Restore')
+        vi.spyOn(api, 'duplicateProject').mockResolvedValue({ data: null, error: 'Not in this test', status: 422, code: null, conflictProject: null })
         await type('# typed first')
         await waitFor(() => expect(api.updateProject).toHaveBeenCalledTimes(1), { timeout: 3_000 })
         await type('# typed since')
-        await archive(user)
+        if (action === 'Archive') await archive(user)
+        else if (action === 'Restore') await restore(user)
+        else if (action === 'Save checkpoint') await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+        else {
+          await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Duplicate' }))
+          await user.click(screen.getByRole('button', { name: 'Duplicate here' }))
+        }
         await answer('save')
         await answer('save')
-        await answer('archive')
-        await screen.findByText('Loops archived.')
+        if (action === 'Archive' || action === 'Restore') await answer(action.toLowerCase())
+        if (action === 'Duplicate') await waitFor(() => expect(api.duplicateProject).toHaveBeenCalledTimes(1))
+        if (action === 'Save checkpoint') await waitFor(() => expect(api.createCheckpoint).toHaveBeenCalledTimes(1))
         expect(vi.mocked(api.updateProject).mock.calls.map(([{ lockVersion }]) => lockVersion)).toEqual([0, 1])
         expect(server().files[0].content).toBe('# typed since')
+        expect(screen.queryByText(/conflict/i)).toBeNull()
       }, 15_000)
+
+      it('does not call a checkpoint failed when nobody knows if its save went through', async () => {
+        const { user, type, answer } = await openLoops()
+        await type('# typed first')
+        await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+        await answer('save', false)
+        expect(await screen.findByText(/^No answer came back, so we can't tell if this went through\..* The checkpoint was saved in this browser only\.$/)).toBeTruthy()
+        // Feedback has its own line, and nothing answers it in this test.
+        expect(screen.queryAllByText(/failed|could not/i).filter((line) => !line.matches('.feedback-error'))).toEqual([])
+      }, 15_000)
+
+      it('says so when a save was never confirmed and no other try is coming', async () => {
+        const { type, answer } = await openLoops()
+        await type('# typed first')
+        for (let tries = 0; tries < 4; tries += 1) {
+          await waitFor(() => expect(api.updateProject).toHaveBeenCalledTimes(tries + 1), { timeout: 7_000 })
+          await answer('save', false)
+        }
+        expect(screen.getByText('Not confirmed · edit or reconnect to try again')).toBeTruthy()
+        expect(screen.queryByText(/failed/)).toBeNull()
+      }, 25_000)
 
       it('still keeps both texts when a checkpoint is what finds out that another computer saved', async () => {
         const { user, type, answer, server, saveElsewhere } = await openLoops(true)

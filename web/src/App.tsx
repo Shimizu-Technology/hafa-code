@@ -99,7 +99,7 @@ import { forgetRemoval, readRemovals, rememberRemoval, removalOf } from './lib/r
 import { copyPreviewNote, notePreviewStarted } from './lib/unfinishedPreviews'
 import { createTabLibrary, withTypedSince, type SyncResult } from './lib/tabLibrary'
 import { createAccountLibrary } from './lib/accountLibrary'
-import { WORK_NOT_KEPT, WORK_STAYS_HERE, WORK_WAITS_HERE } from './lib/whereWorkIs'
+import { WORK_IN_ACCOUNT, WORK_NOT_KEPT, WORK_STAYS_HERE, WORK_WAITS_HERE } from './lib/whereWorkIs'
 import { fingerprint, moveProjects, projectsToOffer, readList, rememberOffer, sameText } from './lib/accountLists'
 import { accountLeft, openWorkspace, setOpenWorkspace, storageKey, type WorkspaceAccount } from './lib/workspaceAccount'
 import { handedBackIds, noteCopy, noteShown, openWorkspaceFor, signOutNotice, takeLanguageLink } from './lib/workspaceOpening'
@@ -161,7 +161,7 @@ import {
   persistWorkspaceRestore,
 } from './lib/workspaceBackup'
 
-type CloudSaveStatus = 'pending' | 'saving' | 'saved' | 'offline' | 'failed' | 'conflict'
+type CloudSaveStatus = 'pending' | 'saving' | 'saved' | 'offline' | 'unconfirmed' | 'failed' | 'conflict'
 
 /** Long enough for a tab that is being typed in to go quiet, so putting work back never crosses a letter there. */
 const PUT_BACK_DELAY_MS = 1_000
@@ -479,13 +479,15 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       ? 'Waiting to save'
       : currentCloudSaveStatus === 'offline'
         ? 'Offline · local copy safe'
-        : currentCloudSaveStatus === 'failed'
-          ? 'Cloud save failed · local copy safe'
-          : currentCloudSaveStatus === 'conflict'
-            ? 'Save conflict · local copy safe'
-            : currentCloudSaveStatus === 'saved'
-              ? 'Saved to cloud + local backup'
-              : 'Checking cloud save'
+        : currentCloudSaveStatus === 'unconfirmed'
+          ? 'Not confirmed · edit or reconnect to try again'
+          : currentCloudSaveStatus === 'failed'
+            ? 'Cloud save failed · local copy safe'
+            : currentCloudSaveStatus === 'conflict'
+              ? 'Save conflict · local copy safe'
+              : currentCloudSaveStatus === 'saved'
+                ? 'Saved to cloud + local backup'
+                : 'Checking cloud save'
   const workspaceSaveLabel = reviewProject
     ? 'Cloud project'
     : localBackupAvailable === null
@@ -555,129 +557,127 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       ? api.updateProject(projectToSave)
       : api.createProject(projectToSave)
     projectRequestsRef.current.set(projectId, request)
-    // Whoever waits for this request goes on after what follows here has run: `finally()` on it would let them go first.
-    let res: Awaited<typeof request>
+    // Whoever waits for this request goes on only when its answer has been taken in.
     try {
-      res = await request
-    } finally {
-      projectRequestsRef.current.delete(projectId)
-    }
-
-    // Another tab, or an answer that never arrived, may have saved this very text already.
-    const savedProject = res.data ?? (res.conflictProject && sameText(res.conflictProject, projectToSave) ? res.conflictProject : null)
-    if (!savedProject) {
-      if (res.code === 'project_conflict') {
-        syncRetryCountsRef.current.delete(projectId)
-        const serverProject = res.conflictProject
-        if (serverProject) {
-          const conflictCopy = createConflictCopy(projectToSave)
-          preservePracticeConflictLinks(projectId, conflictCopy.id, serverProject.id)
-          copyPreviewNote(projectId, conflictCopy.id)
-          if (libraryRef.current.activeProjectId === projectId) clearPendingPracticeCheck()
-          // The copy takes the learner's newest text, not the text that was sent, and it takes over the
-          // open editor. Letters typed before it is drawn follow it there.
-          refusedVersionsRef.current.set(versionKey(projectToSave), conflictCopy.id)
-          setRunnerInstanceKeys((current) => remapRunnerInstanceKey(current, projectId, conflictCopy.id))
-          const applyConflict = (current: ProjectLibrary): ProjectLibrary => {
-            const newest = current.projects.find((candidate) => candidate.id === projectId) ?? projectToSave
-            // Its own time of change, so the copy's first save can tell if letters came after it.
-            const { updatedAt } = newest
-            const { id, createdAt } = conflictCopy
-            return {
-              activeProjectId: current.activeProjectId === projectId ? conflictCopy.id : current.activeProjectId,
-              projects: [
-                { ...createConflictCopy(newest), id, createdAt, updatedAt },
-                ...current.projects.map((candidate) => candidate.id === projectId ? serverProject : candidate),
-              ],
+      const res = await request
+      // Another tab, or an answer that never arrived, may have saved this very text already.
+      const savedProject = res.data ?? (res.conflictProject && sameText(res.conflictProject, projectToSave) ? res.conflictProject : null)
+      if (!savedProject) {
+        if (res.code === 'project_conflict') {
+          syncRetryCountsRef.current.delete(projectId)
+          const serverProject = res.conflictProject
+          if (serverProject) {
+            const conflictCopy = createConflictCopy(projectToSave)
+            preservePracticeConflictLinks(projectId, conflictCopy.id, serverProject.id)
+            copyPreviewNote(projectId, conflictCopy.id)
+            if (libraryRef.current.activeProjectId === projectId) clearPendingPracticeCheck()
+            // The copy takes the learner's newest text, not the text that was sent, and it takes over the
+            // open editor. Letters typed before it is drawn follow it there.
+            refusedVersionsRef.current.set(versionKey(projectToSave), conflictCopy.id)
+            setRunnerInstanceKeys((current) => remapRunnerInstanceKey(current, projectId, conflictCopy.id))
+            const applyConflict = (current: ProjectLibrary): ProjectLibrary => {
+              const newest = current.projects.find((candidate) => candidate.id === projectId) ?? projectToSave
+              // Its own time of change, so the copy's first save can tell if letters came after it.
+              const { updatedAt } = newest
+              const { id, createdAt } = conflictCopy
+              return {
+                activeProjectId: current.activeProjectId === projectId ? conflictCopy.id : current.activeProjectId,
+                projects: [
+                  { ...createConflictCopy(newest), id, createdAt, updatedAt },
+                  ...current.projects.map((candidate) => candidate.id === projectId ? serverProject : candidate),
+                ],
+              }
             }
+            accountLibrary.confirm(serverProject)
+            libraryRef.current = applyConflict(libraryRef.current)
+            setLibrary(applyConflict)
+            setCloudSaveStatuses((current) => {
+              const next = { ...current }
+              delete next[projectId]
+              next[serverProject.id] = 'saved'
+              next[conflictCopy.id] = 'pending'
+              return next
+            })
+            scheduleCloudSave(conflictCopy.id, 0)
+            setNotice('Another tab saved first. Your version is safe in a new private Conflict Copy, and the latest server version was restored.')
+          } else {
+            updateCloudSaveStatus(projectId, 'conflict')
+            setNotice('Cloud save conflict: your local copy is safe. Export it before reloading.')
           }
-          accountLibrary.confirm(serverProject)
-          libraryRef.current = applyConflict(libraryRef.current)
-          setLibrary(applyConflict)
-          setCloudSaveStatuses((current) => {
-            const next = { ...current }
-            delete next[projectId]
-            next[serverProject.id] = 'saved'
-            next[conflictCopy.id] = 'pending'
-            return next
-          })
-          scheduleCloudSave(conflictCopy.id, 0)
-          setNotice('Another tab saved first. Your version is safe in a new private Conflict Copy, and the latest server version was restored.')
+          return
+        }
+
+        const retryCount = syncRetryCountsRef.current.get(projectId) ?? 0
+        const retryDelay = CLOUD_SAVE_RETRY_DELAYS[retryCount]
+        if (retryDelay) {
+          syncRetryCountsRef.current.set(projectId, retryCount + 1)
+          updateCloudSaveStatus(projectId, 'pending')
+          scheduleCloudSave(projectId, retryDelay)
+          setNotice(`${problem('Cloud save failed', res)}. Your local copy is safe; retry ${retryCount + 1} of ${CLOUD_SAVE_RETRY_DELAYS.length} is scheduled.`)
         } else {
-          updateCloudSaveStatus(projectId, 'conflict')
-          setNotice('Cloud save conflict: your local copy is safe. Export it before reloading.')
+          updateCloudSaveStatus(projectId, res.code === 'no_answer' ? 'unconfirmed' : 'failed')
+          setNotice(`${problem(`Cloud save failed after ${CLOUD_SAVE_RETRY_DELAYS.length} retries`, res)}. Your local copy is safe; edit again or reconnect to retry.`)
         }
         return
       }
 
-      const retryCount = syncRetryCountsRef.current.get(projectId) ?? 0
-      const retryDelay = CLOUD_SAVE_RETRY_DELAYS[retryCount]
-      if (retryDelay) {
-        syncRetryCountsRef.current.set(projectId, retryCount + 1)
-        updateCloudSaveStatus(projectId, 'pending')
-        scheduleCloudSave(projectId, retryDelay)
-        setNotice(`${problem('Cloud save failed', res)}. Your local copy is safe; retry ${retryCount + 1} of ${CLOUD_SAVE_RETRY_DELAYS.length} is scheduled.`)
-      } else {
-        updateCloudSaveStatus(projectId, res.code === 'no_answer' ? 'pending' : 'failed')
-        setNotice(`${problem(`Cloud save failed after ${CLOUD_SAVE_RETRY_DELAYS.length} retries`, res)}. Your local copy is safe; edit again or reconnect to retry.`)
+      syncRetryCountsRef.current.delete(projectId)
+      if (savedProject.id !== projectId) {
+        replacedProjectIdsRef.current.set(projectId, savedProject.id)
+        // Letters typed since it was sent are in the account's project too.
+        rememberRemoval(libraryRef.current.projects.find(({ id }) => id === projectId) ?? projectToSave, savedProject.id)
+        copyPreviewNote(projectId, savedProject.id)
+        setPromptProject((current) => current?.id === projectId ? { ...current, id: savedProject.id } : current)
+        setRunnerInstanceKeys((current) => remapRunnerInstanceKey(current, projectId, savedProject.id))
+        if (lastRunRef.current?.projectId === projectId) lastRunRef.current = { ...lastRunRef.current, projectId: savedProject.id }
+        if (runStartRef.current?.projectId === projectId) runStartRef.current = { ...runStartRef.current, projectId: savedProject.id }
       }
-      return
-    }
-
-    syncRetryCountsRef.current.delete(projectId)
-    if (savedProject.id !== projectId) {
-      replacedProjectIdsRef.current.set(projectId, savedProject.id)
-      // Letters typed since it was sent are in the account's project too.
-      rememberRemoval(libraryRef.current.projects.find(({ id }) => id === projectId) ?? projectToSave, savedProject.id)
-      copyPreviewNote(projectId, savedProject.id)
-      setPromptProject((current) => current?.id === projectId ? { ...current, id: savedProject.id } : current)
-      setRunnerInstanceKeys((current) => remapRunnerInstanceKey(current, projectId, savedProject.id))
-      if (lastRunRef.current?.projectId === projectId) lastRunRef.current = { ...lastRunRef.current, projectId: savedProject.id }
-      if (runStartRef.current?.projectId === projectId) runStartRef.current = { ...runStartRef.current, projectId: savedProject.id }
-    }
-    const latestProject = libraryRef.current.projects.find((candidate) => candidate.id === projectId)
-    // Compared by its text: two edits can carry the same time.
-    const isAsSent = (latest: SavedProject) => fingerprint(latest) === fingerprint(projectToSave)
-    const changedWhileSaving = Boolean(latestProject && !isAsSent(latestProject))
-    // Newer edits win over the copy that was sent, including a letter typed since the last render.
-    const withSavedDetails = (latest: SavedProject): SavedProject => isAsSent(latest)
-      ? savedProject
-      : {
-          ...latest,
-          id: savedProject.id,
-          owner: savedProject.owner,
-          organization: savedProject.organization,
-          organizationId: savedProject.organizationId,
-          lockVersion: savedProject.lockVersion,
-        }
-    const projectNeedingAnotherSave = latestProject && changedWhileSaving ? withSavedDetails(latestProject) : null
-    const applySave = (current: ProjectLibrary): ProjectLibrary => ({
-      activeProjectId: current.activeProjectId === projectId ? savedProject.id : current.activeProjectId,
-      projects: current.projects.map((candidate) => candidate.id === projectId ? withSavedDetails(candidate) : candidate),
-    })
-    accountLibrary.confirm(savedProject)
-    if (savedProject.id !== projectId) replaceCheckpointProjectId(projectId, savedProject.id)
-    libraryRef.current = applySave(libraryRef.current)
-    setLibrary(applySave)
-
-    if (savedProject.id !== projectId) {
-      replacePracticeProjectId(projectId, savedProject.id)
-      updateLessonLinks((current) => replaceLessonProjectId(current, projectId, savedProject.id))
-      setLessonReopen((current) => current?.projectId === projectId ? { ...current, projectId: savedProject.id } : current)
-      pendingPracticeCheckRef.current = remapPendingPracticeCheck(pendingPracticeCheckRef.current, projectId, savedProject.id)
-      setCloudSaveStatuses((current) => {
-        const next = { ...current }
-        delete next[projectId]
-        next[savedProject.id] = projectNeedingAnotherSave ? 'pending' : 'saved'
-        return next
+      const latestProject = libraryRef.current.projects.find((candidate) => candidate.id === projectId)
+      // Compared by its text: two edits can carry the same time.
+      const isAsSent = (latest: SavedProject) => fingerprint(latest) === fingerprint(projectToSave)
+      const changedWhileSaving = Boolean(latestProject && !isAsSent(latestProject))
+      // Newer edits win over the copy that was sent, including a letter typed since the last render.
+      const withSavedDetails = (latest: SavedProject): SavedProject => isAsSent(latest)
+        ? savedProject
+        : {
+            ...latest,
+            id: savedProject.id,
+            owner: savedProject.owner,
+            organization: savedProject.organization,
+            organizationId: savedProject.organizationId,
+            lockVersion: savedProject.lockVersion,
+          }
+      const projectNeedingAnotherSave = latestProject && changedWhileSaving ? withSavedDetails(latestProject) : null
+      const applySave = (current: ProjectLibrary): ProjectLibrary => ({
+        activeProjectId: current.activeProjectId === projectId ? savedProject.id : current.activeProjectId,
+        projects: current.projects.map((candidate) => candidate.id === projectId ? withSavedDetails(candidate) : candidate),
       })
-    }
+      accountLibrary.confirm(savedProject)
+      if (savedProject.id !== projectId) replaceCheckpointProjectId(projectId, savedProject.id)
+      libraryRef.current = applySave(libraryRef.current)
+      setLibrary(applySave)
 
-    if (projectNeedingAnotherSave) {
-      updateCloudSaveStatus(projectNeedingAnotherSave.id, 'pending')
-      scheduleCloudSave(projectNeedingAnotherSave.id, 0)
-    } else {
-      updateCloudSaveStatus(savedProject.id, 'saved')
+      if (savedProject.id !== projectId) {
+        replacePracticeProjectId(projectId, savedProject.id)
+        updateLessonLinks((current) => replaceLessonProjectId(current, projectId, savedProject.id))
+        setLessonReopen((current) => current?.projectId === projectId ? { ...current, projectId: savedProject.id } : current)
+        pendingPracticeCheckRef.current = remapPendingPracticeCheck(pendingPracticeCheckRef.current, projectId, savedProject.id)
+        setCloudSaveStatuses((current) => {
+          const next = { ...current }
+          delete next[projectId]
+          next[savedProject.id] = projectNeedingAnotherSave ? 'pending' : 'saved'
+          return next
+        })
+      }
+
+      if (projectNeedingAnotherSave) {
+        updateCloudSaveStatus(projectNeedingAnotherSave.id, 'pending')
+        scheduleCloudSave(projectNeedingAnotherSave.id, 0)
+      } else {
+        updateCloudSaveStatus(savedProject.id, 'saved')
+      }
+    } finally {
+      projectRequestsRef.current.delete(projectId)
     }
   }, [account?.id, accountLibrary, clearPendingPracticeCheck, hasLoadedCloudProjects, initial.spare, isSignedIn, offered.length, scheduleCloudSave, updateCloudSaveStatus, updateLessonLinks])
   useEffect(() => {
@@ -1635,7 +1635,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     }
   }
 
-  const flushCloudProject = async (projectToFlush: SavedProject) => {
+  const flushCloudProject = async (projectToFlush: SavedProject, say: (message: string) => void = setNotice) => {
     if (!isSignedIn || !isCloudProjectId(projectToFlush.id)) return projectToFlush
 
     const pendingTimer = syncTimersRef.current.get(projectToFlush.id)
@@ -1652,7 +1652,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     })
     if (res.error || !res.data) {
       updateCloudSaveStatus(projectToFlush.id, res.code === 'project_conflict' ? 'conflict' : 'pending')
-      setNotice(res.code === 'project_conflict'
+      say(res.code === 'project_conflict'
         ? 'Cloud save conflict: this project changed in another tab. Export your local copy before reloading.'
         : `${problem('Cloud save failed', res)}. Your local copy is still safe.`)
       // Refused again, that save keeps this text as a Conflict Copy.
@@ -1730,7 +1730,6 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       : candidate)
     clearPendingPracticeCheck()
     setLibrary({ activeProjectId: projectToRestore.id, projects })
-    setActivePath(projectToRestore.files[0].path)
     setShowArchived(false)
     setNotice(`${projectToRestore.title || 'Project'} restored.`)
   }
@@ -2012,19 +2011,15 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     const checkpointProjectId = projectToCheckpoint.id
     const isCurrentCheckpointProject = () => libraryRef.current.activeProjectId === checkpointProjectId
     const title = `Checkpoint ${formatCheckpointTime(new Date().toISOString())}`
-    let cloudCheckpointError = ''
+    let cloudProblem = ''
     let checkpointProject = projectToCheckpoint
 
     if (isSignedIn && isCloudProjectId(projectToCheckpoint.id)) {
-      const flushedProject = await flushCloudProject(projectToCheckpoint)
-      if (flushedProject) {
-        checkpointProject = flushedProject
-      } else {
-        cloudCheckpointError = 'could not save latest changes to cloud'
-      }
+      const flushedProject = await flushCloudProject(projectToCheckpoint, (message) => { cloudProblem = message })
+      if (flushedProject) checkpointProject = flushedProject
     }
 
-    if (isSignedIn && isCloudProjectId(checkpointProject.id) && !cloudCheckpointError) {
+    if (isSignedIn && isCloudProjectId(checkpointProject.id) && !cloudProblem) {
       const res = await api.createCheckpoint(checkpointProject.id, title)
       if (res.data) {
         if (isCurrentCheckpointProject()) {
@@ -2033,15 +2028,15 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
         }
         return
       }
-      cloudCheckpointError = res.error || 'unknown error'
+      cloudProblem = `${problem('Cloud checkpoint failed', res)}.`
     }
 
     const checkpoint = createLocalCheckpoint(checkpointProject, title)
     if (!checkpoint) {
       setLocalBackupAvailable(false)
       if (isCurrentCheckpointProject()) {
-        setNotice(cloudCheckpointError
-          ? `Cloud checkpoint failed: ${cloudCheckpointError}. The local checkpoint also could not be saved because browser storage is unavailable.`
+        setNotice(cloudProblem
+          ? `${cloudProblem} The local checkpoint also could not be saved because browser storage is unavailable.`
           : 'Checkpoint could not be saved because browser storage is unavailable. Free space or download a workspace backup.')
       }
       return
@@ -2049,8 +2044,8 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     if (isCurrentCheckpointProject()) {
       setLocalBackupAvailable(true)
       setCheckpoints((current) => [checkpoint, ...current].slice(0, 30))
-      setNotice(cloudCheckpointError
-        ? `Cloud checkpoint failed: ${cloudCheckpointError}. Saved locally instead.`
+      setNotice(cloudProblem
+        ? `${cloudProblem} The checkpoint was saved in this browser only.`
         : 'Checkpoint saved locally.')
     }
   }
@@ -2062,22 +2057,26 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       while (projectRequestsRef.current.has(projectId)) await projectRequestsRef.current.get(projectId)
       const request = api.restoreCheckpoint(projectId, checkpoint.id)
       projectRequestsRef.current.set(projectId, request)
-      const res = await request
-      if (res.data) {
-        const restored = res.data
-        clearPendingPracticeCheck()
-        restoreRef.current = { projectId: restored.id, count: restoreRef.current.count + 1 }
-        // Drawn before the next save may go out; otherwise that save could still send the older text.
-        flushSync(() => {
-          setTextRevision(restoreRef.current.count)
-          setLibrary((current) => ({
-            activeProjectId: restored.id,
-            projects: current.projects.map((candidate) => candidate.id === restored.id ? restored : candidate),
-          }))
-          setActivePath(restored.files[0].path)
-        })
+      let res: Awaited<typeof request>
+      try {
+        res = await request
+        if (res.data) {
+          const restored = res.data
+          clearPendingPracticeCheck()
+          restoreRef.current = { projectId: restored.id, count: restoreRef.current.count + 1 }
+          // Drawn before the next save may go out; otherwise that save could still send the older text.
+          flushSync(() => {
+            setTextRevision(restoreRef.current.count)
+            setLibrary((current) => ({
+              activeProjectId: restored.id,
+              projects: current.projects.map((candidate) => candidate.id === restored.id ? restored : candidate),
+            }))
+            setActivePath(restored.files[0].path)
+          })
+        }
+      } finally {
+        projectRequestsRef.current.delete(projectId)
       }
-      projectRequestsRef.current.delete(projectId)
       if (res.data) {
         setShowArchived(isArchived(res.data))
         changeMobileTab('code')
@@ -2340,6 +2339,8 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   }
 
   const unchecked = Boolean(account) && !isSignedIn && !authLoading
+  // Nothing while it is being checked: any line could turn out wrong.
+  const whereWorkIs = isSignedIn ? WORK_IN_ACCOUNT : account && authLoading ? '' : localBackupAvailable === false ? WORK_NOT_KEPT : unchecked ? WORK_WAITS_HERE : WORK_STAYS_HERE
   useEffect(() => {
     queueMicrotask(() => setNotice((current) => unchecked ? UNCHECKED_NOTICE : current === UNCHECKED_NOTICE ? '' : current))
   }, [unchecked])
@@ -2369,7 +2370,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       {frontDoorOpen && (
         <FrontDoor
           account={cloudEnabled ? <AuthControls cloudEnabled sessionLoading={authLoading} /> : null}
-          keepsWork={localBackupAvailable !== false}
+          note={whereWorkIs}
           returning={!welcomeVisible}
           onLeave={leaveFrontDoor}
           onNewProject={(kind) => {
@@ -2812,7 +2813,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
 
       <MobileHome
         account={cloudEnabled && !isSignedIn && cloudAuth.status !== 'checking' && cloudAuth.status !== 'off' ? <AuthControls cloudEnabled sessionLoading={authLoading} /> : null}
-        note={localBackupAvailable === false ? WORK_NOT_KEPT : unchecked ? WORK_WAITS_HERE : WORK_STAYS_HERE}
+        note={whereWorkIs}
         active={mobileTab === 'home'}
         file={activeFile}
         project={project}

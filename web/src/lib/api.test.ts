@@ -231,9 +231,35 @@ describe('a request that changes a project', () => {
     expect(await ask()).toMatchObject({ data: null, error: expect.stringContaining("can't tell"), code: 'no_answer' })
   })
 
-  it.each(asks())('also when the reply to %s breaks off', async (_name, ask) => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{', { status: 200 }))
+  const lost: Array<[string, () => Promise<Response>]> = [
+    ['the connection drops', async () => { throw new TypeError('Failed to fetch') }],
+    ['the reply breaks off', async () => new Response('{', { status: 200 })],
+    ['the reply is a page', async () => new Response('<html></html>', { status: 200 })],
+    ['the reply is empty', async () => new Response(null, { status: 204 })],
+    ['the reply says nothing', async () => Response.json(null)],
+    ...[502, 503, 504].map((status): [string, () => Promise<Response>] => [`something on the way answers ${status}`, async () => new Response('<html></html>', { status })]),
+  ]
+  it.each(lost.flatMap(([what, reply]) => asks().map(([name, ask]) => [name, what, reply, ask] as const)))('does not call %s failed when %s', async (_name, _what, reply, ask) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(reply)
     expect(await ask()).toMatchObject({ data: null, error: expect.stringContaining("can't tell"), code: 'no_answer' })
+  })
+
+  it('says what the server itself says, and what was never sent', async () => {
+    const save = () => api.updateProject({ ...createProject('python'), id: '7' })
+    const request = vi.spyOn(globalThis, 'fetch').mockReset().mockImplementation(async () => Response.json({ error: 'Not now', code: 'email_unconfirmed' }, { status: 503 }))
+    expect(await save()).toMatchObject({ error: 'Not now', code: 'email_unconfirmed' })
+    setAuthTokenGetter(async () => undefined)
+    try {
+      expect(await save()).toMatchObject({ error: 'Still checking who is signed in. Try again in a moment.', code: null })
+      expect(request).toHaveBeenCalledTimes(1)
+    } finally {
+      setAuthTokenGetter(async () => null)
+    }
+  })
+
+  it('does not call a checkpoint failed either, when its answer is lost', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new TypeError('Failed to fetch') })
+    expect(await api.createCheckpoint('7', 'Before lunch')).toMatchObject({ data: null, error: expect.stringContaining("can't tell"), code: 'no_answer' })
   })
 
   it('also when a refusal cannot be read', async () => {

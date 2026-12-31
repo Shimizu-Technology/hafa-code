@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { WORK_NOT_KEPT, WORK_STAYS_HERE } from '../lib/whereWorkIs'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
@@ -13,8 +14,8 @@ function calls(...legs: Array<[string, number]>) {
   return { stdout: legs.map((leg) => `\u0001sail ${JSON.stringify(leg)}\n`).join(''), stderr: '', finished: true }
 }
 
-function open(returning = false, keepsWork = true) {
-  const props = { account: <button type="button">Sign in</button>, keepsWork, returning, onLeave: vi.fn(), onNewProject: vi.fn(), onOpenPractice: vi.fn(), onOpenProject: vi.fn() }
+function open(returning = false, note = WORK_STAYS_HERE) {
+  const props = { account: <button type="button">Sign in</button>, note, returning, onLeave: vi.fn(), onNewProject: vi.fn(), onOpenPractice: vi.fn(), onOpenProject: vi.fn() }
   render(<FrontDoor {...props} />)
   return props
 }
@@ -88,7 +89,7 @@ describe('FrontDoor', () => {
     open()
     expect(screen.getByText(/stays in this browser/)).toBeTruthy()
     cleanup()
-    open(false, false)
+    open(false, WORK_NOT_KEPT)
     expect(screen.queryByText(/stays in this browser/)).toBeNull()
     expect(screen.getByText(/can't keep your work/)).toBeTruthy()
   })

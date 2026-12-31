@@ -1,4 +1,6 @@
-/** Where the work of someone who is not signed in is. Home on a phone and the front page both say so. */
+/** Where new work goes. Home on a phone and the front page both say so. */
+export const WORK_IN_ACCOUNT = 'New work is saved to your account.'
+/** Nobody is signed in. */
 export const WORK_STAYS_HERE = 'Your work stays in this browser until you sign in or share it.'
 /** Storage is blocked or full. */
 export const WORK_NOT_KEPT = "This browser can't keep your work. Share it or download a backup before you close this tab."

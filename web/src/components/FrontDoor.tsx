@@ -4,7 +4,6 @@ import { PROJECT_KINDS, projectKindDefinition, type ProjectFile, type ProjectKin
 import { coachRunnerError } from '../lib/errorCoach'
 import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import { LAB_DESTINATIONS, LAB_LINK_SUFFIX } from '../lib/labDestinations'
-import { WORK_NOT_KEPT, WORK_STAYS_HERE } from '../lib/whereWorkIs'
 import {
   FIRST_PROGRAM,
   GOAL_NAME,
@@ -38,8 +37,8 @@ export interface DoorProject {
 }
 
 type FrontDoorProps = {
-  /** This browser takes what is saved in it. */
-  keepsWork: boolean
+  /** Where new work goes. */
+  note: string
   account: ReactNode
   /** Someone with saved work came back to read this page. */
   returning: boolean
@@ -82,7 +81,7 @@ const BUG_ERROR = "NameError: name 'mils' is not defined. Did you mean: 'miles'?
  * The first page a new visitor sees. Its picture is the output of the program beside it: the
  * code runs in the workspace's JavaScript runner and the boat goes where the calls say.
  */
-export function FrontDoor({ account, keepsWork, returning, onLeave, onNewProject, onOpenPractice, onOpenProject }: FrontDoorProps) {
+export function FrontDoor({ account, note, returning, onLeave, onNewProject, onOpenPractice, onOpenProject }: FrontDoorProps) {
   const [source, setSource] = useState(savedProgram)
   const [report, setReport] = useState<VoyageReport>(START)
   /** The program a report is about. Its fix and "Keep going" are for that text only. */
@@ -318,7 +317,7 @@ export function FrontDoor({ account, keepsWork, returning, onLeave, onNewProject
 
       <footer className="door-footer">
         <span className="door-brand"><img src="/icons/mark.png" alt="" width="36" height="36" loading="lazy" />Hafa Code</span>
-        <p>{keepsWork ? WORK_STAYS_HERE : WORK_NOT_KEPT}</p>
+        <p>{note}</p>
         <nav aria-label="About and support">
           <a href="https://github.com/Shimizu-Technology/hafa-code" target="_blank" rel="noreferrer">Code on GitHub</a>
           <a href="https://cheerpj.com/" target="_blank" rel="noreferrer">Java powered by CheerpJ</a>

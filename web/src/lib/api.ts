@@ -192,12 +192,14 @@ async function fetchApi<T>(endpoint: string, { token: givenToken, late, ...optio
     ...(options.headers as Record<string, string>),
   }
 
+  let sent = false
   try {
     const token = givenToken !== undefined ? givenToken : getAuthToken ? await getAuthToken() : null
     if (isLate()) return nobodyWaits()
     if (token === undefined) return { data: null, error: 'Still checking who is signed in. Try again in a moment.', status: 0 }
     if (token) headers.Authorization = `Bearer ${token}`
 
+    sent = true
     const response = await fetch(`${API_BASE_URL}${endpoint}`, { ...options, headers })
     if (isLate()) {
       if (late && response.ok) late(await response.json())
@@ -206,11 +208,13 @@ async function fetchApi<T>(endpoint: string, { token: givenToken, late, ...optio
     if (!response.ok) {
       const errorBody = await response.json().catch(() => ({}))
       if (isLate()) return nobodyWaits()
+      // Something between here and the server gave up waiting. The server itself says what is wrong.
+      const isFromTheWay = [502, 503, 504].includes(response.status) && !errorBody.error && !errorBody.errors
       return {
         data: null,
         error: errorBody.error || (Array.isArray(errorBody.errors) ? errorBody.errors.join(', ') : null) || `Request failed with status ${response.status}`,
         status: response.status,
-        code: typeof errorBody.code === 'string' ? errorBody.code : null,
+        code: typeof errorBody.code === 'string' ? errorBody.code : isFromTheWay ? 'no_answer' : null,
         errorData: errorBody,
       }
     }
@@ -224,7 +228,8 @@ async function fetchApi<T>(endpoint: string, { token: givenToken, late, ...optio
     return { data, error: null, status: response.status }
   } catch (error) {
     if (isLate()) return nobodyWaits()
-    return { data: null, error: error instanceof Error ? error.message : 'Network error', status: 0 }
+    // Once it has gone out, the server may have done what was asked.
+    return { data: null, error: error instanceof Error ? error.message : 'Network error', status: 0, code: sent ? 'no_answer' : null }
   }
 }
 
@@ -279,7 +284,7 @@ async function changeProject(endpoint: string, options: RequestOptions, limitMs:
     try {
       if (code === 'no_answer') return NO_ANSWER
       if (error) return { data: null, error, status, code, conflictProject: code === 'project_conflict' && res.errorData?.project ? apiProjectToSavedProject(res.errorData.project as ApiProject) : null }
-      return { data: res.data ? apiProjectToSavedProject(res.data.project) : null, error: null, status, code: null, conflictProject: null }
+      return res.data ? { data: apiProjectToSavedProject(res.data.project), error: null, status, code: null, conflictProject: null } : NO_ANSWER
     } catch {
       return NO_ANSWER
     }
@@ -554,6 +559,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ title }),
     })
+    if (res.code === 'no_answer') return NO_ANSWER
     return res.error ? { data: null, error: res.error } : { data: res.data ? apiCheckpointToProjectCheckpoint(res.data.checkpoint) : null, error: null }
   },
   restoreCheckpoint: (projectId: string, checkpointId: string) => changeProject(`/api/v1/projects/${projectId}/checkpoints/${checkpointId}/restore`, { method: 'POST' }),
