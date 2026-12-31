@@ -80,7 +80,10 @@ module ClerkAuthenticatable
     end
 
     invited_to_organization = OrganizationInvitation.pending.exists?(email: email.downcase)
-    return nil if Rails.env.production? && !allow_open_signup? && !invited_to_organization
+    if Rails.env.production? && !allow_open_signup? && !invited_to_organization
+      Rails.logger.warn("Sign-in refused: sign-ups are closed")
+      return nil
+    end
 
     user = User.new
     saved = save_or_leave(

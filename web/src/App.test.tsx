@@ -16,7 +16,7 @@ import { api } from './lib/api'
 import { createAccountLibrary } from './lib/accountLibrary'
 import { fingerprint, readList } from './lib/accountLists'
 import { rememberLastAccount, setOpenWorkspace } from './lib/workspaceAccount'
-import { noteDeparture, resetArrivalForTests } from './lib/workspaceOpening'
+import { noteDeparture, passOnTyped, resetArrivalForTests } from './lib/workspaceOpening'
 import type { useAuthContext } from './contexts/AuthContext'
 import { createWorkspaceBackup, serializeWorkspaceBackup } from './lib/workspaceBackup'
 import { buildStarterLink } from './lib/starterLinks'
@@ -760,7 +760,10 @@ describe('App language guide practice projects', () => {
     /** The page says this once the sign-in service has answered, and the account provider has noted who left. */
     const become = (id: number | null) => {
       const left = authHarness.account()
-      if (left) noteDeparture({ left: left.id, signedIn: id, mistaken: false })
+      if (left) {
+        passOnTyped()
+        noteDeparture({ left: left.id, signedIn: id, mistaken: false })
+      }
       authHarness.value = id ? student(id) : { ...student(0), isSignedIn: false, user: null }
     }
     const withText = (project: SavedProject, content: string): SavedProject => ({ ...project, files: [{ ...project.files[0], content }] })
@@ -1140,13 +1143,19 @@ describe('App language guide practice projects', () => {
       expect(accept).toHaveBeenCalledTimes(1)
     })
 
-    it('closes an invitation that is for someone else, and says so', async () => {
+    it('says that an invitation is for someone else, and to whom this account belongs, until it is closed', async () => {
       let refuse!: (answer: Awaited<ReturnType<typeof api.acceptInvitation>>) => void
       vi.spyOn(api, 'acceptInvitation').mockReturnValueOnce(new Promise((resolve) => { refuse = resolve }))
       const accept = await openInvitation()
       await act(async () => refuse({ data: null, error: 'This invitation is for a different account.', status: 403 }))
-      expect(await screen.findByText(/This invitation is for a different account\./)).toBeTruthy()
+      const card = screen.getByRole('region', { name: 'Organization invitation' })
+      expect(within(card).getByRole('alert').textContent).toBe("This invitation is for a different account. You're signed in as student1@example.com.")
+      expect(within(card).queryByRole('button', { name: 'Try again' })).toBeNull()
+      // Still there for the right person, who may sign in next.
+      expect(window.location.hash).toBe('#invite=token')
+      await userEvent.setup().click(within(card).getByRole('button', { name: 'Close' }))
       expect(screen.queryByRole('region', { name: 'Organization invitation' })).toBeNull()
+      expect(window.location.hash).toBe('')
       expect(accept).toHaveBeenCalledTimes(1)
     })
 
@@ -1224,7 +1233,9 @@ describe('App language guide practice projects', () => {
       expect(readList(1)!.projects.map(({ files }) => files[0].content).sort()).toEqual(['# typed here', '# typed there'])
     })
 
-    it('leaves a letter typed in the same moment as the sign-out with the account', async () => {
+    it.each([['online', true], ['offline', false]])('leaves a letter typed in the same moment as the sign-out in its own project, and says that it is only here: %s', async (_name, online) => {
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(online)
+      sessionStorage.clear()
       const own = inCloud('11', 1, 'Loops', '# loops')
       getProjects.mockResolvedValue({ data: [own], error: null })
       become(1)
@@ -1237,9 +1248,38 @@ describe('App language guide practice projects', () => {
         open.rerender(<App />)
       })
       await act(async () => {})
-      expect(readList(1)!.projects.map(({ files }) => files[0].content)).toContain('# typed here')
+      expect(readList(1)!.projects.map(({ id, files }) => [id, files[0].content])).toEqual([['11', '# typed here']])
+      expect(await screen.findByText(/^You're signed out\. 1 project has changes that are only on this computer\./)).toBeTruthy()
       expect(localStorage.getItem(STORAGE_KEY) ?? '').not.toContain('typed')
       expect(everywhere()).not.toContain('typed here')
+    })
+
+    it('sends nothing after a project was archived or restored: the account has it already', async () => {
+      const [own, other] = [inCloud('11', 1, 'Loops'), inCloud('12', 1, 'Lists')]
+      const answer = (archivedAt: string | null, lockVersion: number) => ({ data: { ...own, archivedAt, lockVersion, updatedAt: `2026-12-02T00:00:0${lockVersion}.000Z` }, error: null, status: 200, code: null, conflictProject: null })
+      getProjects.mockResolvedValue({ data: [own, other], error: null })
+      // Archiving saves the project first.
+      const saves = vi.mocked(api.updateProject).mockResolvedValue(answer(null, 1))
+      vi.spyOn(api, 'archiveProject').mockResolvedValue(answer('2026-12-02T00:00:00.000Z', 2))
+      let restored!: (result: ReturnType<typeof answer>) => void
+      vi.spyOn(api, 'unarchiveProject').mockReturnValue(new Promise((resolve) => { restored = resolve }))
+      become(1)
+      render(<App />)
+      await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Loops'))
+      const user = userEvent.setup()
+      await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Archive' }))
+      await user.click(screen.getByRole('button', { name: 'Archive project' }))
+      await screen.findByText('Loops archived.')
+      const list = document.querySelector<HTMLElement>('.sidebar-content')!
+      await user.click(within(list).getByRole('button', { name: /^Archived/ }))
+      await user.click(within(list).getByRole('button', { name: /Loops/ }))
+      await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Restore' }))
+      const later = () => act(() => new Promise((resolve) => { setTimeout(resolve, 1_000) }))
+      await later()
+      expect(saves).toHaveBeenCalledTimes(1)
+      await act(async () => restored(answer(null, 3)))
+      await later()
+      expect(saves).toHaveBeenCalledTimes(1)
     })
 
     it('hands a project that another tab made meanwhile to nobody, when it learns that someone else is here', async () => {
@@ -1326,12 +1366,13 @@ describe('App language guide practice projects', () => {
       act(() => {
         editorHarness.onChange?.('# visitor a')
         editorHarness.onChange?.('# visitor ab')
+        passOnTyped()
         noteDeparture({ left: 1, signedIn: null, mistaken: true })
         authHarness.value = { ...student(1), isSignedIn: false, user: null, account: null }
         open.rerender(<App />)
       })
       await act(async () => {})
-      expect(localStorage.getItem(STORAGE_KEY)).toContain('# visitor')
+      expect(localStorage.getItem(STORAGE_KEY)).toContain('# visitor ab')
       expect(localStorage.getItem(`${STORAGE_KEY}:1`) ?? '').not.toContain('visitor')
     })
   })

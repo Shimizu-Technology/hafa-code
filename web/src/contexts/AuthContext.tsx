@@ -11,7 +11,7 @@ import { createLazyModule } from '../lib/lazyModule'
 import { holdOptionalDownloadsUntil, runAfterEditor } from '../lib/startupScheduler'
 import { accountOfOlderList } from '../lib/accountLists'
 import { accountLeft, nobodyNoted, noteSignOut, openWorkspace, readLastAccount, rememberLastAccount, signOutMark, type WorkspaceAccount } from '../lib/workspaceAccount'
-import { noteDeparture } from '../lib/workspaceOpening'
+import { noteDeparture, passOnTyped } from '../lib/workspaceOpening'
 import type { ClerkSnapshot } from './ClerkBridge'
 
 /**
@@ -38,8 +38,8 @@ export interface CloudAuthControls {
 }
 
 /**
- * Someone is signed in, but the server could not confirm their email address, so it can't say whose account
- * to open. The page asks again by itself; `retry` asks now. After `signOut` no answer opens the account.
+ * Someone is signed in, but the server has not said whose account that is: it could not confirm their email
+ * address, it failed, or it takes long. The page asks again by itself; `retry` asks now. After `signOut` no answer opens the account.
  */
 export interface UnconfirmedSignIn {
   message: string
@@ -117,6 +117,7 @@ let startupPlan: { startup: ClerkStartup; settle: () => void } | null = null
 
 /** The next try to learn from Rails whose account a sign-in is. */
 const SESSION_RETRY_MS = 5_000
+const NOT_OPENED = "We couldn't open your account right now. Try again in a moment."
 
 /** The account whose workspace is shown, and the one way to change it. */
 function useShownAccount(initial: () => WorkspaceAccount | null) {
@@ -129,6 +130,7 @@ function useShownAccount(initial: () => WorkspaceAccount | null) {
     const left = before?.id === next?.id ? undefined : before?.id
     const mistaken = first && left !== undefined && markOnArrival !== null && signOutMark(left) === markOnArrival
     if (!noted) {
+      if (left !== undefined) passOnTyped()
       if (left !== undefined && !mistaken) noteSignOut(left)
       rememberLastAccount(next, mistaken)
     }
@@ -225,8 +227,8 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
   useEffect(() => {
     const heard = () => {
       const current = snapshotRef.current
-      // Asked twice: one failed read says so too, and must not hand the student's new work to a visitor.
-      if ((!current?.isLoaded || current.unsure) && accountLeft()) show(null, !answeredRef.current && accountLeft(), true)
+      // Asked twice: one failed read says so too, and must neither close the workspace nor hand its new work to a visitor.
+      if ((!current?.isLoaded || current.unsure) && accountLeft() && accountLeft()) show(null, !answeredRef.current, true)
     }
     window.addEventListener('storage', heard)
     return () => window.removeEventListener('storage', heard)
@@ -307,7 +309,9 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
       }
     }
     const openAccount = async (wanted: () => boolean) => {
+      const slow = window.setTimeout(() => { if (wanted()) setUnconfirmed({ message: NOT_OPENED, retry: ask, signOut }) }, SESSION_RETRY_MS)
       const res = await api.createSession(await snapshotRef.current?.getToken() ?? null)
+      window.clearTimeout(slow)
       if (!wanted()) return
       request = null
       if (res.data?.user) {
@@ -317,7 +321,7 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
         show({ id: res.data.user.id, person }, first)
       } else {
         console.error('Session sync failed:', res.error)
-        setUnconfirmed(res.code === 'email_unconfirmed' && res.error ? { message: res.error, retry: ask, signOut } : null)
+        setUnconfirmed({ message: res.code === 'email_unconfirmed' && res.error ? res.error : NOT_OPENED, retry: ask, signOut })
         retry = window.setTimeout(() => { void ask() }, SESSION_RETRY_MS)
       }
       setFirstAnswer(true)

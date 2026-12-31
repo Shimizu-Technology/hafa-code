@@ -248,6 +248,31 @@ describe('CloudAuthProvider', () => {
       expect(signOut).toHaveBeenCalledTimes(2)
     })
 
+    it.each([
+      ['answers with an error', () => Promise.resolve({ data: null, error: 'Request failed with status 502', status: 502 } as never)],
+      ['refuses the sign-in', () => Promise.resolve({ data: null, error: 'Unable to authenticate user', status: 401 } as never)],
+      ['can’t be reached', () => Promise.resolve({ data: null, error: 'Failed to fetch', status: 0 } as never)],
+      ['does not answer', () => new Promise<never>(() => {})],
+    ])('can sign out too while the server %s', async (_name, answer) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const signOut = vi.fn(async () => {})
+      api.createSession.mockImplementationOnce(answer)
+      await renderProvider()
+      await press('Sign in')
+      await waitFor(() => expect(bridge.props).not.toBeNull())
+      vi.useFakeTimers()
+      act(() => bridge.props!.onSnapshot(snapshot({ isSignedIn: true, userId: 'user_1', signOut })))
+      await passed(4_000)
+      if (_name === 'does not answer') await passed(1_000)
+      expect(screen.getByTestId('unconfirmed').textContent).toBe("We couldn't open your account right now. Try again in a moment.")
+      await press('Sign out')
+      expect(signOut).toHaveBeenCalledTimes(1)
+      const before = asked()
+      await passed(20_000)
+      expect([asked(), state()]).toEqual([before, 'checking|settled|out|-'])
+      vi.mocked(console.error).mockRestore()
+    })
+
     it('leaves the next student alone when the last one’s sign-out fails late', async () => {
       let fail!: () => void
       await refuseFirst({ signOut: () => new Promise((_, reject) => { fail = () => reject(new Error('gone already')) }) })
@@ -409,6 +434,20 @@ describe('CloudAuthProvider', () => {
       expect(localStorage.getItem(LAST)).toBeNull()
     })
 
+    it('takes in what was just typed before it forgets the account', async () => {
+      const { LEAVING_EVENT } = await import('../lib/workspaceOpening')
+      const noted: Array<string | null> = []
+      const heard = () => noted.push(localStorage.getItem(LAST))
+      window.addEventListener(LEAVING_EVENT, heard)
+      await start()
+      say({ isSignedIn: true, userId: 'user_1' })
+      await waitFor(() => expect(state()).toContain('|in|'))
+      say({})
+      await waitFor(() => expect(account()).toBe('browser'))
+      window.removeEventListener(LEAVING_EVENT, heard)
+      expect(noted).toEqual([JSON.stringify({ id: 7, person: 'user_1' })])
+    })
+
     it('names nobody and leaves no mark after a sign-out that a full storage refuses to write down', async () => {
       await start()
       say({ isSignedIn: true, userId: 'user_1' })
@@ -515,6 +554,7 @@ describe('CloudAuthProvider', () => {
       })
       await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: 'another' })) })
       read.mockRestore()
+      expect(account()).toBe('7')
       openWorkspaceFor(null)
       expect(localStorage.getItem('hafa-code-projects-v2') ?? '').not.toContain('Made here')
       expect(localStorage.getItem('hafa-code-projects-v2:7')).toContain('Made here')

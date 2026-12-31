@@ -239,6 +239,14 @@ class SignInTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "a sign-in that is refused because sign-ups are closed says why in the log, and not who it was" do
+    log = logged { in_production { sign_in("new", [ [ "new@example.test", "verified", :primary ] ]) } }
+
+    assert_response :unauthorized
+    assert_match(/Sign-in refused: sign-ups are closed/, log)
+    assert_no_match(/new@example.test|Bearer/, log)
+  end
+
   test "an entry without an address does not hide the one that has it" do
     [ nil, " " ].each_with_index do |blank, index|
       sign_in("new#{index}", [ [ blank, "verified", :primary ], [ "usable#{index}@example.test", "verified" ] ])

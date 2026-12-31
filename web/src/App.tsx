@@ -101,7 +101,7 @@ import { createTabLibrary, withTypedSince, type SyncResult } from './lib/tabLibr
 import { createAccountLibrary } from './lib/accountLibrary'
 import { fingerprint, moveProjects, projectsToOffer, readList, rememberOffer } from './lib/accountLists'
 import { accountLeft, openWorkspace, setOpenWorkspace, storageKey, type WorkspaceAccount } from './lib/workspaceAccount'
-import { noteCopy, noteShown, openWorkspaceFor, signOutNotice, takeLanguageLink } from './lib/workspaceOpening'
+import { handedBackIds, noteCopy, noteShown, openWorkspaceFor, signOutNotice, takeLanguageLink } from './lib/workspaceOpening'
 import { BrowserProjectsDialog } from './components/BrowserProjectsDialog'
 import {
   COLOR_MODE_STORAGE_KEY,
@@ -227,6 +227,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   const [invitationAccepting, setInvitationAccepting] = useState(false)
   /** The server could not confirm the student's email address just now, so they may try again. */
   const [invitationError, setInvitationError] = useState('')
+  const [invitationRefused, setInvitationRefused] = useState(false)
   const [instructorPanelOpen, setInstructorPanelOpen] = useState(false)
   const [reviewProject, setReviewProject] = useState<SavedProject | null>(null)
   const [orgCreateOpen, setOrgCreateOpen] = useState(false)
@@ -777,7 +778,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     window.addEventListener('pagehide', leave)
     return () => {
       window.removeEventListener('pagehide', leave)
-      leave()
+      accountLibrary.leave(libraryRef.current, handedBackIds())
     }
   }, [accountLibrary])
 
@@ -937,6 +938,9 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
         setInvitationError(res.error)
       } else if (!res.status || res.status >= 500) {
         setInvitationError("We couldn't accept the invitation right now. Try again in a moment.")
+      } else if (res.status === 403 && res.error) {
+        setInvitationError(res.error)
+        setInvitationRefused(true)
       } else {
         setNotice(`Could not accept invitation: ${res.error || 'unknown error'}`)
         setPendingInvitationToken(null)
@@ -946,6 +950,11 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       setInvitationAccepting(false)
     })
   }, [syncSession])
+
+  const closeInvitation = () => {
+    setPendingInvitationToken(null)
+    clearHashParam('invite')
+  }
 
   const tryInvitationAgain = (token: string) => {
     if (isSignedIn) acceptInvitation(token)
@@ -1628,6 +1637,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
         return
       }
 
+      accountLibrary?.confirm(res.data)
       const projects = libraryRef.current.projects.map((candidate) => candidate.id === res.data!.id ? res.data! : candidate)
       activateFallbackProject(projects, false)
       setShowArchived(false)
@@ -1658,6 +1668,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
         return
       }
 
+      accountLibrary?.confirm(res.data)
       clearPendingPracticeCheck()
       setLibrary((current) => ({
         activeProjectId: res.data!.id,
@@ -2422,7 +2433,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
             <p className="eyebrow">Invitation</p>
             <h2>{pendingInvitation.organization?.name || 'Organization'} invited you as {pendingInvitation.role === 'instructor' ? 'an instructor' : 'a student'}</h2>
             <p className="helper-text" role={invitationProblem ? 'alert' : undefined}>
-              {invitationProblem || (isSignedIn
+              {invitationProblem ? `${invitationProblem}${invitationRefused && user ? ` You're signed in as ${user.email}.` : ''}` : (isSignedIn
                 ? invitationAccepting ? 'Accepting your invitation...' : `Signed in as ${user?.email || 'your account'}.`
                 : 'Sign in or create your account with the invited email, then this invitation will be accepted here.')}
             </p>
@@ -2436,9 +2447,11 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
           {invitationProblem ? (
             <div className="invite-auth-actions">
               {!isSignedIn && unconfirmed && <SignOutButton signOut={unconfirmed.signOut} />}
-              <button className="primary" type="button" aria-disabled={invitationAccepting} onClick={() => tryInvitationAgain(pendingInvitationToken)}>
-                {invitationAccepting ? <Loader2 className="spin" size={16} aria-hidden="true" /> : <RotateCcw size={16} aria-hidden="true" />} Try again
-              </button>
+              {invitationRefused ? <button className="secondary" type="button" onClick={closeInvitation}>Close</button> : (
+                <button className="primary" type="button" aria-disabled={invitationAccepting} onClick={() => tryInvitationAgain(pendingInvitationToken)}>
+                  {invitationAccepting ? <Loader2 className="spin" size={16} aria-hidden="true" /> : <RotateCcw size={16} aria-hidden="true" />} Try again
+                </button>
+              )}
             </div>
           ) : isSignedIn && invitationAccepting && <Loader2 className="spin" size={20} />}
         </section>
