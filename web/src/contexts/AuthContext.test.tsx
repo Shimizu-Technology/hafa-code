@@ -282,6 +282,11 @@ describe('CloudAuthProvider', () => {
       await waitFor(() => expect(account()).toBe('browser'))
       expect(localStorage.getItem(LAST)).toBeNull()
       expect(localStorage.getItem(`${LEFT}:7`)).toMatch(/^[0-9a-f-]{36}$/)
+      // Hearing it again does not turn the sign-out into "was never here".
+      say({ unsure: true })
+      say({})
+      await act(async () => {})
+      expect(localStorage.getItem(LAST)).toBeNull()
     })
 
     it('names nobody after a sign-out that a full storage has no room to mark', async () => {
