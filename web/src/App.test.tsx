@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useLayoutEffect } from 'react'
 import App from './App'
 import { LEARNING_SIDECAR_OVERLAY_QUERY } from './hooks/useOverlaySidecar'
 import { RUNNER_STARTUP_TIMEOUT_MS, RUNNER_TIMEOUT_MS, type ProjectCheckpoint, type ProjectFile, type SavedProject } from './lib/codeRunner'
@@ -1128,6 +1129,19 @@ describe('App language guide practice projects', () => {
       await act(async () => {})
       expect(everywhere()).not.toContain('Private')
       expect(guestList()).not.toContain('Private draft')
+    })
+
+    it('keeps what another tab hands to nobody in the moment that this one finds no list', async () => {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: 'made', projects: [{ ...createProject('python', 'Handed back'), id: 'made' }] }))
+      // A browser shows a page what other tabs stored only once its running code has ended.
+      let late = true
+      const getItem = Storage.prototype.getItem
+      vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key) { return late && key === STORAGE_KEY ? null : getItem.call(this, key) })
+      const Drawn = () => { useLayoutEffect(() => { late = false }); return null }
+      become(null)
+      render(<><App /><Drawn /></>)
+      await act(async () => {})
+      expect(guestList()).toContain('Handed back')
     })
 
     it.each([

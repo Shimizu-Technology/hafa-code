@@ -37,23 +37,34 @@ export function readLastAccount(): WorkspaceAccount | null {
   }
 }
 
-/** The last account's sign-in had ended before the page that noticed it was opened. */
-export function leftByMistake() {
+const signOutKey = (id: number) => `hafa-code-signed-out-v1:${id}`
+
+/**
+ * Another value each time this account signs out here. A page that is still asking who is signed in compares it with the
+ * one it found on arrival, and so knows whether the account was here. An older version of the site leaves no mark, only
+ * nobody noted, so that counts as a sign-out too.
+ */
+export function signOutMark(id: number) {
   try {
-    return (JSON.parse(localStorage.getItem(LAST_ACCOUNT_STORAGE_KEY) ?? 'null') as { mistaken?: boolean } | null)?.mistaken === true
+    return localStorage.getItem(LAST_ACCOUNT_STORAGE_KEY) === null ? 'signed out' : localStorage.getItem(signOutKey(id))
   } catch {
-    return false
+    return null
   }
 }
 
 /** Another tab has noted that nobody, or someone else, is signed in. */
 export const accountLeft = () => open.account !== null && readLastAccount()?.id !== open.account.id
 
-/** `mistaken`: the account noted until now was not signed in when this page opened. Other tabs that show it have to know. */
-export function rememberLastAccount(account: WorkspaceAccount | null, mistaken = false) {
+/** `signedOut`: the account that was here until now. Without it, the one noted turned out not to be here. */
+export function rememberLastAccount(account: WorkspaceAccount | null, signedOut?: number) {
   try {
-    if (account || mistaken) localStorage.setItem(LAST_ACCOUNT_STORAGE_KEY, JSON.stringify({ ...account, ...(mistaken ? { mistaken } : {}) }))
-    else if (readLastAccount()) localStorage.removeItem(LAST_ACCOUNT_STORAGE_KEY)
+    const noted = readLastAccount()
+    if (signedOut !== undefined) {
+      // First, so that a full storage leaves nobody noted.
+      localStorage.removeItem(LAST_ACCOUNT_STORAGE_KEY)
+      localStorage.setItem(signOutKey(signedOut), crypto.randomUUID())
+    }
+    if (account || (noted && signedOut === undefined)) localStorage.setItem(LAST_ACCOUNT_STORAGE_KEY, JSON.stringify(account))
   } catch {
     // Without storage every page starts with nobody and waits for the sign-in service.
   }

@@ -226,6 +226,7 @@ describe('CloudAuthProvider', () => {
 
   describe('whose workspace is open', () => {
     const LAST = 'hafa-code-last-account-v1'
+    const LEFT = 'hafa-code-signed-out-v1'
     const account = () => screen.getByTestId('account').textContent
     const say = (overrides: Partial<ClerkSnapshot>) => act(() => bridge.props!.onSnapshot(snapshot(overrides)))
     const start = async () => {
@@ -260,13 +261,13 @@ describe('CloudAuthProvider', () => {
       await start()
       say({})
       await waitFor(() => expect(account()).toBe('browser'))
-      // It names nobody, and tells other tabs that student 7 was not signed in here to begin with.
-      expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ mistaken: true })
+      // It names nobody, and nothing says that student 7 signed out: they were not here to begin with.
+      expect([localStorage.getItem(LAST), localStorage.getItem(`${LEFT}:7`)]).toEqual(['null', null])
       // Asked again, the answer is the same, and so is the note.
       say({ unsure: true })
       say({})
       await act(async () => {})
-      expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ mistaken: true })
+      expect([localStorage.getItem(LAST), localStorage.getItem(`${LEFT}:7`)]).toEqual(['null', null])
     })
 
     it('notes nobody after a sign-out, also of a student who took the place of the one noted', async () => {
@@ -275,9 +276,22 @@ describe('CloudAuthProvider', () => {
       await start()
       say({ isSignedIn: true, userId: 'user_1' })
       await waitFor(() => expect(state()).toContain('|in|'))
-      expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ id: 7, person: 'user_1', mistaken: true })
+      expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ id: 7, person: 'user_1' })
+      expect(localStorage.getItem(`${LEFT}:6`)).toBeNull()
       say({})
       await waitFor(() => expect(account()).toBe('browser'))
+      expect(localStorage.getItem(LAST)).toBeNull()
+      expect(localStorage.getItem(`${LEFT}:7`)).toMatch(/^[0-9a-f-]{36}$/)
+    })
+
+    it('names nobody after a sign-out that a full storage has no room to mark', async () => {
+      await start()
+      say({ isSignedIn: true, userId: 'user_1' })
+      await waitFor(() => expect(state()).toContain('|in|'))
+      const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError') })
+      say({})
+      await waitFor(() => expect(account()).toBe('browser'))
+      full.mockRestore()
       expect(localStorage.getItem(LAST)).toBeNull()
     })
 
@@ -322,50 +336,67 @@ describe('CloudAuthProvider', () => {
       expect(account()).toBe('7')
     })
 
-    it.each([
-      ['goes back to the visitor who made it, when nobody was signed in to begin with', false, false, ['Made here']],
-      ['stays with the student, when they signed out there', true, false, []],
-      ['stays with the student, when this tab knew them before it lost its connection', false, true, []],
-    ])('work made in a tab that is still asking, when another tab hears first that nobody is signed in: %s', async (_name, signedInThere, signedInHere, inBrowser) => {
+    const NOBODY = {}
+    const STUDENT = { isSignedIn: true, userId: 'user_1' }
+    const NEXT = { isSignedIn: true, userId: 'user_2' }
+    // What the other tab hears from Clerk, or what one that still runs the site's version of December 2026 stores.
+    it.each<[string, Array<Partial<ClerkSnapshot>> | string | null, boolean, string[]]>([
+      ['goes back to the visitor who made it, when nobody was signed in to begin with', [NOBODY], false, ['Made here']],
+      ['goes back to the visitor, when the other tab says so only after the next student is signed in there', [NEXT], false, ['Made here']],
+      ['stays with the student, when they signed out there', [STUDENT, NOBODY], false, []],
+      ['stays with the student, when the next one is signed in there already', [STUDENT, NEXT], false, []],
+      ['stays with the student, when this tab knew them before it lost its connection', [NOBODY], true, []],
+      ['goes back to the visitor, when an older tab says that nobody was signed in to begin with', '{"mistaken":true}', false, ['Made here']],
+      ['stays with the student, when they signed out in an older tab', null, false, []],
+    ])('work made in a tab that is still asking, when another tab hears first who is signed in: %s', async (_name, there, signedInHere, inBrowser) => {
       const list = 'hafa-code-projects-v2'
       const { createProject } = await import('../lib/projectStorage')
       const [theirs, made] = [{ ...createProject('ruby', 'Theirs'), id: '11' }, createProject('ruby', 'Made here')]
-      localStorage.setItem(`${list}:7`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: 'typed since' } }))
+      const before = { ...localStorage }
       // The other tab, with its own copy of the site's code.
-      await start()
-      if (signedInThere) {
-        say({ isSignedIn: true, userId: 'user_1' })
-        await waitFor(() => expect(state()).toContain('|in|'))
-      }
-      say({})
-      await waitFor(() => expect(account()).toBe('browser'))
-      const heard = localStorage.getItem(LAST)
+      if (Array.isArray(there)) {
+        await start()
+        for (const answer of there) {
+          api.createSession.mockResolvedValue({ data: { user: { id: answer === NEXT ? 8 : 7, email: 'learner@example.com' }, organizations: [] } })
+          say(answer)
+          await waitFor(() => expect(account()).toBe(answer === NEXT ? '8' : answer === STUDENT ? '7' : 'browser'))
+          await waitFor(() => expect(state()).toContain(answer === NOBODY ? '|out|' : '|in|'))
+        }
+        cleanup()
+      } else if (there) localStorage.setItem(LAST, there)
+      else localStorage.removeItem(LAST)
+      const after = { ...localStorage }
 
-      cleanup()
-      vi.resetModules()
-      localStorage.setItem('hafa-code-signed-in-hint-v1', '1')
-      localStorage.setItem(LAST, JSON.stringify({ id: 7, person: 'user_1' }))
-      await start()
-      if (signedInHere) {
-        say({ isSignedIn: true, userId: 'user_1' })
-        await waitFor(() => expect(state()).toContain('|in|'))
-        say({ unsure: true })
-        await act(async () => {})
+      for (const [own, heard] of [[false, 'event'], [true, 'answer']] as const) {
+        if (own && signedInHere) continue
+        vi.resetModules()
+        localStorage.clear()
+        Object.entries(before).forEach(([key, value]) => localStorage.setItem(key, value))
+        localStorage.setItem(`${list}:7`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: 'typed since' } }))
+        api.createSession.mockResolvedValue({ data: { user: { id: 7, email: 'learner@example.com' }, organizations: [] } })
+        await start()
+        expect(account()).toBe('7')
+        if (signedInHere) {
+          say(STUDENT)
+          await waitFor(() => expect(state()).toContain('|in|'))
+          say({ unsure: true })
+          await act(async () => {})
+        }
+        const { noteShown, openWorkspaceFor } = await import('../lib/workspaceOpening')
+        openWorkspaceFor({ id: 7, person: 'user_1' })
+        localStorage.setItem(`${list}:7`, JSON.stringify({ activeProjectId: made.id, projects: [made, theirs], confirmed: { 11: 'typed since' } }))
+        noteShown([made, theirs])
+        localStorage.removeItem(LAST)
+        Object.entries(after).forEach(([key, value]) => localStorage.setItem(key, value))
+        if (own) say(NOBODY)
+        else await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: LAST })) })
+        await waitFor(() => expect(account()).toBe('browser'))
+        openWorkspaceFor(null)
+        const titles = (key: string) => (JSON.parse(localStorage.getItem(key) ?? '{"projects":[]}') as { projects: Array<{ title: string }> }).projects.map(({ title }) => title)
+        expect(titles(list), heard).toEqual(inBrowser)
+        expect(titles(`${list}:7`), heard).toEqual(inBrowser.length > 0 ? ['Theirs'] : ['Made here', 'Theirs'])
+        cleanup()
       }
-      const { noteShown, openWorkspaceFor } = await import('../lib/workspaceOpening')
-      openWorkspaceFor({ id: 7, person: 'user_1' })
-      localStorage.setItem(`${list}:7`, JSON.stringify({ activeProjectId: made.id, projects: [made, theirs], confirmed: { 11: 'typed since' } }))
-      noteShown([made, theirs])
-      await act(async () => {
-        if (heard === null) localStorage.removeItem(LAST)
-        else localStorage.setItem(LAST, heard)
-        window.dispatchEvent(new StorageEvent('storage', { key: LAST }))
-      })
-      expect(account()).toBe('browser')
-      openWorkspaceFor(null)
-      const titles = (key: string) => (JSON.parse(localStorage.getItem(key) ?? '{"projects":[]}') as { projects: Array<{ title: string }> }).projects.map(({ title }) => title)
-      expect(titles(list)).toEqual(inBrowser)
-      expect(titles(`${list}:7`)).toEqual(inBrowser.length > 0 ? ['Theirs'] : ['Made here', 'Theirs'])
     })
 
     it('gives no token when someone else is signed in than the open workspace belongs to', async () => {
