@@ -59,6 +59,8 @@ type EditorWorkspaceProps = {
   onSetEntryPath: (file: ProjectFile) => void
   /** `basedOn` is the text the change was typed on; if the file no longer holds it, newer text came from elsewhere. */
   onUpdateActiveFile: (content: string, basedOn: string) => void
+  /** The page closes, and all that was typed has been passed on. */
+  onLeavePage?: () => void
   onRunnerCancel?: () => void
   onRunnerStart?: (files: SavedProject['files']) => void
   onRunnerComplete?: (outcome: RunnerOutcome) => void
@@ -105,6 +107,7 @@ export function EditorWorkspace({
   onSelectFile,
   onSetEntryPath,
   onUpdateActiveFile,
+  onLeavePage,
   onRunnerCancel,
   onRunnerStart,
   onRunnerComplete,
@@ -150,7 +153,7 @@ export function EditorWorkspace({
   }
 
   const editorDocument = modelUri(runnerInstanceKey, activeFile.path)
-  const { commitTyped, handleChange, handleMount } = useEditorText({ document: editorDocument, content: activeFile.content, revision: textRevision, readOnly: !canEditProject, onType: onUpdateActiveFile })
+  const { commitTyped, handleChange, handleMount } = useEditorText({ document: editorDocument, content: activeFile.content, revision: textRevision, readOnly: !canEditProject, onType: onUpdateActiveFile, onLeave: onLeavePage })
 
   const syncTypeScriptModels = useCallback((monaco: Monaco) => {
     const nextUris = new Set<string>()

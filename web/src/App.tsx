@@ -766,16 +766,15 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     return result.behind
   }, [accountLibrary, authLoading, isSignedIn, scheduleCloudSave, tabLibrary, takeSyncResult])
 
-  // Stored before anything is drawn: a slow computer may not get to draw a closing page once more.
   useEffect(() => {
-    const leave = () => {
-      if (libraryRef.current !== library) saveLibrary(libraryRef.current)
-      accountLibrary?.leave(libraryRef.current)
-    }
+    if (!accountLibrary) return undefined
+    const leave = () => accountLibrary.leave(libraryRef.current)
     window.addEventListener('pagehide', leave)
-    return () => window.removeEventListener('pagehide', leave)
-  }, [accountLibrary, library, saveLibrary])
-  useEffect(() => () => accountLibrary?.leave(libraryRef.current), [accountLibrary])
+    return () => {
+      window.removeEventListener('pagehide', leave)
+      leave()
+    }
+  }, [accountLibrary])
 
   useEffect(() => {
     libraryRef.current = library
@@ -2841,6 +2840,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
               onSelectFile={setActivePath}
               onSetEntryPath={setEntryPath}
               onUpdateActiveFile={updateActiveFile}
+              onLeavePage={() => { if (libraryRef.current !== library) saveLibrary(libraryRef.current) }}
             />
           </section>
         </div>

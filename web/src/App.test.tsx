@@ -1417,7 +1417,11 @@ describe('App language guide practice projects', () => {
             if (stored) saves.push({ drawn: editor().value, stored: stored.files[0].content, at: stored.updatedAt })
             setItem.call(this, key, value)
           })
+          // A browser may draw the page between two handlers, so the first one has to store it.
+          let storedAtOnce = false
+          window.addEventListener('pagehide', () => { storedAtOnce = saves.at(-1)?.stored === 'a' }, { capture: true, once: true })
           leave()
+          if (name.startsWith('the page closes')) expect(storedAtOnce).toBe(true)
           // Read before any timer can run, as when the page is gone.
           const project = storedLibrary().projects.find(({ id }) => id === '42')!
           kept = { content: project.files[0].content, unsent: createAccountLibrary(7).isUnsent(project) }
