@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useLayoutEffect } from 'react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
@@ -23,11 +24,12 @@ import { decodeHintHandoff } from './test/hintHandoff'
 import { resetLessonLinksCache } from './lib/lessonLinks'
 import { rememberRemoval } from './lib/removedProjects'
 
-const editorHarness = vi.hoisted(() => ({ onChange: undefined as undefined | ((value: string) => void) }))
+const editorHarness = vi.hoisted(() => ({ onChange: undefined as undefined | ((value: string) => void), onDrawn: undefined as undefined | (() => void) }))
 
 vi.mock('@monaco-editor/react', () => ({
-  default: ({ path, defaultValue, onChange }: { path?: string; defaultValue?: string; onChange?: (value: string) => void }) => {
+  default: function Editor({ path, defaultValue, onChange }: { path?: string; defaultValue?: string; onChange?: (value: string) => void }) {
     editorHarness.onChange = onChange
+    useLayoutEffect(() => editorHarness.onDrawn?.())
     return <textarea aria-label="Code editor" data-document={path} value={defaultValue ?? ''} onChange={(event) => onChange?.(event.target.value)} />
   },
 }))
@@ -1441,6 +1443,38 @@ describe('App language guide practice projects', () => {
         }
       })
     }
+
+    it('keeps letters typed between a drawing and the save that follows it, when the page closes then', async () => {
+      const save = await renderUntilFirstSave()
+      const textIn = (raw: string | null) => (JSON.parse(raw ?? '{"projects":[]}') as ProjectLibrary).projects.find(({ id }) => id === '42')?.files[0].content
+      let typed = false
+      let kept: string | undefined
+      const setItem = Storage.prototype.setItem
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+        setItem.call(this, key, value)
+        if (!key.startsWith(STORAGE_KEY) || !typed || kept !== undefined || textIn(value) === undefined) return
+        kept = ''
+        editorHarness.onChange!('ab')
+        window.dispatchEvent(new Event('pagehide'))
+        kept = textIn(localStorage.getItem(key))
+      })
+      // As in a browser: what follows a drawing comes in a later task.
+      const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+      environment.IS_REACT_ACT_ENVIRONMENT = false
+      try {
+        editorHarness.onDrawn = () => queueMicrotask(() => {
+          if (typed) return
+          typed = true
+          editorHarness.onChange!('a')
+        })
+        save.answer()
+        await vi.waitFor(() => expect(kept).toBeTruthy())
+      } finally {
+        editorHarness.onDrawn = undefined
+        environment.IS_REACT_ACT_ENVIRONMENT = true
+      }
+      expect(kept).toBe('ab')
+    })
 
     it('drops a waiting edit when a checkpoint restores the text the app already had', async () => {
       const user = userEvent.setup()

@@ -776,8 +776,9 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     }
   }, [accountLibrary])
 
+  // With the drawing. A moment later it would undo a letter typed since, and the next one would not fit.
+  useLayoutEffect(() => { libraryRef.current = library }, [library])
   useEffect(() => {
-    libraryRef.current = library
     noteShown(library.projects)
     if (skipRestorePersistenceRef.current.library) {
       skipRestorePersistenceRef.current.library = false
