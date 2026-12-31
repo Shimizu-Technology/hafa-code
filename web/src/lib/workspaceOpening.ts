@@ -21,6 +21,11 @@ let departure: Departure | null = null
 /** The address and the account's projects when this page first opened. */
 let arrival: { account: number; address: string; ids: Set<string> } | null = null
 
+/** Test-only: the next workspace is the first of its page. */
+export function resetArrivalForTests() {
+  arrival = null
+}
+
 export function noteDeparture(next: Departure) {
   departure = next
 }

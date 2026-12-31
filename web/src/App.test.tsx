@@ -15,7 +15,7 @@ import { api } from './lib/api'
 import { createAccountLibrary } from './lib/accountLibrary'
 import { fingerprint } from './lib/accountLists'
 import { setOpenWorkspace } from './lib/workspaceAccount'
-import { noteDeparture } from './lib/workspaceOpening'
+import { noteDeparture, resetArrivalForTests } from './lib/workspaceOpening'
 import type { useAuthContext } from './contexts/AuthContext'
 import { createWorkspaceBackup, serializeWorkspaceBackup } from './lib/workspaceBackup'
 import { buildStarterLink } from './lib/starterLinks'
@@ -773,6 +773,7 @@ describe('App language guide practice projects', () => {
       vi.spyOn(api, 'createProject').mockReturnValue(new Promise(() => {}))
       vi.spyOn(api, 'updateProject').mockReturnValue(new Promise(() => {}))
       setOpenWorkspace(null)
+      resetArrivalForTests()
     })
     afterEach(() => setOpenWorkspace(null))
 
