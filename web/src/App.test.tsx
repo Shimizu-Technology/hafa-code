@@ -1066,6 +1066,90 @@ describe('App language guide practice projects', () => {
       await waitFor(() => expect(accept).toHaveBeenCalledWith('token'))
     })
 
+    const openInvitation = async (...answers: Array<Awaited<ReturnType<typeof api.acceptInvitation>>>) => {
+      const invitation = { id: 5, role: 'student' as const, organization: { id: 7, name: 'Period 1', slug: 'period-1' }, token: 'token', expires_at: '2027-02-01T00:00:00Z' }
+      window.history.replaceState(null, '', '/#invite=token')
+      vi.spyOn(api, 'getInvitation').mockResolvedValue({ data: invitation as unknown as Awaited<ReturnType<typeof api.getInvitation>>['data'], error: null })
+      const accept = vi.spyOn(api, 'acceptInvitation')
+      answers.forEach((answer) => accept.mockResolvedValueOnce(answer))
+      become(1)
+      render(<App />)
+      await act(async () => {})
+      return accept
+    }
+    const unconfirmed = { data: null, error: "We couldn't confirm your email address right now. Try again in a moment.", status: 503, code: 'email_unconfirmed' }
+
+    it('still says that the student joined once the class’s projects have loaded', async () => {
+      let answer!: (result: Awaited<ReturnType<typeof api.getProjects>>) => void
+      vi.mocked(api.getProjects).mockImplementation((organizationId) => organizationId ? new Promise((resolve) => { answer = resolve }) : Promise.resolve({ data: [], error: null }))
+      await openInvitation({ data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null, status: 200 })
+      expect(await screen.findByText('Joined Period 1.')).toBeTruthy()
+      await act(async () => answer({ data: [{ ...inCloud('31', 1, 'Class work'), organizationId: '7' }], error: null }))
+      expect(sidebar()).toContain('Class work')
+      expect(screen.getByText('Joined Period 1.')).toBeTruthy()
+    })
+
+    it('says that an email address could not be confirmed, and joins on the next try without a reload', async () => {
+      const accept = await openInvitation(unconfirmed, unconfirmed, { data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null, status: 200 })
+      const card = screen.getByRole('region', { name: 'Organization invitation' })
+      expect(within(card).getByRole('alert').textContent).toBe(unconfirmed.error)
+      // It waits for the student, and stays when it fails again.
+      expect(accept).toHaveBeenCalledTimes(1)
+      const user = userEvent.setup()
+      await user.click(within(card).getByRole('button', { name: 'Try again' }))
+      expect(within(card).getByRole('alert').textContent).toBe(unconfirmed.error)
+      await user.click(within(card).getByRole('button', { name: 'Try again' }))
+      expect(await screen.findByText('Joined Period 1.')).toBeTruthy()
+      expect(accept).toHaveBeenCalledTimes(3)
+      expect(screen.queryByRole('region', { name: 'Organization invitation' })).toBeNull()
+      expect(window.location.hash).toBe('')
+    })
+
+    it.each([['there is no connection', 0, 'Failed to fetch'], ['the server fails', 502, 'Request failed with status 502']])('keeps the invitation open when %s, and joins on the next try', async (_name, status, error) => {
+      const accept = await openInvitation(unconfirmed, { data: null, error, status }, { data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null, status: 200 })
+      const card = screen.getByRole('region', { name: 'Organization invitation' })
+      const user = userEvent.setup()
+      await user.click(within(card).getByRole('button', { name: 'Try again' }))
+      expect(within(card).getByRole('alert').textContent).toBe("We couldn't accept the invitation right now. Try again in a moment.")
+      expect(accept).toHaveBeenCalledTimes(2)
+      await user.click(within(card).getByRole('button', { name: 'Try again' }))
+      expect(await screen.findByText('Joined Period 1.')).toBeTruthy()
+    })
+
+    it('says so before the account of a new student can open, keeps the work here usable, and joins by itself afterwards', async () => {
+      const accept = await openInvitation()
+      become(null)
+      const [retry, signOut] = [vi.fn(async () => {}), vi.fn(async () => {})]
+      authHarness.value = { ...authHarness.value, cloudAuth: { ...TEST_CLOUD_AUTH, status: 'checking' }, unconfirmed: { message: unconfirmed.error, retry, signOut } }
+      cleanup()
+      accept.mockReset().mockResolvedValue({ data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null, status: 200 })
+      const open = render(<App />)
+      const card = await screen.findByRole('region', { name: 'Organization invitation' })
+      expect(within(card).getByRole('alert').textContent).toBe(unconfirmed.error)
+      expect(within(card).queryByRole('button', { name: /Sign in|Create account/ })).toBeNull()
+      expect(screen.getByLabelText('Project name')).toBeTruthy()
+      await userEvent.setup().click(within(card).getByRole('button', { name: 'Try again' }))
+      expect(retry).toHaveBeenCalledTimes(1)
+      expect(accept).not.toHaveBeenCalled()
+      await userEvent.setup().click(within(card).getByRole('button', { name: 'Sign out' }))
+      expect(signOut).toHaveBeenCalledTimes(1)
+
+      become(1)
+      open.rerender(<App />)
+      expect(await screen.findByText('Joined Period 1.')).toBeTruthy()
+      expect(accept).toHaveBeenCalledTimes(1)
+    })
+
+    it('closes an invitation that is for someone else, and says so', async () => {
+      let refuse!: (answer: Awaited<ReturnType<typeof api.acceptInvitation>>) => void
+      vi.spyOn(api, 'acceptInvitation').mockReturnValueOnce(new Promise((resolve) => { refuse = resolve }))
+      const accept = await openInvitation()
+      await act(async () => refuse({ data: null, error: 'This invitation is for a different account.', status: 403 }))
+      expect(await screen.findByText(/This invitation is for a different account\./)).toBeTruthy()
+      expect(screen.queryByRole('region', { name: 'Organization invitation' })).toBeNull()
+      expect(accept).toHaveBeenCalledTimes(1)
+    })
+
     it('gives a backup that was still being read to nobody else', async () => {
       const own = inCloud('21', 2, 'Page')
       localStorage.setItem(`${STORAGE_KEY}:2`, JSON.stringify({ activeProjectId: '21', projects: [own], confirmed: { 21: fingerprint(own) } }))

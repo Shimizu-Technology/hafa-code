@@ -6,9 +6,7 @@ class ClerkAuth
     def verify(token)
       return nil if token.blank?
 
-      if Rails.env.test? && token.start_with?("test_token_")
-        return handle_test_token(token)
-      end
+      return handle_test_token(token) if test_token?(token)
 
       jwks = fetch_jwks
       return nil unless jwks
@@ -41,6 +39,11 @@ class ClerkAuth
     rescue JWT::ExpiredSignature
       Rails.logger.debug("JWT token expired")
       nil
+    end
+
+    # A stand-in for a sign-in, with its user's own address. Only the test environment takes one.
+    def test_token?(token)
+      Rails.env.test? && token.start_with?("test_token_")
     end
 
     private

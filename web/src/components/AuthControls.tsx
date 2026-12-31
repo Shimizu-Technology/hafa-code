@@ -1,6 +1,6 @@
-import { useEffect, useRef } from 'react'
-import { Cloud, Loader2, RotateCcw } from 'lucide-react'
-import { useAuthContext } from '../contexts/AuthContext'
+import { useEffect, useRef, useState } from 'react'
+import { Cloud, Loader2, LogOut, RotateCcw } from 'lucide-react'
+import { useAuthContext, type UnconfirmedSignIn } from '../contexts/AuthContext'
 import { e2eAuthEnabled } from '../lib/e2eAuth'
 
 export function AuthControls({ cloudEnabled, sessionLoading = false }: { cloudEnabled: boolean; sessionLoading?: boolean }) {
@@ -33,8 +33,22 @@ export function SignInButton({ className = 'secondary sign-in-button', label = '
   )
 }
 
+/** Stands in for Clerk's account menu while the account can't open. */
+export function SignOutButton({ signOut }: Pick<UnconfirmedSignIn, 'signOut'>) {
+  const [leaving, setLeaving] = useState(false)
+  const leave = () => {
+    setLeaving(true)
+    void signOut().finally(() => setLeaving(false))
+  }
+  return (
+    <button className="secondary" type="button" aria-disabled={leaving} onClick={leaving ? undefined : leave}>
+      {leaving ? <Loader2 className="spin" size={16} aria-hidden="true" /> : <LogOut size={16} aria-hidden="true" />} Sign out
+    </button>
+  )
+}
+
 function CloudAuthControls({ sessionLoading }: { sessionLoading: boolean }) {
-  const { cloudAuth, isSignedIn } = useAuthContext()
+  const { cloudAuth, isSignedIn, unconfirmed } = useAuthContext()
 
   if (cloudAuth.status === 'unavailable') {
     return (
@@ -52,7 +66,15 @@ function CloudAuthControls({ sessionLoading }: { sessionLoading: boolean }) {
   }
 
   if (cloudAuth.status === 'checking' || (isSignedIn && sessionLoading)) {
-    return <span className="cloud-pill muted" role="status"><Loader2 className="spin" size={15} aria-hidden="true" /> Checking your account</span>
+    const checking = <Loader2 className="spin" size={15} aria-hidden="true" />
+    if (!unconfirmed) return <span className="cloud-pill muted" role="status">{checking} Checking your account</span>
+    // Short words: the bar has little room beside Sign out.
+    return (
+      <div className="auth-actions">
+        <span className="cloud-pill muted" role="status" title={unconfirmed.message}>{unconfirmed.signOutFailed ? 'Still signed in' : <>{checking} Checking…</>}</span>
+        <SignOutButton signOut={unconfirmed.signOut} />
+      </div>
+    )
   }
 
   if (!isSignedIn) {
