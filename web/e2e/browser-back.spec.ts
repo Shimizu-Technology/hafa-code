@@ -1,7 +1,9 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 
 // Runs against the production build, signed out. Playwright turns off the browser's memory of
-// earlier pages; with it on, Back brings a page back as it was, not freshly loaded.
+// earlier pages; with it on, Back usually brings a page back as it was, not freshly loaded. The
+// browser may drop that page whenever it likes, so these tests hold either way. App.test.tsx plays
+// the page coming back from memory every time.
 test.use({ launchOptions: { ignoreDefaultArgs: ['--disable-back-forward-cache'] } })
 
 const editor = (page: Page) => page.locator('.editor-panel .monaco-editor .view-lines')
@@ -12,6 +14,8 @@ async function open(page: Page, address: string) {
   await page.addInitScript(() => window.addEventListener('pageshow', (event) => { document.documentElement.dataset.fromMemory = String(event.persisted) }))
   await page.goto(address)
   await editor(page).waitFor()
+  // Gone if Back loads the page anew.
+  await page.evaluate(() => { (window as unknown as { samePage?: boolean }).samePage = true })
 }
 
 async function replaceText(page: Page, text: string) {
@@ -30,12 +34,15 @@ async function inAnotherTab(context: BrowserContext, address: string, text: stri
   await other.close()
 }
 
+/** Says whether the page came back as it was, from the browser's memory. */
 async function goBack(page: Page) {
   // page.goBack() waits for a "load" that a page back from memory never sends.
   await page.evaluate(() => history.back())
   await editor(page).waitFor()
-  // WebKit keeps no pages in memory under Playwright; there, Back is a new load.
-  if (test.info().project.name.startsWith('chromium')) await expect(page.locator('html')).toHaveAttribute('data-from-memory', 'true')
+  const fromMemory = await page.evaluate(() => Boolean((window as unknown as { samePage?: boolean }).samePage))
+  await expect(page.locator('html')).toHaveAttribute('data-from-memory', String(fromMemory))
+  test.info().annotations.push({ type: 'back', description: fromMemory ? 'from memory' : 'loaded anew' })
+  return fromMemory
 }
 
 test('Back from About keeps a project that another tab made meanwhile', async ({ context, page }) => {
@@ -66,8 +73,7 @@ test('a checkpoint question never comes back over another project', async ({ pag
   expect((await saved(page)).filter(([, content]) => content === '# the checkpoint')).toHaveLength(1)
 })
 
-test('text that never reached storage survives a second tab changing the same project', async ({ browserName, context, page }) => {
-  test.skip(browserName === 'webkit', 'Needs the page back from memory')
+test('text that never reached storage survives a second tab changing the same project', async ({ context, page }) => {
   await open(page, '/?lang=python')
   await page.evaluate(() => {
     const real = Storage.prototype.setItem
@@ -81,7 +87,13 @@ test('text that never reached storage survives a second tab changing the same pr
   await replaceText(page, '# never saved')
   await page.goto('/licenses/java/')
   await inAnotherTab(context, '/?lang=python', '# saved by the other tab')
-  await goBack(page)
+  if (!await goBack(page)) {
+    // The browser dropped the page, and with it the text that was nowhere else. What was saved is still there.
+    await expect(editor(page)).toHaveText('#\u00a0saved\u00a0by\u00a0the\u00a0other\u00a0tab')
+    await page.getByLabel('Project name').fill('Renamed')
+    await expect.poll(() => saved(page)).toEqual([['Renamed', '# saved by the other tab']])
+    return
+  }
   await page.evaluate(() => { (window as unknown as { full: boolean }).full = false })
   await expect(page.getByLabel('Project name')).toHaveValue('Python Playground Conflict Copy')
   await page.getByLabel('Project name').fill('Mine')
