@@ -2,6 +2,8 @@ require "test_helper"
 
 # Who a sign-in belongs to, with real signed tokens and a stand-in for Clerk's user record.
 class SignInTest < ActionDispatch::IntegrationTest
+  include ActiveSupport::Testing::TimeHelpers
+
   ISSUER = "https://clerk.example.com"
   OWNER = "owner@example.test"
 
@@ -16,13 +18,17 @@ class SignInTest < ActionDispatch::IntegrationTest
     Rails.cache = ActiveSupport::Cache::MemoryStore.new
     jwks = JSON.parse({ keys: [ JWT::JWK.new(@key, kid: "key-1", use: "sig", alg: "RS256").export ] }.to_json)
     Rails.cache.write(ClerkAuth::JWKS_CACHE_KEY, jwks)
+    ClerkProfiles.forget
     @records = {}
+    @asked = Hash.new(0)
     records = @records
+    asked = @asked
     @get_before = HTTParty.method(:get)
     HTTParty.define_singleton_method(:get) do |url, **|
+      asked[url.split("/").last] += 1
       record = records[url.split("/").last]
       raise Net::OpenTimeout if record == :timeout
-      Struct.new(:success?, :parsed_response).new(!record.nil?, record)
+      Struct.new(:success?, :code, :parsed_response).new(!record.nil?, record ? 200 : 404, record)
     end
   end
 
@@ -264,6 +270,97 @@ class SignInTest < ActionDispatch::IntegrationTest
     assert_equal "invited@example.test", User.find_by(clerk_id: "new").email
   end
 
+  test "Clerk is asked about a known person once a minute, and the token is checked every time" do
+    student = create_user("student@example.test")
+    record(student.clerk_id, [ [ student.email, "verified", :primary ] ])
+    3.times { get "/api/v1/projects", headers: headers_for(student.clerk_id) }
+    assert_response :success
+    assert_equal 1, @asked[student.clerk_id]
+
+    get "/api/v1/projects", headers: headers_for(student.clerk_id, exp: 1.minute.ago.to_i)
+    assert_response :unauthorized
+
+    travel 61.seconds do
+      get "/api/v1/projects", headers: headers_for(student.clerk_id)
+      assert_response :success
+      assert_equal 2, @asked[student.clerk_id]
+    end
+  end
+
+  test "an answer that didn't come, or has no verified address, is not kept" do
+    student = create_user("student@example.test")
+    @records[student.clerk_id] = :timeout
+    sign_in(student.clerk_id)
+    change_record(student.clerk_id, [ [ "changed@example.test", "unverified", :primary ] ])
+    sign_in(student.clerk_id)
+    assert_equal "student@example.test", student.reload.email
+
+    change_record(student.clerk_id, [ [ "changed@example.test", "verified", :primary ] ])
+    sign_in(student.clerk_id)
+    assert_equal "changed@example.test", student.reload.email
+    assert_equal 3, @asked[student.clerk_id]
+  end
+
+  test "a known person is looked up once, and once more after waiting for Clerk" do
+    student = create_user("student@example.test")
+    record(student.clerk_id, [ [ student.email, "verified", :primary ] ])
+
+    assert_equal 2, lookups { get "/api/v1/projects", headers: headers_for(student.clerk_id) }
+    assert_equal 1, lookups { get "/api/v1/projects", headers: headers_for(student.clerk_id) }
+    assert_response :success
+  end
+
+  test "a new person whose account another first request makes meanwhile is signed in to it" do
+    first = nil
+    after_query(/SELECT.*users.*LOWER/) { first = User.create!(clerk_id: "new", email: "new@example.test", role: :student) }
+    sign_in("new", [ [ "New@example.test", "verified", :primary ] ])
+
+    assert_response :success
+    assert_equal first.id, response.parsed_body.dig("user", "id")
+  end
+
+  test "accepting an invitation asks Clerk for the address as it is now" do
+    student = create_user("before@example.test")
+    sign_in(student.clerk_id, [ [ "before@example.test", "verified", :primary ] ])
+    change_record(student.clerk_id, [ [ "after@example.test", "verified", :primary ] ])
+
+    invitation = invite("before@example.test")
+    post "/api/v1/invitations/#{invitation.token}/accept", headers: headers_for(student.clerk_id)
+    assert_response :forbidden
+
+    invitation = invite("after@example.test")
+    post "/api/v1/invitations/#{invitation.token}/accept", headers: headers_for(student.clerk_id)
+    assert_response :success
+
+    @records[student.clerk_id] = :timeout
+    invitation = invite("after@example.test")
+    post "/api/v1/invitations/#{invitation.token}/accept", headers: headers_for(student.clerk_id)
+    assert_unconfirmed
+  end
+
+  test "the owner's role asks Clerk for the address as it is now" do
+    student = create_user(OWNER)
+    ENV["OWNER_ADMIN_EMAILS"] = ""
+    sign_in(student.clerk_id, [ [ OWNER, "verified", :primary ] ])
+    ENV["OWNER_ADMIN_EMAILS"] = OWNER
+
+    change_record(student.clerk_id, [ [ "student@example.test", "verified", :primary ] ])
+    sign_in(student.clerk_id)
+    assert_predicate student.reload, :student?
+    assert_equal "student@example.test", student.email
+  end
+
+  test "a person who is not in the database gets nothing from a kept answer" do
+    student = create_user("before@example.test")
+    sign_in("new", [ [ student.email, "verified", :primary ] ])
+    student.reload.update!(clerk_id: "someone else")
+
+    change_record("new", [ [ "after@example.test", "verified", :primary ] ])
+    sign_in("new")
+    assert_equal "someone else", student.reload.clerk_id
+    assert_equal "after@example.test", User.find_by(clerk_id: "new").email
+  end
+
   private
 
   def create_user(email, role: :student)
@@ -302,7 +399,21 @@ class SignInTest < ActionDispatch::IntegrationTest
     end
   end
 
-  def record(clerk_id, addresses, names = {})
+  # How often one request looks the person up by their Clerk ID.
+  def lookups
+    count = 0
+    counter = ->(*, payload) { count += 1 if payload[:sql].match?(/SELECT.*"users"\."clerk_id" = /) && payload[:sql].exclude?("1 AS one") }
+    ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { yield }
+    count
+  end
+
+  # Clerk's record, with nothing kept of an earlier one: a minute has passed.
+  def record(...)
+    ClerkProfiles.forget
+    change_record(...)
+  end
+
+  def change_record(clerk_id, addresses, names = {})
     entries = addresses.each_with_index.map do |(email, status, _), index|
       { "id" => "address_#{index}", "email_address" => email, "verification" => status && { "status" => status } }
     end

@@ -5,6 +5,7 @@ import {
   Copy,
   DatabaseBackup,
   Download,
+  Link as LinkIcon,
   Loader2,
   Search,
   RotateCcw,
@@ -38,6 +39,7 @@ import {
   normalizeProjectTitle,
   projectExportFormat,
   projectExportLabel,
+  sameProjectContent,
   uniqueProjectTitle,
   PROJECT_LIBRARY_STORAGE_KEY,
   loadLocalCheckpoints,
@@ -149,6 +151,7 @@ import {
 import { aboutOnArrival, clearAboutAddress, forgetFrontPage, frontPageOnArrival, isUnclaimedStarter } from './lib/frontPage'
 import { isLegacySiteHost, PUBLIC_SITE_URL } from './lib/siteConfig'
 import { LESSON_LINKS_STORAGE_KEY, allowDevReturnOrigins, lessonAllowsHint, lessonReturnForProject, loadLessonLinks, mergeLessonLinks, recordLessonLink, replaceLessonProjectId, saveLessonLinks, type LessonLinks } from './lib/lessonLinks'
+import { deliveryLabel, invitationNotice } from './lib/invitations'
 import { projectKindCanRun } from './lib/languageRegistry'
 import { buildHintHandoffUrl, hintFilesSignature, openHintHandoff, parseHintTarget, type HintRunRecord } from './lib/hintHandoff'
 import { e2eAuthEnabled } from './lib/e2eAuth'
@@ -158,6 +161,7 @@ import {
   mergeCheckpointLibraries,
   mergePracticeProgress,
   mergeWorkspaceLibraries,
+  withAccountNumbers,
   parseWorkspaceBackup,
   persistWorkspaceRestore,
 } from './lib/workspaceBackup'
@@ -171,6 +175,8 @@ const versionKey = (project: SavedProject) => `${project.id}@${project.lockVersi
 const CLOUD_SAVE_RETRY_DELAYS = [1_500, 3_000, 6_000]
 /** A change that nobody confirmed is not called a failure: the server may have made it. */
 const problem = (failure: string, { error, code }: { error: string | null; code?: string | null }) => code === 'no_answer' ? error : `${failure}: ${error || 'unknown error'}`
+/** The browser refused, or it never answered. Then nobody can say whether the link was copied. */
+const COPY_LINK_YOURSELF = 'The link may not have been copied. Paste to check, or select it and copy it yourself.'
 const UNCHECKED_NOTICE = "We can't check who's signed in. This is the work of the last person signed in here."
 
 /** Another account's workspace starts afresh: nothing of the last one stays in dialogs, output or memory. */
@@ -219,6 +225,14 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   const [orgMembersError, setOrgMembersError] = useState('')
   const [orgMembersReloadRevision, setOrgMembersReloadRevision] = useState(0)
   const [orgInvitations, setOrgInvitations] = useState<CloudOrgInvitation[]>([])
+  /** Whether the server can send email. Null until it says so, and nothing can be sent before that. */
+  const [emailAvailable, setEmailAvailable] = useState<boolean | null>(null)
+  const [orgInvitationsFailed, setOrgInvitationsFailed] = useState(false)
+  const [orgInvitationsReloadRevision, setOrgInvitationsReloadRevision] = useState(0)
+  /** The invitation being sent again, or `new` while new ones are sent. A second click would replace the links. */
+  const [invitationSending, setInvitationSending] = useState<number | 'new' | null>(null)
+  /** The same, known at once: two clicks can come before the page is drawn again. */
+  const invitationSendingRef = useRef(false)
   const [auditEvents, setAuditEvents] = useState<CloudAuditEvent[]>([])
   const [inviteEmailDraft, setInviteEmailDraft] = useState('')
   const [inviteRoleDraft, setInviteRoleDraft] = useState<CloudOrgInvitation['role']>('student')
@@ -277,6 +291,14 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   const suppressNextCloudLoadNoticeRef = useRef(false)
   const acceptingInvitationTokenRef = useRef<string | null>(null)
   const libraryRef = useRef(library)
+  /** The classroom on screen now. An answer that took a while can belong to another one. */
+  const openOrganizationRef = useRef(activeOrganizationId)
+  /** Counts the times one was opened: coming back to a classroom is a new visit, with answers of its own. */
+  const visitRef = useRef(0)
+  useEffect(() => {
+    openOrganizationRef.current = activeOrganizationId
+    visitRef.current += 1
+  }, [activeOrganizationId])
   const [tabLibrary] = useState(() => createTabLibrary())
   const [accountLibrary] = useState(() => account && createAccountLibrary(account.id))
   // The library that storage is known to hold, and the one this tab took from other tabs without a change of its own.
@@ -466,6 +488,12 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   const ownsProject = !account || !project.owner || project.owner.id === account.id
   const canEditProject = ownsProject && !workspaceArchived
   const currentProjectOwnerLabel = projectOwnerLabel(project, account?.id)
+  const manyInvited = inviteEmailDraft.split(/[\s,;]+/).filter(Boolean).length > 1
+  const inviteButtonLabel = emailAvailable === null
+    ? (orgInvitationsFailed ? 'Invite' : 'Loading…')
+    : invitationSending === 'new'
+      ? (emailAvailable ? 'Sending…' : 'Creating…')
+      : `${emailAvailable ? 'Send invite' : 'Create link'}${manyInvited ? 's' : ''}`
   const pendingInvitations = orgInvitations.filter((invitation) => !invitation.accepted_at)
   const memberSearch = memberSearchDraft.trim().toLowerCase()
   const filteredOrgMembers = orgMembers.filter((member) => {
@@ -621,14 +649,18 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
 
         const retryCount = syncRetryCountsRef.current.get(projectId) ?? 0
         const retryDelay = CLOUD_SAVE_RETRY_DELAYS[retryCount]
+        // The project has gone from the account, and its newest text is there as another one, such as a copy: nothing to warn about.
+        const newest = libraryRef.current.projects.find(({ id }) => id === projectId) ?? projectToSave
+        const isSafe = res.status === 404 && libraryRef.current.projects.some((other) => other.id !== projectId && isCloudProjectId(other.id)
+          && other.owner?.id === account?.id && !accountLibrary.isUnsent(other) && sameProjectContent(other, newest))
         if (retryDelay) {
           syncRetryCountsRef.current.set(projectId, retryCount + 1)
           updateCloudSaveStatus(projectId, 'pending')
           scheduleCloudSave(projectId, retryDelay)
-          setNotice(`${problem('Cloud save failed', res)}. Your local copy is safe; retry ${retryCount + 1} of ${CLOUD_SAVE_RETRY_DELAYS.length} is scheduled.`)
+          if (!isSafe) setNotice(`${problem('Cloud save failed', res)}. Your local copy is safe; retry ${retryCount + 1} of ${CLOUD_SAVE_RETRY_DELAYS.length} is scheduled.`)
         } else {
           updateCloudSaveStatus(projectId, res.code === 'no_answer' ? 'unconfirmed' : 'failed')
-          setNotice(`${problem(`Cloud save failed after ${CLOUD_SAVE_RETRY_DELAYS.length} retries`, res)}. Your local copy is safe; edit again or reconnect to retry.`)
+          if (!isSafe) setNotice(`${problem(`Cloud save failed after ${CLOUD_SAVE_RETRY_DELAYS.length} retries`, res)}. Your local copy is safe; edit again or reconnect to retry.`)
         }
         return
       }
@@ -1004,6 +1036,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       setOrgMembersLoading(false)
       setOrgMembersError('')
       setOrgInvitations([])
+      setOrgInvitationsFailed(false)
       setLastInviteUrl('')
     })
   }, [activeOrganizationId])
@@ -1052,18 +1085,30 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   useEffect(() => {
     if (!isSignedIn || !activeOrganizationId || !canInviteOrgMembers) return
 
+    let cancelled = false
     api.getOrgInvitations(activeOrganizationId).then((res) => {
-      if (res.data) setOrgInvitations(res.data)
+      if (cancelled) return
+      setOrgInvitationsFailed(!res.data)
+      if (res.data) {
+        setOrgInvitations(res.data.invitations)
+        setEmailAvailable(res.data.emailAvailable)
+      }
       if (res.error) setNotice(`Could not load invitations: ${res.error}`)
     })
-  }, [activeOrganizationId, canInviteOrgMembers, isSignedIn])
+
+    return () => {
+      cancelled = true
+    }
+  }, [activeOrganizationId, canInviteOrgMembers, isSignedIn, orgInvitationsReloadRevision])
 
   useEffect(() => {
     if (!accountLibrary || !isSignedIn || hasLoadedCloudProjects) return
     const suppressLoadedNotice = suppressNextCloudLoadNoticeRef.current
     suppressNextCloudLoadNoticeRef.current = false
+    const visit = visitRef.current
 
     api.getProjects(activeOrganizationId, { ownedOnly: canUseInstructorPanel }).then((res) => {
+      if (visitRef.current !== visit) return
       if (res.error) {
         setNotice(`Cloud sync unavailable: ${res.error}`)
         setHasLoadedCloudProjects(true)
@@ -1095,7 +1140,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
             setLibrary((current) => ({ activeProjectId: orgProject.id, projects: [orgProject, ...current.projects] }))
             setActivePath(orgProject.files[0].path)
           }
-        } else {
+        } else if (!suppressLoadedNotice) {
           showCloudLoadNotice('Signed in. New work is saved to your account.')
         }
       }
@@ -1450,9 +1495,23 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     setNotice('Classroom export downloaded.')
   }
 
+  const markInvitationSending = (which: number | 'new' | null) => {
+    invitationSendingRef.current = which !== null
+    setInvitationSending(which)
+  }
+
+  /** Names the classroom when another one was opened since. */
+  const forClassLeft = () => openOrganizationRef.current === activeOrganizationId ? '' : ` for ${activeOrganization?.name ?? 'the other classroom'}`
+
+  const invitedElsewhere = () => {
+    if (!forClassLeft()) return false
+    setNotice(`Your invitations${forClassLeft()} are done. Open that classroom to see them.`)
+    return true
+  }
+
   const inviteOrgMember = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!activeOrganizationId) return
+    if (!activeOrganizationId || invitationSendingRef.current || emailAvailable === null) return
 
     const emails = inviteEmailDraft.split(/[\s,;]+/)
       .map((email) => email.trim().toLowerCase())
@@ -1464,16 +1523,21 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     }
 
     const role = canManageOrgMembers ? inviteRoleDraft : 'student'
+    markInvitationSending('new')
     const res = emails.length === 1
       ? await api.createOrgInvitation(activeOrganizationId, emails[0], role).then((single) => ({
           data: single.data ? { invitations: [single.data], errors: [] } : null,
           error: single.error,
         }))
       : await api.createOrgInvitations(activeOrganizationId, emails, role)
+    markInvitationSending(null)
     if (res.error || !res.data || res.data.invitations.length === 0) {
-      setNotice(`Could not create invitation${emails.length === 1 ? '' : 's'}: ${res.error || res.data?.errors.map((error) => `${error.email}: ${error.errors.join(', ')}`).join('; ') || 'unknown error'}`)
+      setNotice(`Could not create invitation${emails.length === 1 ? '' : 's'}${forClassLeft()}: ${res.error || res.data?.errors.map((error) => `${error.email}: ${error.errors.join(', ')}`).join('; ') || 'unknown error'}`)
       return
     }
+
+    setInviteEmailDraft((current) => current === inviteEmailDraft ? '' : current)
+    if (invitedElsewhere()) return
 
     const createdInvitations = res.data.invitations
     const latestInvitation = createdInvitations[0]
@@ -1482,42 +1546,36 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       ...createdInvitations,
       ...current.filter((candidate) => !createdInvitations.some((created) => created.id === candidate.id)),
     ])
-    setInviteEmailDraft('')
     setInviteRoleDraft('student')
     setLastInviteUrl(url)
-    const copied = await writeClipboardText(url)
-    const failedCount = res.data.errors.length
-    const queuedCount = createdInvitations.filter((invitation) => invitation.email_queued).length
-    if (createdInvitations.length > 1) {
-      setNotice(`${createdInvitations.length} invitation${createdInvitations.length === 1 ? '' : 's'} created${queuedCount ? `; ${queuedCount} email${queuedCount === 1 ? '' : 's'} queued` : ''}${failedCount ? `; ${failedCount} failed` : ''}.`)
-    } else if (latestInvitation.email_queued) {
-      setNotice(copied ? 'Invitation email queued. Backup link copied.' : 'Invitation email queued. Backup link is in the classroom panel.')
-    } else {
-      setNotice(copied ? 'Invitation created. Email is not configured yet, so the link was copied.' : 'Invitation created. Email is not configured yet, so copy the link from the classroom panel.')
-    }
     setClassroomTab('invitations')
+    const copied = await writeClipboardText(url)
+    setNotice(invitationNotice(createdInvitations, res.data.errors.length, copied))
   }
 
   const copyInvitationLink = async (invitation: CloudOrgInvitation) => {
     const url = invitation.invitation_url || invitationUrl(invitation.token)
-    const copied = await writeClipboardText(url)
     setLastInviteUrl(url)
-    setNotice(copied ? 'Invitation link copied.' : 'Clipboard blocked. Select the invitation link to copy it.')
+    const copied = await writeClipboardText(url)
+    setNotice(copied ? 'Invitation link copied.' : COPY_LINK_YOURSELF)
   }
 
   const resendInvitation = async (invitation: CloudOrgInvitation) => {
-    if (!activeOrganizationId || !invitation.id) return
+    if (!activeOrganizationId || !invitation.id || invitationSendingRef.current) return
 
+    markInvitationSending(invitation.id)
     const res = await api.resendOrgInvitation(activeOrganizationId, invitation.id)
+    markInvitationSending(null)
     if (res.error || !res.data) {
-      setNotice(`Could not resend invitation: ${res.error || 'unknown error'}`)
+      setNotice(`Could not resend invitation${forClassLeft()}: ${res.error || 'unknown error'}`)
       return
     }
+    if (invitedElsewhere()) return
 
     const url = res.data.invitation_url || invitationUrl(res.data.token)
     setOrgInvitations((current) => current.map((candidate) => candidate.id === res.data!.id ? res.data! : candidate))
     setLastInviteUrl(url)
-    setNotice(res.data.email_queued ? 'Invitation email queued to resend.' : 'Invitation link renewed, but email is not configured yet.')
+    setNotice(invitationNotice([res.data], 0, false))
   }
 
   const revokeInvitation = async (invitation: CloudOrgInvitation) => {
@@ -1526,12 +1584,12 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
 
     const res = await api.deleteOrgInvitation(activeOrganizationId, invitation.id)
     if (res.error) {
-      setNotice(`Could not revoke invitation: ${res.error}`)
+      setNotice(`Could not revoke invitation${forClassLeft()}: ${res.error}`)
       return
     }
 
     setOrgInvitations((current) => current.filter((candidate) => candidate.id !== invitation.id))
-    if (lastInviteUrl.includes(invitation.token)) setLastInviteUrl('')
+    setLastInviteUrl((current) => current.includes(invitation.token) ? '' : current)
     setNotice('Invitation revoked.')
   }
 
@@ -2208,7 +2266,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     if (!copied) setManualCopy({ text, opener })
     setNotice(copied
       ? 'Code copied. Paste it into the lesson’s submission box.'
-      : 'Clipboard blocked. Your code is ready to select and copy.')
+      : 'Your code may not have been copied. It’s ready to select and copy.')
     return copied
   }
 
@@ -2267,6 +2325,11 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       const imported = parseImportedProject(await file.text())
       const result = addImportedProject(libraryRef.current, imported)
       clearPendingPracticeCheck()
+      // The copy is personal, whatever classroom or review is open.
+      setReviewProject(null)
+      if (activeOrganizationId !== null) suppressNextCloudLoadNoticeRef.current = true
+      setActiveOrganizationId(null)
+      libraryRef.current = result.library
       setLibrary(result.library)
       setActivePath(result.project.files[0].path)
       setShowArchived(false)
@@ -2282,6 +2345,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     try {
       downloadWorkspaceBackup(createWorkspaceBackup({
         library: libraryRef.current,
+        account: account?.id,
         theme: themePreference,
         colorMode: colorModePreference,
       }))
@@ -2295,14 +2359,18 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     if (!file) return
     try {
       const workspace = openWorkspace()
-      const backup = parseWorkspaceBackup(await file.text())
+      const backup = parseWorkspaceBackup(await file.text(), account?.id)
       if (openWorkspace() !== workspace) return
       if (!account) takeStoredProjects()
-      const nextLibrary = mergeWorkspaceLibraries(libraryRef.current, backup.data.library, readRemovals(), readStoredLibrary())
-      const nextCheckpoints = mergeCheckpointLibraries(loadCheckpointLibrary(), backup.data.checkpoints)
-      const nextPracticeProgress = mergePracticeProgress(loadPracticeProgress(), backup.data.practiceProgress)
-      const nextLessonLinks = mergeLessonLinks(loadLessonLinks(), backup.data.lessonLinks, nextLibrary.projects.map((candidate) => candidate.id))
-      const nextProject = nextLibrary.projects.find((candidate) => candidate.id === nextLibrary.activeProjectId) ?? nextLibrary.projects[0]
+      const data = withAccountNumbers(backup.data, libraryRef.current, readRemovals())
+      const merged = mergeWorkspaceLibraries(libraryRef.current, data.library, readRemovals(), readStoredLibrary())
+      const nextCheckpoints = mergeCheckpointLibraries(loadCheckpointLibrary(), data.checkpoints)
+      const nextPracticeProgress = mergePracticeProgress(loadPracticeProgress(), data.practiceProgress)
+      const nextLessonLinks = mergeLessonLinks(loadLessonLinks(), data.lessonLinks, merged.projects.map((candidate) => candidate.id))
+      // The backup's open project can be in another workspace than the one on screen.
+      const here = merged.projects.filter((candidate) => projectContextMatches(candidate, activeOrganizationId))
+      const nextProject = here.find((candidate) => candidate.id === merged.activeProjectId) ?? here.find((candidate) => !isArchived(candidate)) ?? here[0] ?? merged.projects[0]
+      const nextLibrary = { ...merged, activeProjectId: nextProject.id }
 
       const localRestoreAvailable = persistWorkspaceRestore({
         library: nextLibrary,
@@ -2319,6 +2387,8 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       skipRestorePersistenceRef.current.theme = themePreference !== backup.data.preferences.theme
       skipRestorePersistenceRef.current.colorMode = colorModePreference !== backup.data.preferences.colorMode
       clearPendingPracticeCheck()
+      setReviewProject(null)
+      libraryRef.current = nextLibrary
       setLibrary(nextLibrary)
       setActivePath(nextProject.files[0].path)
       setCheckpoints(nextCheckpoints[nextProject.id] ?? [])
@@ -2329,7 +2399,11 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       setShowArchived(isArchived(nextProject))
       changeMobileTab('code')
       setWorkspaceTransferOpen(false)
-      setNotice(`Workspace restored: ${backup.data.library.projects.length} project${backup.data.library.projects.length === 1 ? '' : 's'} and your learning progress were added.`)
+      const one = backup.leftOut === 1
+      const leftOut = !backup.leftOut ? '' : account
+        ? ` ${backup.leftOut} belonged to someone else and stayed out.`
+        : ` ${backup.leftOut} project${one ? ' belongs' : 's belong'} to an account. Sign in and restore this file again to add ${one ? 'it' : 'them'}.`
+      setNotice(`Workspace restored: ${backup.data.library.projects.length} project${backup.data.library.projects.length === 1 ? '' : 's'} and your learning progress were added.${leftOut}`)
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Workspace restore failed.')
     } finally {
@@ -2738,9 +2812,21 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
                     {canManageOrgMembers && <option value="instructor">Instructor</option>}
                   </select>
                 </label>
-                <button type="submit" disabled={workspaceArchived}><Send size={16} /> Send invite{inviteEmailDraft.split(/[\s,;]+/).filter(Boolean).length > 1 ? 's' : ''}</button>
+                <button type="submit" disabled={workspaceArchived || invitationSending !== null || emailAvailable === null}>
+                  {emailAvailable === false ? <LinkIcon size={16} /> : <Send size={16} />} {inviteButtonLabel}
+                </button>
               </form>
-              <p className="helper-text">Paste one email or a whole roster separated by lines, commas, or spaces. Hafa Code emails invitations when delivery is configured and keeps each link here as a backup.</p>
+              <p className="helper-text">Paste one email or a whole roster separated by lines, commas, or spaces. {emailAvailable
+                ? 'Hafa Code emails each person a link, and keeps the links here too.'
+                : emailAvailable === false && 'Hafa Code makes a link for each person. Copy it and send it to them yourself.'}</p>
+              {orgInvitationsFailed && (
+                <div className="invite-load-error" role="alert">
+                  Couldn't load the invitations.
+                  <button className="secondary compact" type="button" onClick={() => { setOrgInvitationsFailed(false); setOrgInvitationsReloadRevision((current) => current + 1) }}>
+                    <RotateCcw size={14} aria-hidden="true" /> Try again
+                  </button>
+                </div>
+              )}
               {lastInviteUrl && (
                 <label className="file-path-field invite-link-field" htmlFor="last-invite-url">
                   <span>Latest invite link</span>
@@ -2755,25 +2841,27 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
                 <strong>Invitations</strong>
                 <small>{pendingInvitations.length} pending</small>
               </div>
-              {orgInvitations.slice(0, 6).map((invitation) => (
+              {orgInvitations.map((invitation) => (
                 <div key={invitation.id ?? invitation.token} className="invite-row">
                   <div>
                     <strong>{invitation.email || 'Invitation'}</strong>
                     <small>
                       {invitation.role}
-                      {invitation.accepted_at ? ' · accepted' : ` · ${invitation.delivery_status || 'pending'}`}
+                      {invitation.accepted_at ? ' · accepted' : ` · ${deliveryLabel(invitation)}`}
                     </small>
                     {invitation.delivery_error && <small className="invite-delivery-error">{invitation.delivery_error}</small>}
                   </div>
                   {!invitation.accepted_at && (
                     <div className="invite-actions">
-                      <button className="secondary compact" type="button" disabled={workspaceArchived} onClick={() => copyInvitationLink(invitation)}>
+                      <button className="secondary compact" type="button" disabled={workspaceArchived} aria-label={`Copy link for ${invitation.email || 'this person'}`} onClick={() => copyInvitationLink(invitation)}>
                         <Copy size={14} /> Copy link
                       </button>
-                      <button className="secondary compact" type="button" disabled={workspaceArchived} onClick={() => resendInvitation(invitation)}>
-                        <Send size={14} /> Resend
-                      </button>
-                      <button className="danger-quiet compact" type="button" disabled={workspaceArchived} onClick={() => revokeInvitation(invitation)}>
+                      {emailAvailable && (
+                        <button className="secondary compact" type="button" disabled={workspaceArchived || invitationSending !== null} aria-label={`${invitationSending === invitation.id ? 'Sending…' : 'Resend'} to ${invitation.email || 'this person'}`} onClick={() => resendInvitation(invitation)}>
+                          <Send size={14} /> {invitationSending === invitation.id ? 'Sending…' : 'Resend'}
+                        </button>
+                      )}
+                      <button className="danger-quiet compact" type="button" disabled={workspaceArchived} aria-label={`Revoke invitation for ${invitation.email || 'this person'}`} onClick={() => revokeInvitation(invitation)}>
                         <Trash2 size={14} /> Revoke
                       </button>
                     </div>
@@ -3079,7 +3167,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
           if (shareDialog?.stage !== 'ready') return
           const copied = await writeClipboardText(shareDialog.url)
           setShareDialog((current) => current ? { ...current, copied } : current)
-          setNotice(copied ? "Share link copied." : "Clipboard blocked. Select the link to copy it.")
+          setNotice(copied ? "Share link copied." : COPY_LINK_YOURSELF)
         }}
         onCreateOrganization={createOrganization}
         onDuplicateProject={requestProjectCopy}

@@ -249,7 +249,7 @@ describe('SqlRunnerPanel', () => {
       })
     })
     const cell = screen.getByRole('cell', { name: 'Lina' })
-    expect(cell.closest(REPLAY_MASK_TEXT_SELECTOR)).toBe(stage)
+    expect(cell.closest(`.${REPLAY_MASK_OUTPUT_CLASS}`)).toBe(stage)
     expect(cell.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBe(stage)
 
     await user.click(screen.getByRole('button', { name: 'Run SQL' }))
@@ -259,7 +259,7 @@ describe('SqlRunnerPanel', () => {
       worker.respond({ id: errorRun.id, type: 'result', durationMs: 7, error: 'no such table: missing_table' })
     })
     const errorText = screen.getByText(/no such table: missing_table/)
-    expect(errorText.closest(REPLAY_MASK_TEXT_SELECTOR)).toBe(stage)
+    expect(errorText.closest(`.${REPLAY_MASK_OUTPUT_CLASS}`)).toBe(stage)
     expect(errorText.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBe(stage)
   })
 })

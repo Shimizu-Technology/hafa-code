@@ -574,7 +574,7 @@ test('on a laptop the Guide leaves the code where it was, with Run under it', as
 })
 
 test('Expand gives the code more room with the Guide open, and on a tablet', async ({ page }) => {
-  for (const [width, height, guide] of [[1280, 800, true], [1536, 864, true], [900, 1000, false]] as const) {
+  for (const [width, height, guide] of [[1280, 800, true], [1536, 864, true], [900, 1000, false], [1024, 768, false]] as const) {
     await page.setViewportSize({ width, height })
     await page.goto('/?lang=javascript')
     const code = page.locator('.editor-panel .monaco-editor').first()
@@ -586,6 +586,10 @@ test('Expand gives the code more room with the Guide open, and on a tablet', asy
     const before = (await code.boundingBox())!.height
     await page.getByRole('button', { name: 'Expand code editor' }).click()
     await expect.poll(async () => (await code.boundingBox())!.height, { message: `at ${width}` }).toBeGreaterThan(before + 150)
+    // The whole editor fits, and so does the Run button, wherever this width has it.
+    const bottom = async (selector: string) => { const at = (await page.locator(selector).filter({ visible: true }).first().boundingBox())!; return at.y + at.height }
+    expect(await bottom('.editor-panel'), `at ${width}`).toBeLessThanOrEqual(height)
+    expect(await bottom('[data-hafa-run-button]'), `at ${width}`).toBeLessThanOrEqual(height)
     await page.getByRole('button', { name: 'Exit editor focus mode' }).click()
     await expect.poll(async () => (await code.boundingBox())!.height).toBe(before)
   }

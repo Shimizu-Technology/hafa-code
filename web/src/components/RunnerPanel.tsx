@@ -587,7 +587,7 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunStart, onRun
       <p className={`sr-only ${REPLAY_MASK_OUTPUT_CLASSES}`} aria-live="polite" aria-atomic="true" data-testid="run-announcement">{announcement}</p>
       <p className="sr-only" aria-live="polite">{copyStatus === 'copied' ? 'Output copied to the clipboard.' : ''}</p>
       {copyStatus === 'failed' && (
-        <p className="runner-copy-error" role="alert">Copy was blocked by this browser. Select the output below and copy it manually.</p>
+        <p className="runner-copy-error" role="alert">The output may not have been copied. Paste to check, or select the output below and copy it yourself.</p>
       )}
       <div className={`terminal ${REPLAY_MASK_OUTPUT_CLASSES}`} ref={terminalScrollRef} tabIndex={0} role="region" aria-label="Program output">
         {headline && (

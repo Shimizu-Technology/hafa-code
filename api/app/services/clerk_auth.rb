@@ -56,7 +56,7 @@ class ClerkAuth
       uri ||= "#{ENV.fetch('CLERK_ISSUER')}/.well-known/jwks.json" if ENV.fetch("CLERK_ISSUER", nil).present?
       return nil unless uri
 
-      response = HTTParty.get(uri, timeout: 5)
+      response = HTTParty.get(uri, timeout: 5, open_timeout: 5, read_timeout: 5)
       return nil unless response.success?
 
       Rails.cache.write(JWKS_CACHE_KEY, response.parsed_response, expires_in: JWKS_CACHE_TTL)

@@ -226,3 +226,30 @@ test('first visit, workspace, and dialogs have no serious accessibility findings
   expect(position(/Copy code for Learn/)).toBeGreaterThan(position(/Back to your lesson/))
   expect(position(/Skip the editor and go to Run/)).toBeGreaterThan(position(/Copy code for Learn/))
 })
+
+test('the lesson buttons fit beside the open Guide', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await openLesson(page)
+  await page.getByRole('navigation', { name: 'Learning tools' }).getByRole('button', { name: /guide/i }).click()
+  await expect(page.getByRole('complementary', { name: / learning$/ })).toBeVisible()
+  const bar = await box(page, '.lesson-bar')
+  const copy = await box(page, '.lesson-copy')
+  expect(copy.x + copy.width).toBeLessThanOrEqual(bar.x + bar.width)
+})
+
+test('on the narrowest phone a file name ends in dots, three files fit, and a message closes easily', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Open a new HTML/CSS/JS project' }).click()
+  const close = await box(page, '.toast-dismiss')
+  expect(Math.min(close.width, close.height)).toBeGreaterThanOrEqual(44)
+
+  const tabs = page.locator('.file-tab-list')
+  await expect(tabs).toBeVisible()
+  const list = await box(page, '.file-tab-list')
+  expect((await tabs.getByRole('button', { name: 'index.html' }).boundingBox())!.width).toBeLessThanOrEqual(list.width)
+  expect(await tabs.locator('.file-tab-name').first().evaluate((name) => getComputedStyle(name).textOverflow)).toBe('ellipsis')
+
+  await page.locator('.file-browser summary').click()
+  expect(await page.locator('.file-browser-list').evaluate((files) => files.scrollHeight - files.clientHeight)).toBe(0)
+})

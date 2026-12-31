@@ -540,7 +540,7 @@ describe('RunnerPanel', () => {
       expect(document.querySelector('.terminal-full-traceback pre')?.textContent).toContain('_pyodide')
     })
 
-    it('copies the whole output transcript and explains a blocked clipboard', async () => {
+    it('copies the whole output transcript and says what to do when it may not have worked', async () => {
       const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('blocked'))
       Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
       const { worker, run } = startPythonRun()
@@ -552,7 +552,7 @@ describe('RunnerPanel', () => {
       expect(writeText).toHaveBeenCalledWith('Total: 12\n')
       expect(screen.getByRole('button', { name: 'Output copied' })).toBeTruthy()
       await act(async () => { screen.getByRole('button', { name: 'Output copied' }).click() })
-      expect(screen.getByRole('alert').textContent).toContain('Copy was blocked')
+      expect(screen.getByRole('alert').textContent).toBe('The output may not have been copied. Paste to check, or select the output below and copy it yourself.')
     })
 
     it('starts Python in the background and reuses that runtime for the first run', async () => {
@@ -667,12 +667,12 @@ describe('RunnerPanel', () => {
     expect(terminal.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
 
     const outputLine = screen.getByText('secret student output')
-    expect(outputLine.closest(REPLAY_MASK_TEXT_SELECTOR)).toBe(terminal)
+    expect(outputLine.closest(`.${REPLAY_MASK_OUTPUT_CLASS}`)).toBe(terminal)
     expect(outputLine.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBe(terminal)
 
     const fullTracebackPre = terminal.querySelector('details.terminal-full-traceback pre')
     expect(fullTracebackPre?.textContent).toContain('print(secret_var)')
-    expect(fullTracebackPre?.closest(REPLAY_MASK_TEXT_SELECTOR)).toBe(terminal)
+    expect(fullTracebackPre?.closest(`.${REPLAY_MASK_OUTPUT_CLASS}`)).toBe(terminal)
     expect(fullTracebackPre?.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBe(terminal)
 
     const announcement = screen.getByTestId('run-announcement')

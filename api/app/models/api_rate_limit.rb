@@ -25,4 +25,10 @@ class ApiRateLimit < ApplicationRecord
       true
     end
   end
+
+  # How long until a full window starts again, in whole minutes.
+  def self.minutes_left(key, period:)
+    started = where(key: key).pick(:window_started_at) || Time.current
+    ((started + period - Time.current) / 1.minute).ceil.clamp(1..)
+  end
 end
