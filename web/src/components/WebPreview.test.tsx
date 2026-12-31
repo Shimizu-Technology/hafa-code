@@ -171,7 +171,7 @@ it('marks the sandboxed preview frame and console messages for replay masking wh
   expect(messages?.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
 
   const logLine = screen.getByText('Hello from preview')
-  expect(logLine.closest(REPLAY_MASK_TEXT_SELECTOR)).toBe(messages)
+  expect(logLine.closest(`.${REPLAY_MASK_OUTPUT_CLASS}`)).toBe(messages)
   expect(logLine.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBe(messages)
 
   const clearButton = screen.getByRole('button', { name: 'Clear' })
