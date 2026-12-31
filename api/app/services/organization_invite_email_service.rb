@@ -9,27 +9,6 @@ class OrganizationInviteEmailService
   REFUSED = [ Resend::Error, Net::OpenTimeout, SocketError, Errno::ECONNREFUSED, Errno::EHOSTUNREACH, Errno::ENETUNREACH ].freeze
 
   class << self
-<<<<<<< HEAD
-=======
-    def send_invite!(invitation:, invitation_url:)
-      raise ConfigurationError, "Invitation email is not configured" unless configured?
-
-      response = Resend::Emails.send(
-        {
-          from: from_email,
-          reply_to: reply_to_email,
-          to: invitation.email,
-          subject: "#{invitation.invited_by.full_name} invited you to #{invitation.organization.name} on #{BRAND_NAME}",
-          html: invite_html(invitation: invitation, invitation_url: invitation_url),
-          text: invite_text(invitation: invitation, invitation_url: invitation_url)
-        }
-      )
-
-      Rails.logger.info("[OrgInviteEmail] sent invitation #{invitation.id}")
-      response
-    end
-
->>>>>>> origin/main
     def configured?
       ENV["RESEND_API_KEY"].present? && from_email.present?
     end

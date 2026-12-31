@@ -434,25 +434,6 @@ module Api
         )
       end
 
-<<<<<<< HEAD
-=======
-      def enqueue_invitation_email(invitation, invitation_url)
-        return false unless OrganizationInviteEmailService.configured?
-
-        invitation.update!(delivery_status: "queued", delivery_error: nil)
-        OrganizationInviteEmailJob.perform_later(invitation.id, invitation_url)
-        true
-      rescue => e
-        invitation.update_columns(
-          delivery_status: "failed",
-          delivery_error: e.message.to_s.first(500),
-          updated_at: Time.current
-        )
-        Rails.logger.error("[OrganizationsController] could not enqueue invitation #{invitation.id}: #{e.class}")
-        false
-      end
-
->>>>>>> origin/main
       def create_or_renew_invitation(email, role)
         retries = 0
         begin
