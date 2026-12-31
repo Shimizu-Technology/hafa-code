@@ -1589,6 +1589,37 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     }
   }
 
+  /**
+   * Asks the account to change a project, after any save on its way. `inAccount` is the text the account already
+   * has; without it, `ask` sends the newest. Anything typed after that text stays, and is saved next.
+   */
+  const changeInCloud = async <Answer extends { data: SavedProject | null }>(projectId: string, ask: (newest: SavedProject) => Promise<Answer>, inAccount?: SavedProject) => {
+    while (projectRequestsRef.current.has(projectId)) await projectRequestsRef.current.get(projectId)
+    const newest = libraryRef.current.projects.find((candidate) => candidate.id === projectId) ?? project
+    const { updatedAt } = inAccount ?? newest
+    const request = ask(newest)
+    projectRequestsRef.current.set(projectId, request)
+    const res = await request
+    const answer = res.data
+    if (answer) {
+      accountLibrary?.confirm(answer)
+      const typedSince = (candidate: SavedProject) => candidate.id === projectId && candidate.updatedAt !== updatedAt
+      const typed = libraryRef.current.projects.some(typedSince)
+      const keep = (current: ProjectLibrary): ProjectLibrary => ({
+        ...current,
+        projects: current.projects.map((candidate) => typedSince(candidate)
+          ? { ...candidate, lockVersion: answer.lockVersion, archivedAt: answer.archivedAt }
+          : candidate.id === projectId ? answer : candidate),
+      })
+      libraryRef.current = keep(libraryRef.current)
+      setLibrary(keep)
+      updateCloudSaveStatus(projectId, typed ? 'pending' : 'saved')
+      if (typed) scheduleCloudSave(projectId)
+    }
+    projectRequestsRef.current.delete(projectId)
+    return res
+  }
+
   const flushCloudProject = async (projectToFlush: SavedProject) => {
     if (!isSignedIn || !isCloudProjectId(projectToFlush.id)) return projectToFlush
 
@@ -1598,8 +1629,10 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       syncTimersRef.current.delete(projectToFlush.id)
     }
 
-    accountLibrary?.sending(projectToFlush)
-    const res = await api.updateProject(projectToFlush)
+    const res = await changeInCloud(projectToFlush.id, (newest) => {
+      accountLibrary?.sending(newest)
+      return api.updateProject(newest)
+    })
     if (res.error || !res.data) {
       updateCloudSaveStatus(projectToFlush.id, res.code === 'project_conflict' ? 'conflict' : 'failed')
       setNotice(res.code === 'project_conflict'
@@ -1608,12 +1641,6 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       return null
     }
 
-    accountLibrary?.confirm(res.data)
-    updateCloudSaveStatus(res.data.id, 'saved')
-    setLibrary((current) => ({
-      ...current,
-      projects: current.projects.map((candidate) => candidate.id === res.data!.id ? res.data! : candidate),
-    }))
     return res.data
   }
 
@@ -1631,15 +1658,13 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     if (!flushedProject) return
 
     if (isSignedIn && isCloudProjectId(flushedProject.id)) {
-      const res = await api.archiveProject(flushedProject.id)
+      const res = await changeInCloud(flushedProject.id, () => api.archiveProject(flushedProject.id), flushedProject)
       if (res.error || !res.data) {
         setNotice(`Cloud archive failed: ${res.error || 'unknown error'}`)
         return
       }
 
-      accountLibrary?.confirm(res.data)
-      const projects = libraryRef.current.projects.map((candidate) => candidate.id === res.data!.id ? res.data! : candidate)
-      activateFallbackProject(projects, false)
+      activateFallbackProject(libraryRef.current.projects, false)
       setShowArchived(false)
       setNotice(`${projectToArchive.title || 'Project'} archived.`)
       return
@@ -1662,18 +1687,17 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     const projectToRestore = project
 
     if (isSignedIn && isCloudProjectId(projectToRestore.id)) {
-      const res = await api.unarchiveProject(projectToRestore.id)
+      // Edits made while it was archived go first: the answer has the account's text.
+      const inAccount = accountLibrary?.isUnsent(projectToRestore) ? await flushCloudProject(projectToRestore) : projectToRestore
+      if (!inAccount) return
+      const res = await changeInCloud(projectToRestore.id, () => api.unarchiveProject(projectToRestore.id), inAccount)
       if (res.error || !res.data) {
         setNotice(`Cloud restore failed: ${res.error || 'unknown error'}`)
         return
       }
 
-      accountLibrary?.confirm(res.data)
       clearPendingPracticeCheck()
-      setLibrary((current) => ({
-        activeProjectId: res.data!.id,
-        projects: current.projects.map((candidate) => candidate.id === res.data!.id ? res.data! : candidate),
-      }))
+      setLibrary((current) => ({ ...current, activeProjectId: projectToRestore.id }))
       setActivePath(res.data.files[0].path)
       setShowArchived(false)
       setNotice(`${projectToRestore.title || 'Project'} restored.`)
@@ -2272,21 +2296,23 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     rememberOffer(account.id, offered)
     const kind = takeLanguageLink()
     const others = (current: ProjectLibrary) => current.projects.filter((project) => project !== initial.spare && !moved.some(({ id }) => id === project.id))
-    if (moved.length === 0) {
-      if (kind) {
-        const { library: next } = openRequestedKind({ ...libraryRef.current, projects: others(libraryRef.current) }, kind)
-        setLibrary(next)
-        setActivePath(next.projects.find(({ id }) => id === next.activeProjectId)!.files[0].path)
-        changeMobileTab('code')
-      } else if (initial.spare) scheduleCloudSave(initial.spare.id)
+    if (moved.length === 0 && !kind) {
+      if (initial.spare) scheduleCloudSave(initial.spare.id)
       return
     }
-    const next = moved.find(({ id }) => id === openThere) ?? moved[0]
+    // The link names a language: added work of that language opens first, then the account's own, then a new project.
+    const wanted = kind ? moved.filter((project) => project.kind === kind) : moved
+    const first = wanted.find(({ id }) => id === openThere) ?? wanted[0] ?? moved[0]
+    const merged = { activeProjectId: first?.id ?? libraryRef.current.activeProjectId, projects: [...moved, ...others(libraryRef.current)] }
+    const next = kind ? openRequestedKind(merged, kind).library : merged
+    const opened = next.projects.find(({ id }) => id === next.activeProjectId)!
     clearPendingPracticeCheck()
     setReviewProject(null)
-    setLibrary((current) => ({ activeProjectId: next.id, projects: [...moved, ...others(current)] }))
-    setActivePath(next.entryPath)
-    setShowArchived(isArchived(next))
+    setLibrary(next)
+    setActivePath(opened.entryPath)
+    setShowArchived(isArchived(opened))
+    if (kind) changeMobileTab('code')
+    if (moved.length === 0) return
     setLessonLinks(loadLessonLinks())
     setCompletedPracticeIds(completedPracticeChallengeIds())
     moved.forEach(({ id }) => scheduleCloudSave(id))
