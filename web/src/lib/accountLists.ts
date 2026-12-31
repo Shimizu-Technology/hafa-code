@@ -114,16 +114,22 @@ function withProject(list: AccountList, project: SavedProject, unsent: boolean):
 /**
  * Moves projects and what belongs to them from one list to another. The new list is written first, and the
  * old one gives them up only after that. If the page goes away in between, both hold them, and the next
- * visit drops the copy in the browser's list. Returns null, with everything where it was, when storage refuses.
+ * visit drops the copy in the browser's list. Returns them as the new list holds them, or null, with everything where it was, when storage refuses.
  */
 export function moveProjects(from: Owner, to: Owner, ids: ReadonlySet<string>, unsent: ReadonlySet<string> = new Set()): SavedProject[] | null {
   const source = readList(from)
   const moving = source?.projects.filter(({ id }) => ids.has(id)) ?? []
   if (!source || moving.length === 0) return []
+  let moved: SavedProject[]
   const records = withRecords(from)
   const before = [CHECKPOINT_STORAGE_KEY, PRACTICE_PROGRESS_STORAGE_KEY, LESSON_LINKS_STORAGE_KEY].map((key) => storageKey(key, to)).map((key) => [key, localStorage.getItem(key)] as const)
   try {
-    const target = moving.reduce<AccountList>((list, project) => withProject(list, project, unsent.has(project.id)), readList(to) ?? { activeProjectId: '', projects: [], confirmed: {} })
+    let target: AccountList = readList(to) ?? { activeProjectId: '', projects: [], confirmed: {} }
+    moved = moving.map((project) => {
+      const { projects } = target
+      target = withProject(target, project, unsent.has(project.id))
+      return target.projects.find((candidate) => !projects.includes(candidate)) ?? projects.find(({ id }) => id === project.id)!
+    })
     const there = withRecords(to)
     writeRecords(to, {
       checkpoints: mergeCheckpointLibraries(there.checkpoints, only(records.checkpoints, (id) => ids.has(id))),
@@ -147,7 +153,7 @@ export function moveProjects(from: Owner, to: Owner, ids: ReadonlySet<string>, u
     return null
   }
   dropFrom(from, moving, records)
-  return moving
+  return moved
 }
 
 function dropFrom(owner: Owner, projects: readonly SavedProject[], records = withRecords(owner)) {

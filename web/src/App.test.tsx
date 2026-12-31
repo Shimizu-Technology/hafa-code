@@ -969,6 +969,40 @@ describe('App language guide practice projects', () => {
       await waitFor(() => expect(accept).toHaveBeenCalledWith('token'))
     })
 
+    it('gives a backup that was still being read to nobody else', async () => {
+      const own = inCloud('21', 2, 'Page')
+      localStorage.setItem(`${STORAGE_KEY}:2`, JSON.stringify({ activeProjectId: '21', projects: [own], confirmed: { 21: fingerprint(own) } }))
+      const mine = createProject('python', 'Private loops')
+      const backup = serializeWorkspaceBackup(createWorkspaceBackup({ library: { activeProjectId: mine.id, projects: [mine] }, theme: 'light', colorMode: 'default' }))
+      become(1)
+      const open = render(<App />)
+      await act(async () => {})
+      await userEvent.setup().click(within(await openProjectMenu(userEvent.setup())).getByRole('button', { name: /backup/i }))
+      let read!: (text: string) => void
+      const file = new File([], 'backup.json')
+      Object.defineProperty(file, 'text', { value: () => new Promise<string>((resolve) => { read = resolve }) })
+      fireEvent.change(document.querySelector('.workspace-transfer input[type=file], [role=dialog] input[type=file]')!, { target: { files: [file] } })
+      getProjects.mockResolvedValue({ data: [own], error: null })
+      become(2)
+      open.rerender(<App />)
+      await act(async () => {})
+      await act(async () => read(backup))
+      expect(everywhere()).not.toContain('Private loops')
+      expect(localStorage.getItem(`${STORAGE_KEY}:2`)).not.toContain('Private loops')
+    })
+
+    it('keeps the starter of an empty list when a checkpoint was saved on it before the projects arrived', async () => {
+      let answer!: (result: Awaited<ReturnType<typeof api.getProjects>>) => void
+      getProjects.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+      become(1)
+      render(<App />)
+      await act(async () => {})
+      createLocalCheckpoint(storedLibrary().projects[0], 'Before lunch')
+      await act(async () => answer({ data: [inCloud('11', 1, 'Loops')], error: null }))
+      expect(sidebar()).toContain('Loops')
+      expect(sidebar()).toContain('Playground')
+    })
+
     it('puts text back that another tab wrote over, when the page goes away before it was sent', async () => {
       const own = inCloud('11', 1, 'Loops')
       localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [own], confirmed: { 11: fingerprint(own) } }))
@@ -983,6 +1017,21 @@ describe('App language guide practice projects', () => {
       expect(contents()).toEqual(['# typed there'])
       act(() => { window.dispatchEvent(new Event('pagehide')) })
       expect(contents()).toEqual(['# typed here', '# typed there'])
+    })
+
+    it('hands a project that another tab made meanwhile to nobody, when it learns that someone else is here', async () => {
+      const theirs = inCloud('11', 1, 'Private loops')
+      localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: fingerprint(theirs) } }))
+      authHarness.value = { ...student(1), isSignedIn: false, isLoading: true, user: null, account: { id: 1, person: 'person_1' } }
+      const open = render(<App />)
+      await act(async () => {})
+      createAccountLibrary(1).save({ activeProjectId: '11', projects: [theirs, createProject('python', 'Private draft')] }, true)
+      noteDeparture({ left: 1, signedIn: null, mistaken: true })
+      authHarness.value = { ...student(1), isSignedIn: false, user: null, account: null }
+      open.rerender(<App />)
+      await act(async () => {})
+      expect(everywhere()).not.toContain('Private')
+      expect(guestList()).not.toContain('Private draft')
     })
 
     it('brings a lesson that was opened before anyone could say who was signed in to the person who opened it', async () => {

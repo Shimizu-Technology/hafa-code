@@ -204,6 +204,7 @@ async function fetchApi<T>(endpoint: string, { token: givenToken, late, ...optio
     }
     if (!response.ok) {
       const errorBody = await response.json().catch(() => ({}))
+      if (isLate()) return nobodyWaits()
       return {
         data: null,
         error: errorBody.error || (Array.isArray(errorBody.errors) ? errorBody.errors.join(', ') : null) || `Request failed with status ${response.status}`,

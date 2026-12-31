@@ -157,11 +157,11 @@ test('two students one after the other: unsent work waits for its owner, and nob
   expect(await inAccount(page, SECOND, title)).toEqual([`${title}, the second one's: // by the second student`])
 })
 
-test('answers that come after another student took over reach neither their screen nor their account', async ({ context }) => {
+for (const late of ['GET', 'PATCH']) test(`${late === 'GET' ? 'a list' : 'a save'} answered after another student took over reaches neither their screen nor their account`, async ({ context }) => {
   const title = `First student ${Date.now()}`
   await serveClerk(context)
   const page = await firstStudent(context, title)
-  // The first student's list and a first save are both on their way when the second student takes over.
+  // It is on its way when the second student takes over.
   let release = () => {}
   const released = new Promise<void>((resolve) => { release = resolve })
   const asked: string[] = []
@@ -173,9 +173,11 @@ test('answers that come after another student took over reach neither their scre
     await released
     return route.fulfill({ response })
   })
-  await page.reload()
-  await editor(page).waitFor()
-  await expect.poll(() => asked).toContain('GET')
+  if (late === 'GET') {
+    await page.reload()
+    await editor(page).waitFor()
+  } else await type(page, `${PRIVATE}, and on`)
+  await expect.poll(() => asked, { timeout: 15_000 }).toContain(late)
   await account(page, 'Switch student').click()
   await expect(projects(page)).not.toContainText(title)
   await projects(page).getByRole('button', { name: 'Python', exact: true }).click()
@@ -185,7 +187,9 @@ test('answers that come after another student took over reach neither their scre
   await expect.poll(() => inAccount(page, SECOND, title), { timeout: 15_000 }).toEqual([`${title}, the second one's: # by the second student`])
   await page.waitForTimeout(1_000)
   await expect(projects(page).getByRole('button', { name: new RegExp(`${title}(?!, the second)`) })).toHaveCount(0)
-  expect(await inAccount(page, FIRST, title)).toEqual([`${title}: ${PRIVATE}`])
+  expect(await inAccount(page, FIRST, title)).toEqual([`${title}: ${PRIVATE}${late === 'GET' ? '' : ', and on'}`])
+  // The account has all of it, so nothing of the first student's stays on this computer.
+  await expect.poll(() => page.evaluate(() => JSON.stringify(localStorage))).not.toContain('private to the first student')
 })
 
 test('work made without signing in goes into an account only after a yes, and only what was picked', async ({ context, page }) => {

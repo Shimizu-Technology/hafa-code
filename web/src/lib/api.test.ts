@@ -176,6 +176,19 @@ describe('an answer that comes after another account’s workspace opened', () =
     expect({ ...localStorage }).toEqual(before)
   })
 
+  it('tells nobody of a refusal that was still being read when the other workspace opened', async () => {
+    const arrived = waitFor(api.createProject(own))
+    await settle()
+    let read!: (body: unknown) => void
+    answer({ ok: false, status: 503, json: () => new Promise((resolve) => { read = resolve }) } as Response)
+    await settle()
+    setOpenWorkspace(second)
+    read({ error: 'Busy' })
+    await settle()
+    // Whoever hears of it would try again, now under the second account.
+    expect(arrived).not.toHaveBeenCalled()
+  })
+
   it('never sends a save under the account that signed in while the token was fetched', async () => {
     let giveToken!: (token: string) => void
     setAuthTokenGetter(() => new Promise((resolve) => { giveToken = resolve }))

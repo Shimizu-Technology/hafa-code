@@ -41,6 +41,7 @@ import {
   PROJECT_LIBRARY_STORAGE_KEY,
   loadLocalCheckpoints,
   loadCheckpointLibrary,
+  mayHaveCheckpoints,
   newestCheckpoints,
   replaceCheckpointProjectId,
   parseImportedProject,
@@ -98,8 +99,8 @@ import { copyPreviewNote, notePreviewStarted } from './lib/unfinishedPreviews'
 import { createTabLibrary, withTypedSince, type SyncResult } from './lib/tabLibrary'
 import { createAccountLibrary } from './lib/accountLibrary'
 import { fingerprint, moveProjects, projectsToOffer, readList, rememberOffer } from './lib/accountLists'
-import { setOpenWorkspace, storageKey, type WorkspaceAccount } from './lib/workspaceAccount'
-import { openWorkspaceFor, signOutNotice } from './lib/workspaceOpening'
+import { openWorkspace, setOpenWorkspace, storageKey, type WorkspaceAccount } from './lib/workspaceAccount'
+import { noteShown, openWorkspaceFor, signOutNotice } from './lib/workspaceOpening'
 import { BrowserProjectsDialog } from './components/BrowserProjectsDialog'
 import {
   COLOR_MODE_STORAGE_KEY,
@@ -767,6 +768,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
 
   useEffect(() => {
     libraryRef.current = library
+    noteShown(library.projects)
     if (skipRestorePersistenceRef.current.library) {
       skipRestorePersistenceRef.current.library = false
       if (!account) tabLibrary.wroteElsewhere(library)
@@ -1002,7 +1004,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
         return
       }
       if (res.data && res.data.length > 0) {
-        const merged = mergeCloudAndLocalProjects(res.data, libraryRef.current, activeOrganizationId, accountLibrary.isUnsent, initial.spare)
+        const merged = mergeCloudAndLocalProjects(res.data, libraryRef.current, activeOrganizationId, accountLibrary.isUnsent, initial.spare && !mayHaveCheckpoints(initial.spare.id) ? initial.spare : null)
         res.data.forEach(accountLibrary.confirm)
         const nextProject = merged.projects.find((candidate) => candidate.id === merged.activeProjectId) ?? merged.projects[0]
         if (libraryRef.current.activeProjectId !== merged.activeProjectId) clearPendingPracticeCheck()
@@ -2162,7 +2164,9 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   const restoreCompleteWorkspace = async (file: File | undefined) => {
     if (!file) return
     try {
+      const workspace = openWorkspace()
       const backup = parseWorkspaceBackup(await file.text())
+      if (openWorkspace() !== workspace) return
       if (!account) takeStoredProjects()
       const nextLibrary = mergeWorkspaceLibraries(libraryRef.current, backup.data.library, readRemovals(), readStoredLibrary())
       const nextCheckpoints = mergeCheckpointLibraries(loadCheckpointLibrary(), backup.data.checkpoints)
@@ -2222,7 +2226,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     const next = moved.find(({ id }) => id === openThere) ?? moved[0]
     clearPendingPracticeCheck()
     setReviewProject(null)
-    setLibrary((current) => ({ activeProjectId: next.id, projects: [...moved, ...current.projects.filter(({ id }) => !ids.has(id))] }))
+    setLibrary((current) => ({ activeProjectId: next.id, projects: [...moved, ...current.projects.filter(({ id }) => !moved.some((project) => project.id === id))] }))
     setActivePath(next.entryPath)
     setShowArchived(isArchived(next))
     setLessonLinks(loadLessonLinks())

@@ -50,6 +50,14 @@ describe('moving projects into an account', () => {
     expect(localStorage.getItem(CHECKPOINT_STORAGE_KEY)).not.toContain('Before lunch')
   })
 
+  test('tells what the account’s list holds now, when that had other unsent text under the same number', () => {
+    store(FIRST, [{ ...picked, files: [{ ...picked.files[0], content: 'typed in the account' }] }])
+    const moved = moveProjects(null, FIRST, new Set([picked.id]))!
+    expect(moved.map(({ title, files }) => [title, files[0].content])).toEqual([['Picked Conflict Copy', 'text of Picked']])
+    expect(readList(FIRST)!.projects.find(({ id }) => id === moved[0].id)).toEqual(moved[0])
+    expect(texts(FIRST)).toEqual(['text of Picked', 'typed in the account'])
+  })
+
   test('writes the account’s list before it takes anything out of the browser’s', () => {
     const order: string[] = []
     fullFor((key) => { if (key.startsWith(PROJECT_LIBRARY_STORAGE_KEY)) order.push(key); return false })

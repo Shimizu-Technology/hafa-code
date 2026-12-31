@@ -2,6 +2,7 @@ import { isCloudProjectId } from './cloudProjectId'
 import { clearSentWork, moveProjects, readList, sortBrowserList } from './accountLists'
 import { resetLessonLinksCache } from './lessonLinks'
 import { resetPracticeProgressCache } from './practiceProgress'
+import type { SavedProject } from './projectTypes'
 import { setOpenWorkspace, type WorkspaceAccount } from './workspaceAccount'
 
 /** The account whose workspace this page has just closed, and why. */
@@ -20,6 +21,12 @@ const SIGN_OUT_NOTE_MS = 10_000
 let departure: Departure | null = null
 /** The address and the account's projects when this page first opened. */
 let arrival: { account: number; address: string; ids: Set<string> } | null = null
+/** The projects on this page's screen. Other tabs may have stored more. */
+let shown: readonly SavedProject[] = []
+
+export function noteShown(projects: readonly SavedProject[]) {
+  shown = projects
+}
 
 /** The address this page was opened with, when it asks for a language (`?lang=python`). */
 let languageLink: string | null = null
@@ -65,7 +72,7 @@ export function openWorkspaceFor(account: WorkspaceAccount | null) {
 function handBackArrival(left: number) {
   if (arrival?.account !== left) return
   const { address, ids } = arrival
-  const made = new Set(readList(left)?.projects.filter(({ id }) => !ids.has(id) && !isCloudProjectId(id)).map(({ id }) => id))
+  const made = new Set(shown.filter(({ id }) => !ids.has(id) && !isCloudProjectId(id)).map(({ id }) => id))
   const moved = moveProjects(left, null, made)
   // The link opened something of the other person's, so it is followed again.
   if (!moved?.length) window.history.replaceState(null, '', address)
