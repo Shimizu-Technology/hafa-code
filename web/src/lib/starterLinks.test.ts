@@ -336,7 +336,8 @@ describe('opening a lesson link', () => {
     expect(truncated.notice).toBe(PROJECT_LINK_BROKEN_NOTICE)
     expect(activeProject(truncated.library).kind).toBe('python')
     expect(window.location.hash).toBe('')
-  })
+  // jsdom takes seconds over a 3 MB address: 2.7 to 5.5 on GitHub, where the usual limit is 5.
+  }, 20_000)
 
   test('never puts the lesson target in a Share link', () => {
     const first = visit(relative(expenseLink().url))
