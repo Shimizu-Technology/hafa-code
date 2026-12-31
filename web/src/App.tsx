@@ -731,11 +731,15 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     if (accountLibrary) {
       const { saved, copies } = accountLibrary.save(current, isSignedIn && navigator.onLine)
       if (saved) savedLibraryRef.current = current
-      setLocalBackupAvailable(saved)
+      queueMicrotask(() => setLocalBackupAvailable(saved))
       if (copies.length > 0) {
-        setLibrary((latest) => ({ ...latest, projects: [...copies, ...latest.projects] }))
-        copies.forEach(({ id }) => scheduleCloudSave(id))
-        setNotice('Another tab changed the same project. Its version is safe in a new Conflict Copy.')
+        const withCopies = (latest: ProjectLibrary) => ({ ...latest, projects: [...copies, ...latest.projects] })
+        libraryRef.current = withCopies(libraryRef.current)
+        queueMicrotask(() => {
+          setLibrary(withCopies)
+          copies.forEach(({ id }) => scheduleCloudSave(id))
+          setNotice('Another tab changed the same project. Its version is safe in a new Conflict Copy.')
+        })
       }
       return false
     }
@@ -1023,13 +1027,11 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
 
   useEffect(() => {
     if (!accountLibrary || !isSignedIn || !hasLoadedCloudProjects || replacingCloudIdRef.current || !canEditProject) return
-    if (!accountLibrary.isUnsent(project)) {
-      updateCloudSaveStatus(project.id, 'saved')
-      return
-    }
+    const unsent = accountLibrary.isUnsent(project)
+    queueMicrotask(() => updateCloudSaveStatus(project.id, unsent ? 'pending' : 'saved'))
+    if (!unsent) return
 
     syncRetryCountsRef.current.delete(project.id)
-    updateCloudSaveStatus(project.id, 'pending')
     scheduleCloudSave(project.id)
   }, [accountLibrary, canEditProject, hasLoadedCloudProjects, isSignedIn, project, scheduleCloudSave, updateCloudSaveStatus])
 

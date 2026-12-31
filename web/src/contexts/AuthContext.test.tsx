@@ -1,5 +1,6 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useLayoutEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ClerkBridgeProps, ClerkSnapshot } from './ClerkBridge'
 
@@ -67,9 +68,12 @@ function snapshot(overrides: Partial<ClerkSnapshot> = {}): ClerkSnapshot {
 
 async function renderProvider() {
   const { CloudAuthProvider, resetClerkStartupPlanForTests, useAuthContext } = await import('./AuthContext')
+  const { setOpenWorkspace } = await import('../lib/workspaceAccount')
   resetClerkStartupPlanForTests()
   function Probe() {
     const auth = useAuthContext()
+    // As the workspace does.
+    useLayoutEffect(() => setOpenWorkspace(auth.account), [auth.account])
     return (
       <div>
         <p data-testid="state">{`${auth.cloudAuth.status}|${auth.isLoading ? 'loading' : 'settled'}|${auth.isSignedIn ? 'in' : 'out'}|${auth.user?.email ?? '-'}`}</p>

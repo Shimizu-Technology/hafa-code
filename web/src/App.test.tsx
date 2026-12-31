@@ -12,6 +12,7 @@ import { createConflictCopy, createLocalCheckpoint, createProject, encodeProject
 import type { ProjectLibrary } from './lib/projectStorage'
 import type { RunnerOutcome } from './lib/runnerOutcome'
 import { api } from './lib/api'
+import { createAccountLibrary } from './lib/accountLibrary'
 import type { useAuthContext } from './contexts/AuthContext'
 import { createWorkspaceBackup, serializeWorkspaceBackup } from './lib/workspaceBackup'
 import { buildStarterLink } from './lib/starterLinks'
@@ -391,7 +392,8 @@ describe('App language guide practice projects', () => {
       })
 
       it('notes the version of a cloud project deleted here, which another tab then lets go of, and its owner still gets it', async () => {
-        const [left, stays] = [{ ...createProject('python', 'Left here'), id: '73', owner: { id: 1, fullName: 'Student One' }, lockVersion: 0 }, createProject('ruby', 'Stays')]
+        // Only one without an owner still shows to a visitor. The others are in their owner's list.
+        const [left, stays] = [{ ...createProject('python', 'Left here'), id: '73', lockVersion: 0 }, createProject('ruby', 'Stays')]
         const both = { activeProjectId: '73', projects: [left, stays] }
         localStorage.setItem(STORAGE_KEY, JSON.stringify(both))
         const { rerender } = render(<App />)
@@ -437,7 +439,8 @@ describe('App language guide practice projects', () => {
 
       describe('that is still checking sign-in', () => {
         beforeEach(() => { authHarness.value = { ...authHarness.value, isLoading: true } })
-        const cloudProject = (id: string, title: string): SavedProject => ({ ...createProject('python', title), id, owner: { id: 1, fullName: 'Student One' }, lockVersion: 0 })
+        /** From before projects had an owner, so nobody knows whose it is. */
+        const cloudProject = (id: string, title: string): SavedProject => ({ ...createProject('python', title), id, lockVersion: 0 })
         const type = (content: string) => ({ activeProjectId, projects: [project, ...others] }: ProjectLibrary) => ({ activeProjectId, projects: [{ ...project, files: [{ ...project.files[0], content }], updatedAt: new Date(Date.now() + 1_000).toISOString() }, ...others] })
 
         it('takes in an edit made there and saves nothing in answer', async () => {
@@ -468,15 +471,17 @@ describe('App language guide practice projects', () => {
           expect(sidebar).not.toContain('Saved since')
         })
 
-        it('takes in the last edit when it turns out that someone is signed in', async () => {
+        it('leaves the last edit in the browser’s own list when it turns out that someone is signed in', async () => {
           vi.spyOn(api, 'getProjects').mockResolvedValue({ data: [], error: null })
           window.history.replaceState(null, '', '/?lang=python')
           const { rerender } = render(<App />)
           saveInAnotherTab(type('# typed in the other tab'))
           authHarness.value = { ...authHarness.value, isLoading: false, isSignedIn: true, user: { id: 7, email: 'student@example.com', first_name: 'Student', last_name: 'One', full_name: 'Student One', role: 'user' } }
           rerender(<App />)
-          expect(storedLibrary().projects[0].files[0].content).toBe('# typed in the other tab')
           await act(async () => {})
+          expect(localStorage.getItem(STORAGE_KEY)).toContain('# typed in the other tab')
+          expect(JSON.stringify(storedLibrary())).not.toContain('# typed in the other tab')
+          expect(await screen.findByRole('dialog', { name: 'Is this project yours?' })).toBeTruthy()
         })
 
         describe('and shows a cloud project left here after sign-out', () => {
@@ -781,7 +786,8 @@ describe('App language guide practice projects', () => {
 
     render(<App />)
 
-    await screen.findByRole('alert')
+    // One about storage and one about the cloud.
+    await screen.findAllByRole('alert')
     await waitFor(() => expect(
       [...document.querySelectorAll('.save-status')]
         .some((element) => element.textContent?.includes('Checking cloud save · local backup unavailable')),
@@ -939,18 +945,16 @@ describe('App language guide practice projects', () => {
         await act(async () => save.answer())
         await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
         await act(async () => editorHarness.onChange!('abc'))
-        let kept = { content: '', pending: '' }
+        let kept = { content: '', unsent: false }
         act(() => {
           deleteTwice()
           leave()
           // Read before any timer can run, as when the page is gone.
-          kept = {
-            content: storedLibrary().projects.find(({ id }) => id === '42')!.files[0].content,
-            pending: localStorage.getItem('hafa-code-pending-cloud-sync-v1') ?? '',
-          }
+          const project = storedLibrary().projects.find(({ id }) => id === '42')!
+          kept = { content: project.files[0].content, unsent: createAccountLibrary(7).isUnsent(project) }
         })
         expect(kept.content).toBe('a')
-        expect(kept.pending).toContain('42')
+        expect(kept.unsent).toBe(true)
         if (name.startsWith('the page closes')) {
           expect(api.updateProject).toHaveBeenLastCalledWith(expect.objectContaining({ id: '42', files: [expect.objectContaining({ content: 'a' })] }))
         }
@@ -1611,6 +1615,9 @@ describe('App language guide practice projects', () => {
     const duplicate = vi.spyOn(api, 'duplicateProject').mockReturnValue(duplicateResult)
 
     render(<App />)
+    // The untouched starter leaves when the account has projects, so the one that autosaves is made here.
+    await screen.findAllByRole('button', { name: /^Cloud starter Ruby/ })
+    await user.click(screen.getAllByRole('button', { name: 'Python' })[0])
     await waitFor(() => expect(create).toHaveBeenCalled(), { timeout: 2_000 })
     const autosavingProject = create.mock.calls[0][0]
     await user.click(screen.getAllByRole('button', { name: /^Cloud starter Ruby/ })[0])
@@ -1687,7 +1694,7 @@ describe('App language guide practice projects', () => {
     await waitFor(() => expect(getProjects).toHaveBeenCalledWith('20', { ownedOnly: true }))
     await user.click(screen.getByRole('button', { name: 'Classroom' }))
     expect(await screen.findByText('Student loops')).toBeTruthy()
-    expect(localStorage.getItem(STORAGE_KEY)).not.toContain('student secret')
+    expect(Object.values({ ...localStorage }).join()).not.toContain('student secret')
 
     await user.click(screen.getByRole('button', { name: 'Open review' }))
     await waitFor(() => expect(getProject).toHaveBeenCalledWith('42'))
@@ -1698,7 +1705,7 @@ describe('App language guide practice projects', () => {
     expect(within(actions).getByRole('button', { name: 'Archive' })).toHaveProperty('disabled', true)
     expect(within(actions).getByRole('button', { name: 'Delete' })).toHaveProperty('disabled', true)
     expect(within(actions).getByRole('button', { name: 'Duplicate' })).toHaveProperty('disabled', false)
-    expect(localStorage.getItem(STORAGE_KEY)).not.toContain('student secret')
+    expect(Object.values({ ...localStorage }).join()).not.toContain('student secret')
   })
 
   describe('pilot learner trust', () => {
