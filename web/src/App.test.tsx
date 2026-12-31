@@ -1924,6 +1924,19 @@ describe('App language guide practice projects', () => {
       expect(localStorage.getItem(`${STORAGE_KEY}:1`) ?? '').not.toContain('Lesson one')
     })
 
+    it('lets a signed-in student change and save a copy from an older link that names its maker', async () => {
+      const made = { ...createProject('python', 'From a classmate'), owner: { id: 2, fullName: 'Demo Maker' } }
+      const oldLink = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(made))))
+      const create = vi.spyOn(api, 'createProject').mockResolvedValue({ data: null, error: 'Service unavailable' } as never)
+      window.history.replaceState(null, '', `/#project=${encodeURIComponent(oldLink)}`)
+      authHarness.value = student(1)
+      render(<App />)
+      await waitFor(() => expect(create).toHaveBeenCalled(), { timeout: 4000 })
+      expect(create.mock.calls[0][0]).toMatchObject({ title: 'From a classmate', files: made.files })
+      expect(document.body.textContent).not.toContain('Demo Maker')
+      expect(everywhere()).not.toContain('Demo Maker')
+    })
+
     it('leaves nothing of a visitor with the student whose list showed, when a letter comes in the same moment as the answer', async () => {
       const theirs = inCloud('11', 1, 'Private loops')
       localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: fingerprint(theirs) } }))

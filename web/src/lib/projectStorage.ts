@@ -437,6 +437,8 @@ export function parseImportedProject(raw: string): SavedProject {
   const normalized = normalizeProject({
     ...parsed,
     id: crypto.randomUUID(),
+    // The copy belongs to whoever opens it. Older links and exported files still name their maker.
+    owner: null,
     createdAt: now,
     updatedAt: now,
     archivedAt: null,
@@ -449,9 +451,12 @@ export function parseImportedProject(raw: string): SavedProject {
   return normalized
 }
 
-/** URL-safe base64 (RFC 4648 §5) so `+`, `/`, and `=` never need escaping in a link. */
+/**
+ * Whoever gets the link can read all of it, so it holds only what the copy needs to open.
+ * URL-safe base64 (RFC 4648 §5) so `+`, `/`, and `=` never need escaping in a link.
+ */
 export function encodeProjectForShare(project: SavedProject) {
-  return encodeBase64Url(JSON.stringify({ ...project, archivedAt: null }))
+  return encodeBase64Url(JSON.stringify(projectSnapshot(project)))
 }
 
 /**
