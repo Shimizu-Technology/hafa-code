@@ -67,14 +67,16 @@ describe('moving projects into an account', () => {
   })
 
   test('cut short after the first write leaves two equal copies, and the next visit drops the browser’s', () => {
-    const cut = fullFor((key) => key === PROJECT_LIBRARY_STORAGE_KEY)
+    // As when the page is gone: nothing at all is written to the browser's own keys any more.
+    const cut = fullFor((key) => !key.endsWith(`:${FIRST}`))
     moveProjects(null, FIRST, new Set([picked.id]))
     cut.mockRestore()
     expect(texts(FIRST)).toEqual(['text of Picked'])
     expect(texts(null)).toEqual(['text of Left', 'text of Picked'])
+    // Whoever sits here now is not asked about it. It is in an account.
     sortBrowserList()
     expect(texts(FIRST)).toEqual(['text of Picked'])
-    expect(texts(null)).toEqual(['text of Left'])
+    expect(readList(null)!.projects.map(({ title }) => title)).toEqual(['Left'])
   })
 
   test('cut short, and changed since, keeps both texts', () => {
@@ -179,6 +181,15 @@ describe('a save that is answered after its workspace closed', () => {
     settleLateSave(FIRST, sent, saved, null)
     expect(readList(FIRST)?.projects.map(({ id, files }) => [id, files[0].content])).toEqual([['42', 'typed since']])
     expect(Object.keys(JSON.parse(localStorage.getItem(`${CHECKPOINT_STORAGE_KEY}:${FIRST}`)!))).toEqual(['42'])
+  })
+
+  test.each([
+    ['typed on', withText(sent, 'typed since', 2), ['typed in the other tab', 'typed since']],
+    ['left as sent', sent, ['typed in the other tab']],
+  ])('keeps the other tab’s text when that one has it under its number already, and this one is %s', (_name, here, expected) => {
+    store(FIRST, [here, withText(saved, 'typed in the other tab', 3)], [saved])
+    settleLateSave(FIRST, sent, saved, null)
+    expect(texts(FIRST)).toEqual(expected)
   })
 
   test('changes nothing when the account is open again, whose own workspace takes care of it', () => {

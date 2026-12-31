@@ -249,7 +249,11 @@ export function clearSentWork(signedIn: Owner, leaving: Owner = null): number {
 export function settleLateSave(owner: number, sent: SavedProject, saved: SavedProject, signedIn: Owner) {
   const list = readList(owner)
   if (!list || owner === signedIn) return
-  const projects = list.projects.map((project) => project.id !== sent.id ? project : fingerprint(project) === fingerprint(sent) ? saved : { ...project, id: saved.id, owner: saved.owner, lockVersion: saved.lockVersion })
+  // Another tab may have it under its number already. Then what was typed under the old one stays a project of its own.
+  const there = saved.id !== sent.id && list.projects.some(({ id }) => id === saved.id)
+  if (there && list.projects.some((project) => project.id === sent.id && fingerprint(project) !== fingerprint(sent))) return
+  const projects = list.projects.filter(({ id }) => !there || id !== sent.id)
+    .map((project) => project.id !== sent.id ? project : fingerprint(project) === fingerprint(sent) ? saved : { ...project, id: saved.id, owner: saved.owner, lockVersion: saved.lockVersion })
   const records = withRecords(owner)
   const { [sent.id]: checkpoints, ...others } = records.checkpoints
   const { [sent.id]: challenge, ...challenges } = records.practice.projectChallenges
@@ -261,7 +265,7 @@ export function settleLateSave(owner: number, sent: SavedProject, saved: SavedPr
         links: replaceLessonProjectId(records.links, sent.id, saved.id),
       })
     }
-    writeList(owner, { ...list, projects, confirmed: { ...list.confirmed, [saved.id]: fingerprint(saved) } })
+    writeList(owner, { ...list, projects, confirmed: there ? list.confirmed : { ...list.confirmed, [saved.id]: fingerprint(saved) } })
   } catch {
     return
   }

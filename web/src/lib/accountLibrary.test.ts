@@ -104,6 +104,18 @@ describe('two tabs of one account, offline', () => {
     expect(texts(readList(FIRST))).toEqual(['two', 'typed in a', 'typed in b, and on'])
   })
 
+  test('what one tab sent stays sent when the other saves', () => {
+    const [a, b] = [createAccountLibrary(FIRST), createAccountLibrary(FIRST)]
+    const made = cloud('3', 'made and sent in a')
+    a.confirm(made)
+    a.save(list(one, two, made))
+    b.save(list(type(one, 'typed in b'), two))
+    const next = createAccountLibrary(FIRST)
+    expect(readList(FIRST)!.projects.filter((project) => next.isUnsent(project)).map(({ id }) => id)).toEqual(['1'])
+    expect(clearSentWork(null, FIRST)).toBe(1)
+    expect(texts(readList(FIRST))).toEqual(['typed in b'])
+  })
+
   test('a project made in one stays when the other saves, and one deleted there does not come back', () => {
     const [a, b] = [createAccountLibrary(FIRST), createAccountLibrary(FIRST)]
     a.save(list(one, type(createProject('ruby'), 'made in a')))
