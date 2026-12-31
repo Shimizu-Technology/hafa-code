@@ -2523,8 +2523,8 @@ textarea {
   /* Practice is in the bar at the top. The Rust Lab's only button here can be its download. */
   .app-shell:not(.rust-lab) .mobile-code-runbar button:not(.primary) { display: none; }
   .mobile-code-runbar .primary { padding: 0 var(--space-6); border-color: transparent; background: var(--action-on-code); color: var(--action-on-code-ink); }
-  /* One Run is enough. Output keeps its button for Stop. */
-  .editor-panel + .output-panel .primary:is([data-hafa-run-button], [data-lab-run-button]) { display: none; }
+  /* One Run is enough. Output keeps its button for Stop, and while the keyboard is still on it. */
+  .editor-panel + .output-panel .primary:is([data-hafa-run-button], [data-lab-run-button]):not(:focus-visible) { display: none; }
   .output-panel .runner-header { min-height: calc(var(--control-lg) + var(--space-4) + 1px); }
 }
 

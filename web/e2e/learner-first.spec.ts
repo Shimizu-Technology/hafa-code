@@ -522,6 +522,22 @@ test('a tablet has one Run button, and Stop takes its place in Output', async ({
   await expect(page.locator('[data-hafa-run-button]:visible')).toHaveCount(1, { timeout: 10_000 })
 })
 
+test('Stop pressed with the keyboard on a tablet keeps the focus on a button that can be seen', async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 })
+  await page.goto('/?lang=javascript')
+  await page.locator('.monaco-editor').first().waitFor()
+  expect(await page.evaluate(() => window.__HAFA_E2E_EDITOR__?.setValue('while (true) {}'))).toBe(true)
+  await page.locator('[data-hafa-run-button]:visible').press('Enter')
+  await page.locator('.output-panel').getByRole('button', { name: 'Stop' }).press('Enter')
+  const again = page.locator('.output-panel [data-hafa-run-button]')
+  await expect(again).toHaveText(/Run/)
+  await expect(again).toBeFocused()
+  await expect(again).toBeVisible()
+  // It goes once the student has moved on.
+  await page.keyboard.press('Shift+Tab')
+  await expect(again).toBeHidden()
+})
+
 test('a tap beside a number on the front page goes to the code', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/')
@@ -537,7 +553,10 @@ test('every practice language is on screen on a phone', async ({ page }) => {
   await page.goto('/?lang=javascript')
   await page.getByRole('navigation', { name: 'Workspace sections' }).getByRole('button', { name: 'Home' }).click()
   await page.locator('.mobile-home-actions').getByRole('button', { name: 'Practice' }).click()
-  for (const button of await page.getByRole('navigation', { name: 'Practice languages' }).getByRole('button').all()) await expect(button).toBeInViewport({ ratio: 1 })
+  const languages = page.getByRole('navigation', { name: 'Practice languages' }).getByRole('button')
+  await expect(languages.last()).toHaveText(/Web/)
+  expect(await languages.count()).toBeGreaterThanOrEqual(8)
+  for (const button of await languages.all()) await expect(button).toBeInViewport({ ratio: 1 })
 })
 
 test('on a laptop the Guide leaves the code where it was, with Run under it', async ({ page }) => {

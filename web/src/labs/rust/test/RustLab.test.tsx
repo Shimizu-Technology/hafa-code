@@ -138,6 +138,11 @@ describe('Rust Lab page', () => {
     expect(within(screen.getByRole('region', { name: 'Editor' })).getAllByRole('button').map((button) => button.textContent?.trim())).toEqual(['Run Rust'])
   })
 
+  it('links the licenses it names', () => {
+    render(<RustLab />)
+    expect(screen.getByRole('link', { name: 'licenses' }).getAttribute('href')).toBe('https://github.com/Shimizu-Technology/hafa-code/blob/main/THIRD_PARTY_NOTICES.md')
+  })
+
   it('lets a learner hide the experiment note, and remembers that in this browser', async () => {
     try {
       const { unmount } = render(<RustLab />)
