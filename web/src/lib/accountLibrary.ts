@@ -4,9 +4,6 @@ import { PROJECT_LIBRARY_STORAGE_KEY, createConflictCopy, type ProjectLibrary } 
 import type { SavedProject } from './projectTypes'
 import { storageKey } from './workspaceAccount'
 
-/** How long another open tab gets to send its own letters before this one takes care of them. */
-const OTHER_TAB_SENDS_MS = 10_000
-
 /** This tab's side of one account's list, which other tabs of that account write too. */
 export function createAccountLibrary(account: number) {
   const key = storageKey(PROJECT_LIBRARY_STORAGE_KEY, account)
@@ -57,9 +54,9 @@ export function createAccountLibrary(account: number) {
     /**
      * Saves this tab's list with its unsent marks, in one step. What another tab saved since stays: its
      * new projects, its text of a project that this tab did not change, and, as a Conflict Copy, unsent text
-     * of one that both changed. `sending` means this tab is online and signed in, so an open tab sends its own.
+     * of one that both changed.
      */
-    save(library: ProjectLibrary, sending: boolean): { saved: boolean; copies: SavedProject[] } {
+    save(library: ProjectLibrary): { saved: boolean; copies: SavedProject[] } {
       const copies: SavedProject[] = []
       try {
         const now = read()
@@ -84,8 +81,7 @@ export function createAccountLibrary(account: number) {
               mark(mine.id, now!.confirmed)
               return [other]
             }
-            const unsent = now!.confirmed[mine.id] !== otherText
-            if (unsent && !(sending && Date.now() - Date.parse(other.updatedAt) < OTHER_TAB_SENDS_MS)) copies.push(createConflictCopy(other))
+            if (now!.confirmed[mine.id] !== otherText) copies.push(createConflictCopy(other))
           }
           sentText(mine)
           mark(mine.id, otherText === text && now!.confirmed[mine.id] === text ? now!.confirmed : confirmed)
