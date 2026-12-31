@@ -99,6 +99,7 @@ import { forgetRemoval, readRemovals, rememberRemoval, removalOf } from './lib/r
 import { copyPreviewNote, notePreviewStarted } from './lib/unfinishedPreviews'
 import { createTabLibrary, withTypedSince, type SyncResult } from './lib/tabLibrary'
 import { createAccountLibrary } from './lib/accountLibrary'
+import { forgetSent, noteSent, showsAccountText, wasSent } from './lib/sentTexts'
 import { WORK_IN_ACCOUNT, WORK_NOT_KEPT, WORK_STAYS_HERE, WORK_WAITS_HERE } from './lib/whereWorkIs'
 import { fingerprint, moveProjects, projectsToOffer, readList, rememberOffer, sameText } from './lib/accountLists'
 import { accountLeft, openWorkspace, setOpenWorkspace, storageKey, type WorkspaceAccount } from './lib/workspaceAccount'
@@ -269,6 +270,8 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   const replacingCloudIdRef = useRef(false)
   /** Local IDs that a first cloud save replaced, for edits made before the page has caught up. */
   const replacedProjectIdsRef = useRef(new Map<string, string>())
+  /** The key of each copy that was asked for and is not here yet. */
+  const copyKeysRef = useRef(new Map<string, string>())
   /** Project versions the server refused, and the conflict copy that took over their text. */
   const refusedVersionsRef = useRef(new Map<string, string>())
   const suppressNextCloudLoadNoticeRef = useRef(false)
@@ -553,15 +556,24 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     updateCloudSaveStatus(projectId, 'saving')
 
     accountLibrary.sending(projectToSave)
-    const request = isCloudProjectId(projectId)
-      ? api.updateProject(projectToSave)
-      : api.createProject(projectToSave)
+    noteSent(projectToSave)
+    const isOurs = (inAccount: SavedProject) => sameText(inAccount, projectToSave) || wasSent(projectId, inAccount)
+    const create = async () => {
+      const res = await api.createProject(projectToSave)
+      const madeBefore = res.status === 200 ? res.data : null
+      const here = madeBefore && libraryRef.current.projects.find(({ id }) => id === madeBefore.id)
+      if (!madeBefore || (isOurs(madeBefore) && !(here && accountLibrary.isUnsent(here, madeBefore)))) return res
+      // Someone went on with that one. This text becomes a project of its own.
+      return api.createProject(projectToSave, crypto.randomUUID())
+    }
+    const request = isCloudProjectId(projectId) ? api.updateProject(projectToSave) : create()
     projectRequestsRef.current.set(projectId, request)
     // Whoever waits for this request goes on only when its answer has been taken in.
     try {
       const res = await request
-      // Another tab, or an answer that never arrived, may have saved this very text already.
-      const savedProject = res.data ?? (res.conflictProject && sameText(res.conflictProject, projectToSave) ? res.conflictProject : null)
+      // Another tab, or a save whose answer never arrived, may have saved this very text already, or an earlier one of this tab.
+      const savedProject = res.data ?? (res.conflictProject && isOurs(res.conflictProject) ? res.conflictProject : null)
+      if (showsAccountText(res)) forgetSent(projectId)
       if (!savedProject) {
         if (res.code === 'project_conflict') {
           syncRetryCountsRef.current.delete(projectId)
@@ -634,7 +646,8 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       }
       const latestProject = libraryRef.current.projects.find((candidate) => candidate.id === projectId)
       // Compared by its text: two edits can carry the same time.
-      const isAsSent = (latest: SavedProject) => fingerprint(latest) === fingerprint(projectToSave)
+      const isEarlierText = (Boolean(res.conflictProject) || !isCloudProjectId(projectId)) && !sameText(savedProject, projectToSave)
+      const isAsSent = (latest: SavedProject) => !isEarlierText && fingerprint(latest) === fingerprint(projectToSave)
       const changedWhileSaving = Boolean(latestProject && !isAsSent(latestProject))
       // Newer edits win over the copy that was sent, including a letter typed since the last render.
       const withSavedDetails = (latest: SavedProject): SavedProject => isAsSent(latest)
@@ -648,9 +661,11 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
             lockVersion: savedProject.lockVersion,
           }
       const projectNeedingAnotherSave = latestProject && changedWhileSaving ? withSavedDetails(latestProject) : null
-      const applySave = (current: ProjectLibrary): ProjectLibrary => ({
+      // Deleted here meanwhile, there is nothing to replace, and the account's copy stays.
+      const applySave = (current: ProjectLibrary): ProjectLibrary => !current.projects.some(({ id }) => id === projectId) ? current : ({
         activeProjectId: current.activeProjectId === projectId ? savedProject.id : current.activeProjectId,
-        projects: current.projects.map((candidate) => candidate.id === projectId ? withSavedDetails(candidate) : candidate),
+        // After a reload, the list can have the account's copy of a new project beside it.
+        projects: current.projects.filter(({ id }) => id !== savedProject.id || id === projectId).map((candidate) => candidate.id === projectId ? withSavedDetails(candidate) : candidate),
       })
       accountLibrary.confirm(savedProject)
       if (savedProject.id !== projectId) replaceCheckpointProjectId(projectId, savedProject.id)
@@ -1646,9 +1661,15 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
 
     const res = await changeInCloud(projectToFlush.id, async (newest) => {
       accountLibrary?.sending(newest)
+      noteSent(newest)
       const saved = await api.updateProject(newest)
-      // An earlier save whose answer never arrived.
-      return saved.conflictProject && sameText(saved.conflictProject, newest) ? { ...saved, data: saved.conflictProject, error: null } : saved
+      // An earlier save whose answer never arrived. If it had an earlier text, this one goes over it.
+      const { conflictProject } = saved
+      const answer = conflictProject && sameText(conflictProject, newest) ? { ...saved, data: conflictProject, error: null }
+        : conflictProject && wasSent(newest.id, conflictProject) ? await api.updateProject({ ...newest, lockVersion: conflictProject.lockVersion })
+        : saved
+      if (showsAccountText(answer)) forgetSent(newest.id)
+      return answer
     })
     if (res.error || !res.data) {
       updateCloudSaveStatus(projectToFlush.id, res.code === 'project_conflict' ? 'conflict' : 'pending')
@@ -1754,21 +1775,38 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     const destinationLabel = destinationOrganization?.name || 'Personal projects'
 
     try {
-      let sourceProject = project
-      if (canEditProject && isSignedIn && isCloudProjectId(sourceProject.id)) {
-        const flushedProject = await flushCloudProject(sourceProject)
-        if (!flushedProject) return
-        sourceProject = flushedProject
+      const copyOf = (source: SavedProject) => `${source.id}:${fingerprint(source)}>${copyDestinationId ?? ''}`
+      const askedBefore = copyKeysRef.current.has(copyOf(project))
+      /** The original can be gone since the try without an answer, and the copy made all the same. */
+      const findCopy = async () => {
+        const { data } = await api.getProjects(copyDestinationId, { ownedOnly: true })
+        return data?.find((candidate) => sameText(candidate, duplicateProject(project, { organizationId: copyDestinationId })))
       }
 
-      let copy: SavedProject
-      if (isSignedIn && isCloudProjectId(sourceProject.id)) {
-        const response = await api.duplicateProject(sourceProject.id, copyDestinationId)
-        if (response.error || !response.data) {
+      let sourceProject = project
+      let copy: SavedProject | undefined
+      if (canEditProject && isSignedIn && isCloudProjectId(sourceProject.id)) {
+        const flushedProject = await flushCloudProject(sourceProject)
+        if (!flushedProject && askedBefore) copy = await findCopy()
+        if (!flushedProject && !copy) return
+        sourceProject = flushedProject ?? sourceProject
+      }
+
+      if (copy) {
+        accountLibrary?.confirm(copy)
+      } else if (isSignedIn && isCloudProjectId(sourceProject.id)) {
+        // Asked again before it is here, this is the same copy. After that, or after a change, it is a new one.
+        const wanted = copyOf(sourceProject)
+        const key = copyKeysRef.current.get(wanted) ?? crypto.randomUUID()
+        copyKeysRef.current.set(wanted, key)
+        const response = await api.duplicateProject(sourceProject.id, copyDestinationId, key)
+        const isGone = response.status === 403 || response.status === 404
+        copy = response.data ?? (askedBefore && isGone ? await findCopy() : undefined)
+        if (!copy) {
+          if (isGone) copyKeysRef.current.delete(wanted)
           setNotice(`${problem('Could not duplicate project', response)}.`)
           return
         }
-        copy = response.data
         accountLibrary?.confirm(copy)
       } else {
         copy = duplicateProject(sourceProject, {
@@ -1780,6 +1818,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
         noteCopy(copy, sourceProject)
       }
 
+      copyKeysRef.current.delete(copyOf(sourceProject))
       clearPendingPracticeCheck()
       if (copyDestinationId !== activeOrganizationId) suppressNextCloudLoadNoticeRef.current = true
       setActiveOrganizationId(copyDestinationId)
@@ -2340,7 +2379,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
 
   const unchecked = Boolean(account) && !isSignedIn && !authLoading
   // Nothing while it is being checked: any line could turn out wrong.
-  const whereWorkIs = isSignedIn ? WORK_IN_ACCOUNT : account && authLoading ? '' : localBackupAvailable === false ? WORK_NOT_KEPT : unchecked ? WORK_WAITS_HERE : WORK_STAYS_HERE
+  const whereWorkIs = isSignedIn ? WORK_IN_ACCOUNT : authLoading ? '' : localBackupAvailable === false ? WORK_NOT_KEPT : unchecked ? WORK_WAITS_HERE : WORK_STAYS_HERE
   useEffect(() => {
     queueMicrotask(() => setNotice((current) => unchecked ? UNCHECKED_NOTICE : current === UNCHECKED_NOTICE ? '' : current))
   }, [unchecked])
