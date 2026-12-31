@@ -1,5 +1,6 @@
 import type { ProjectCheckpoint, ProjectFile, ProjectKind, ProjectSnapshot, ProjectVisibility, SavedProject } from './codeRunner'
-import { settleLateSave } from './accountLists'
+import { sameText, settleLateSave } from './accountLists'
+import { isCloudProjectId } from './cloudProjectId'
 import { normalizeProject } from './projectStorage'
 import { openWorkspace, readLastAccount } from './workspaceAccount'
 
@@ -266,17 +267,17 @@ const NO_ANSWER = { data: null, error: "No answer came back, so we can't tell if
  * Asks for a change to a project, and always answers: whoever waits holds back every other save of it.
  * No answer, or one that cannot be read, says nothing about what the server did.
  */
-async function changeProject(endpoint: string, options: RequestOptions, limitMs: number | null = ANSWER_LIMIT_MS) {
+async function changeProject(endpoint: string, options: RequestOptions) {
   const workspace = openWorkspace()
   const request = new AbortController()
   let timer = 0
   const limit = new Promise<typeof NO_ANSWER>((resolve) => {
-    if (limitMs !== null) timer = window.setTimeout(() => {
+    timer = window.setTimeout(() => {
       // Nobody waits any more, and a late answer still settles that account's stored copy.
       if (openWorkspace() !== workspace) return
       resolve(NO_ANSWER)
       request.abort()
-    }, limitMs)
+    }, ANSWER_LIMIT_MS)
   })
   const answer = async () => {
     const res = await fetchApi<{ project: ApiProject }>(endpoint, { ...options, signal: request.signal })
@@ -300,7 +301,9 @@ async function changeProject(endpoint: string, options: RequestOptions, limitMs:
 function settlesLate(sent: SavedProject) {
   const { account } = openWorkspace()
   return (data: unknown) => {
-    if (account) settleLateSave(account.id, sent, apiProjectToSavedProject((data as { project: ApiProject }).project), readLastAccount()?.id ?? null)
+    const saved = apiProjectToSavedProject((data as { project: ApiProject }).project)
+    // An earlier text of a new project: the newer one stays unsent, and goes out when its account is open again.
+    if (account && (isCloudProjectId(sent.id) || sameText(saved, sent))) settleLateSave(account.id, sent, saved, readLastAccount()?.id ?? null)
   }
 }
 
@@ -511,20 +514,20 @@ export const api = {
 
     return { data: projects, error: null }
   },
-  // Waits as long as it takes. Asked again, a slow server would make a second project.
-  createProject: (project: SavedProject) => changeProject('/api/v1/projects', {
+  /** Asked again with the same key, the server answers 200 with the project it made before, whatever its text is now. */
+  createProject: (project: SavedProject, key = project.id) => changeProject('/api/v1/projects', {
     method: 'POST',
-    body: JSON.stringify(savedProjectPayload(project)),
+    body: JSON.stringify({ ...savedProjectPayload(project), client_key: key }),
     late: settlesLate(project),
-  }, null),
+  }),
   updateProject: (project: SavedProject) => changeProject(`/api/v1/projects/${project.id}`, {
     method: 'PATCH',
     body: JSON.stringify(savedProjectPayload(project)),
     late: settlesLate(project),
   }),
-  duplicateProject: (projectId: string, organizationId: string | null) => changeProject(`/api/v1/projects/${projectId}/duplicate`, {
+  duplicateProject: (projectId: string, organizationId: string | null, key: string) => changeProject(`/api/v1/projects/${projectId}/duplicate`, {
     method: 'POST',
-    body: JSON.stringify({ organization_id: organizationId }),
+    body: JSON.stringify({ organization_id: organizationId, client_key: key }),
   }),
   getProjectComments: async (projectId: string) => {
     const res = await fetchApi<{ comments: CloudProjectComment[]; unread_count: number }>(`/api/v1/projects/${projectId}/comments`)
