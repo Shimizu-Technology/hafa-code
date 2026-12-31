@@ -1,4 +1,5 @@
 require "test_helper"
+require "prism"
 
 # Whoever can read the server's log must not find what a person typed there. Every line counts, also the
 # database lines that only a more detailed log level writes.
@@ -9,8 +10,8 @@ class LogsTest < ActionDispatch::IntegrationTest
     id invitation_id membership_id organization_id project_id student_id
     files kind language line_number lock_version owned_only page per_page position resolved role visibility
   ].freeze
-  # Any way to read a field: params[:a], params.permit(:a, :b), permitted[:a] and positive_integer_param(:a).
-  FIELDS_READ = /(?:params|permitted)\[([^\]]+)\]|(?:_param|\.(?:permit!?|require|expect|fetch|dig|slice|key\?))\(([^)]*)\)/
+  # Where Rails hands over what a request carries.
+  REQUEST_FIELDS = %i[params query_parameters request_parameters GET POST to_unsafe_h].freeze
 
   setup do
     @teacher = create_user("Tala", "tala.typed@example.test")
@@ -21,17 +22,27 @@ class LogsTest < ActionDispatch::IntegrationTest
   end
 
   test "every field a request can carry is left out, or is on the list of fields nobody types" do
-    lines = Dir[Rails.root.join("app/controllers/**/*.rb")].flat_map { |file| File.readlines(file) }.grep(/\bparams\b|\.permit|permitted\[|_param\(/).grep_v(/^\s*def /)
-    names = lines.flat_map do |line|
-      found = line.scan(FIELDS_READ).flatten.compact.join(" ").scan(/[:"'](\w+)/).flatten
-      assert found.any? || line.match?(/params\[name\]|ActionController::Parameters|\w+_params$/), "Can't tell which field this reads: #{line.strip}"
-      found
-    end.uniq
+    names = Dir[Rails.root.join("app/controllers/**/*.rb")].flat_map { |file| fields_read(File.read(file)) }.uniq
 
     assert_empty %w[title content body school_year page] - names
     filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
     logged = names.reject { |name| filter.filter(name => "typed")[name] == "[FILTERED]" }
     assert_empty logged - NOT_TYPED, "Add these to config/initializers/filter_parameter_logging.rb"
+  end
+
+  test "the check above sees every way to read a field, and stops at what it can't read" do
+    [
+      "params[:secret]", "params.dig(:a, 'secret')", "params.permit(:kind, secret: [])", "params.permit(a: { secret: [ :kind ] })",
+      "params.expect(secret: [ :kind ])", "params.expect!(a: [ :secret ])", "params.permit(:kind, *%i[secret])", "params.permit(\n:kind,\n:secret\n)",
+      "def item = params.permit(:secret)", "params[:kind] && params.values_at(:secret)", "file.to_unsafe_h[:secret]",
+      "request.query_parameters[:secret]", "request.POST['secret']", "positive_integer_param(:secret)",
+      "item = params.require(:a)\nitem.fetch(:secret)", "item = ActionController::Parameters.new(file.to_unsafe_h).permit(:a)\nitem[:secret]",
+      "params[:files].each { |file| file[:secret] }"
+    ].each { |code| assert_includes fields_read(code), "secret", code }
+
+    [ "params[name]", "params.permit(*FIELDS)", "Project.new(params)", "params.each { |key, value| key }", "request.raw_post", "request.query_string" ].each do |code|
+      assert_raises(Minitest::Assertion, code) { fields_read(code) }
+    end
   end
 
   test "saving a project, restoring it and sharing it" do
@@ -123,6 +134,45 @@ class LogsTest < ActionDispatch::IntegrationTest
   end
 
   private
+
+  # The names of the fields that some controller code reads from a request.
+  def fields_read(code)
+    nodes = all_nodes(Prism.parse(code).value)
+    # These compare a value and read nothing.
+    calls = nodes.grep(Prism::CallNode).reject { |call| %i[== != in? respond_to?].include?(call.name) }
+    # A helper such as positive_integer_param(:page) reads the field it is given, so its callers are checked instead.
+    inside_helpers = nodes.grep(Prism::DefNode).select { |node| node.name.end_with?("_param") }.flat_map { |node| all_nodes(node) }
+    unread = calls.select { |call| REQUEST_FIELDS.include?(call.name) || %i[raw_post query_string].include?(call.name) } - inside_helpers
+
+    held = []
+    loop do
+      before = held.size
+      held |= nodes.grep(Prism::LocalVariableWriteNode).select { |node| from_request?(node.value, held) }.map(&:name)
+      held |= calls.select { |call| from_request?(call, held) && call.block.is_a?(Prism::BlockNode) }.flat_map { |call| all_nodes(call.block.parameters).grep(Prism::RequiredParameterNode).map(&:name) }
+      break if held.size == before
+    end
+
+    names = (calls - inside_helpers).select { |call| call.name.end_with?("_param") || from_request?(call.receiver, held) }.flat_map do |call|
+      given = all_nodes(call.arguments)
+      found = given.grep(Prism::SymbolNode).map(&:unescaped) + given.grep(Prism::StringNode).map(&:unescaped)
+      unread.delete(call.receiver) if found.any? && given.grep(Prism::ConstantReadNode).empty?
+      # The fields of a file: Parameters.new(file.to_unsafe_h).permit(...)
+      all_nodes(call.receiver).each { |node| unread.delete(node) } if found.any? && call.name == :permit
+      found.grep(/\A\w+\z/)
+    end
+    assert_empty unread.map(&:slice), "Can't tell which fields this reads"
+    names
+  end
+
+  def from_request?(node, held)
+    case node
+    when Prism::CallNode then REQUEST_FIELDS.include?(node.name) || from_request?(node.receiver, held)
+    when Prism::ConstantPathNode then node.name == :Parameters
+    when Prism::LocalVariableReadNode then held.include?(node.name)
+    end
+  end
+
+  def all_nodes(node) = node ? [ node, *node.compact_child_nodes.flat_map { |child| all_nodes(child) } ] : []
 
   def invite_people
     post "/api/v1/organizations", params: { name: "Typed class", school_year: "Typed term" }.to_json, headers: headers_for(@teacher, admin: true)
