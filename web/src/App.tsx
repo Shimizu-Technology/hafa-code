@@ -225,7 +225,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   const [pendingInvitationToken, setPendingInvitationToken] = useState(() => readHashParam('invite'))
   const [pendingInvitation, setPendingInvitation] = useState<CloudOrgInvitation | null>(null)
   const [invitationAccepting, setInvitationAccepting] = useState(false)
-  /** The server could not answer just now, so the student may try again. */
+  /** The server could not confirm the student's email address just now, so they may try again. */
   const [invitationError, setInvitationError] = useState('')
   const [instructorPanelOpen, setInstructorPanelOpen] = useState(false)
   const [reviewProject, setReviewProject] = useState<SavedProject | null>(null)
@@ -290,7 +290,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   // The files the running program was given; the learner may edit while it runs.
   const runStartRef = useRef<{ projectId: string; filesSignature: string } | null>(null)
   const practiceCheckWatchdogRef = useRef<number | null>(null)
-  const { isSignedIn, isLoading: authLoading, user, organizations, syncSession, cloudAuth } = useAuthContext()
+  const { isSignedIn, isLoading: authLoading, user, organizations, syncSession, unconfirmed, cloudAuth } = useAuthContext()
   // A learner who arrived from a project or lesson link keeps that message (and its Start over) over the cloud-load summary.
   const showCloudLoadNotice = useCallback((message: string) => {
     setNotice((current) => (initial.notice && current === initial.notice ? current : message))
@@ -465,7 +465,8 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     return [member.full_name, member.email, member.organization_role]
       .some((value) => value.toLowerCase().includes(memberSearch))
   })
-  const inviteRequiresAuth = Boolean(pendingInvitationToken && pendingInvitation && !isSignedIn)
+  const inviteRequiresAuth = Boolean(pendingInvitationToken && pendingInvitation && !isSignedIn && !unconfirmed)
+  const invitationProblem = isSignedIn ? invitationError : unconfirmed?.message
   const currentCloudSaveStatus = cloudSaveStatuses[project.id]
   const cloudSaveLabel = currentCloudSaveStatus === 'saving'
     ? 'Saving to cloud'
@@ -931,8 +932,8 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
         setPendingInvitation(null)
         clearHashParam('invite')
         setNotice(`Joined ${res.data.name}.`)
-      } else if (res.status === 503) {
-        setInvitationError(res.error || 'Try again in a moment.')
+      } else if (res.code === 'email_unconfirmed' && res.error) {
+        setInvitationError(res.error)
       } else {
         setNotice(`Could not accept invitation: ${res.error || 'unknown error'}`)
         setPendingInvitationToken(null)
@@ -942,6 +943,15 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       setInvitationAccepting(false)
     })
   }, [syncSession])
+
+  const tryInvitationAgain = (token: string) => {
+    if (isSignedIn) acceptInvitation(token)
+    else if (unconfirmed && !invitationAccepting) {
+      setInvitationAccepting(true)
+      // Once the account opens, its workspace accepts the invitation.
+      void unconfirmed.retry().finally(() => setInvitationAccepting(false))
+    }
+  }
 
   useEffect(() => {
     if (pendingInvitationToken && isSignedIn && !invitationAccepting && !invitationError) acceptInvitation(pendingInvitationToken)
@@ -2408,20 +2418,20 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
           <div>
             <p className="eyebrow">Invitation</p>
             <h2>{pendingInvitation.organization?.name || 'Organization'} invited you as {pendingInvitation.role === 'instructor' ? 'an instructor' : 'a student'}</h2>
-            <p className="helper-text" role={invitationError ? 'alert' : undefined}>
-              {isSignedIn
-                ? invitationError || (invitationAccepting ? 'Accepting your invitation...' : `Signed in as ${user?.email || 'your account'}.`)
-                : 'Sign in or create your account with the invited email, then this invitation will be accepted here.'}
+            <p className="helper-text" role={invitationProblem ? 'alert' : undefined}>
+              {invitationProblem || (isSignedIn
+                ? invitationAccepting ? 'Accepting your invitation...' : `Signed in as ${user?.email || 'your account'}.`
+                : 'Sign in or create your account with the invited email, then this invitation will be accepted here.')}
             </p>
           </div>
-          {!isSignedIn && (
+          {inviteRequiresAuth && (
             <div className="invite-auth-actions">
               <SignInButton className="secondary" />
               <button className="primary" type="button" onClick={cloudAuth.openSignUp}><UserPlus size={16} aria-hidden="true" /> Create account</button>
             </div>
           )}
-          {isSignedIn && invitationError ? (
-            <button className="primary" type="button" aria-disabled={invitationAccepting} onClick={() => acceptInvitation(pendingInvitationToken)}>
+          {invitationProblem ? (
+            <button className="primary" type="button" aria-disabled={invitationAccepting} onClick={() => tryInvitationAgain(pendingInvitationToken)}>
               {invitationAccepting ? <Loader2 className="spin" size={16} aria-hidden="true" /> : <RotateCcw size={16} aria-hidden="true" />} Try again
             </button>
           ) : isSignedIn && invitationAccepting && <Loader2 className="spin" size={20} />}

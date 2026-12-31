@@ -48,6 +48,11 @@ interface AuthContextType {
   user: CloudUser | null
   organizations: CloudOrganization[]
   syncSession: () => Promise<void>
+  /**
+   * Someone is signed in, but the server could not confirm their email address, so it can't say whose account
+   * to open. The page asks again by itself; `retry` asks now.
+   */
+  unconfirmed?: { message: string; retry: () => Promise<void> } | null
   cloudAuth: CloudAuthControls
 }
 
@@ -186,6 +191,7 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
   const { account, shownRef, show } = useShownAccount(() => lastAccountHere(expectingSession))
   const [user, setUser] = useState<CloudUser | null>(null)
   const [organizations, setOrganizations] = useState<CloudOrganization[]>([])
+  const [unconfirmed, setUnconfirmed] = useState<AuthContextType['unconfirmed']>(null)
   const answeredRef = useRef(false)
   const [firstAnswer, setFirstAnswer] = useState(false)
   const [bridgeCrashed, setBridgeCrashed] = useState(false)
@@ -257,6 +263,7 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
       rememberSignedIn(false)
       queueMicrotask(() => {
         show(null, first)
+        setUnconfirmed(null)
         setUser(null)
         setOrganizations([])
         setFirstAnswer(true)
@@ -273,9 +280,12 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
       if (res.data?.user) {
         setUser(res.data.user)
         setOrganizations(res.data.organizations ?? [])
+        setUnconfirmed(null)
         show({ id: res.data.user.id, person }, first)
       } else {
         console.error('Session sync failed:', res.error)
+        setUnconfirmed(res.code === 'email_unconfirmed' && res.error ? { message: res.error, retry: ask } : null)
+        window.clearTimeout(retry)
         retry = window.setTimeout(() => { void ask() }, SESSION_RETRY_MS)
       }
       setFirstAnswer(true)
@@ -352,7 +362,7 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
   const Bridge = bridge?.default
 
   return (
-    <AuthContext.Provider value={{ account, isSignedIn, isLoading, user: isSignedIn ? user : null, organizations: isSignedIn ? organizations : NO_ORGANIZATIONS, syncSession, cloudAuth }}>
+    <AuthContext.Provider value={{ account, isSignedIn, isLoading, user: isSignedIn ? user : null, organizations: isSignedIn ? organizations : NO_ORGANIZATIONS, syncSession, unconfirmed, cloudAuth }}>
       {children}
       {Bridge && !bridgeCrashed && (
         <ClerkErrorBoundary onError={handleBridgeCrash}>

@@ -19,12 +19,15 @@ module ClerkAuthenticatable
 
     @current_user = find_or_create_user(
       clerk_id: decoded["sub"],
-      email: (decoded["email"] || decoded["primary_email_address"] if decoded["email_verified"] == true),
+      email: (decoded["email"] if ClerkAuth.test_token?(token)),
       first_name: decoded["first_name"],
       last_name: decoded["last_name"]
     )
 
-    render_unauthorized("Unable to authenticate user") unless @current_user
+    return if @current_user
+    return render_email_unconfirmed if decoded["sub"].present? && verified_email.nil?
+
+    render_unauthorized("Unable to authenticate user")
   end
 
   def current_user
@@ -37,6 +40,7 @@ module ClerkAuthenticatable
   end
 
   # `email` is a verified address or nil. Only a verified one says whose account this is, or what it may do.
+  # It never comes from a real token, which can't say whether the address in it is the one that was verified.
   def find_or_create_user(clerk_id:, email:, first_name:, last_name:)
     return nil if clerk_id.blank?
 
@@ -55,35 +59,47 @@ module ClerkAuthenticatable
       updates[:first_name] = first_name if first_name.present?
       updates[:last_name] = last_name if last_name.present?
       updates[:role] = :admin if owner_admin_email?(email) && !user.admin?
-      user.update(updates)
+      update_or_leave(user, updates)
       return user
     end
 
-    if email.present?
-      user = User.find_by("LOWER(email) = ?", email.downcase)
-      if user
-        user.update(
-          clerk_id: clerk_id,
-          first_name: first_name,
-          last_name: last_name,
-          last_sign_in_at: Time.current,
-          role: owner_admin_email?(email) ? :admin : user.role
-        )
-        return user
-      end
+    # Without an address nobody can say whether this person has an account already, and a new one would hide it.
+    return nil if email.blank?
+
+    user = User.find_by("LOWER(email) = ?", email.downcase)
+    if user
+      user.update(
+        clerk_id: clerk_id,
+        first_name: first_name,
+        last_name: last_name,
+        last_sign_in_at: Time.current,
+        role: owner_admin_email?(email) ? :admin : user.role
+      )
+      return user
     end
 
-    invited_to_organization = email.present? && OrganizationInvitation.pending.exists?(email: email.downcase)
+    invited_to_organization = OrganizationInvitation.pending.exists?(email: email.downcase)
     return nil if Rails.env.production? && !allow_open_signup? && !invited_to_organization
 
     User.create(
       clerk_id: clerk_id,
-      email: email.presence || "#{clerk_id}@placeholder.local",
+      email: email,
       first_name: first_name,
       last_name: last_name,
       role: owner_admin_email?(email) ? :admin : :student,
       last_sign_in_at: Time.current
     )
+  end
+
+  # An address can belong to another account already. Then this one stays as it is, for this request too.
+  def update_or_leave(user, updates)
+    return if user.update(updates)
+
+    Rails.logger.warn("Sign-in left user #{user.id} unchanged: #{user.errors.attribute_names.join(", ")} can't be saved")
+    user.restore_attributes
+  rescue ActiveRecord::RecordNotUnique
+    Rails.logger.warn("Sign-in left user #{user.id} unchanged: email taken meanwhile")
+    user.restore_attributes
   end
 
   def fetch_clerk_profile(clerk_id)
@@ -95,7 +111,7 @@ module ClerkAuthenticatable
     return {} unless response.success?
 
     clerk_user = response.parsed_response
-    verified = (clerk_user["email_addresses"] || []).select { |entry| entry.dig("verification", "status") == "verified" }
+    verified = (clerk_user["email_addresses"] || []).select { |entry| entry["email_address"].present? && entry.dig("verification", "status") == "verified" }
     primary_email = verified.find { |entry| entry["id"] == clerk_user["primary_email_address_id"] }
     {
       email: (primary_email || verified.first)&.dig("email_address"),
@@ -120,6 +136,11 @@ module ClerkAuthenticatable
 
   def render_unauthorized(message = "Unauthorized")
     render json: { error: message }, status: :unauthorized
+  end
+
+  # Clerk didn't answer, or has no verified address yet. Asking again later can work.
+  def render_email_unconfirmed
+    render json: { error: "We couldn't confirm your email address right now. Try again in a moment.", code: "email_unconfirmed" }, status: :service_unavailable
   end
 
   def render_forbidden(message = "Forbidden")

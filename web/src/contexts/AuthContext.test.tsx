@@ -79,6 +79,8 @@ async function renderProvider() {
         <p data-testid="state">{`${auth.cloudAuth.status}|${auth.isLoading ? 'loading' : 'settled'}|${auth.isSignedIn ? 'in' : 'out'}|${auth.user?.email ?? '-'}`}</p>
         <p data-testid="account">{auth.account?.id ?? 'browser'}</p>
         <button type="button" onClick={auth.cloudAuth.openSignIn}>Sign in</button>
+        <p data-testid="unconfirmed">{auth.unconfirmed?.message}</p>
+        <button type="button" onClick={() => { void auth.unconfirmed?.retry() }}>Ask again</button>
       </div>
     )
   }
@@ -149,6 +151,28 @@ describe('CloudAuthProvider', () => {
     await expect(api.tokenGetter!()).resolves.toBe('clerk-token')
     expect(localStorage.getItem('hafa-code-signed-in-hint-v1')).toBe('1')
   })
+
+  it('says that the email address could not be confirmed, and keeps asking by itself or when told to', async () => {
+    const problem = "We couldn't confirm your email address right now. Try again in a moment."
+    const refused = { data: null, error: problem, status: 503, code: 'email_unconfirmed' } as never
+    api.createSession.mockResolvedValueOnce(refused).mockResolvedValueOnce(refused)
+    document.cookie = '__client_uat_abc123=1729400000; path=/'
+    await renderProvider()
+    await waitFor(() => expect(bridge.props).not.toBeNull())
+    act(() => bridge.props!.onSnapshot(snapshot({ isSignedIn: true, userId: 'user_1' })))
+    await waitFor(() => expect(screen.getByTestId('unconfirmed').textContent).toBe(problem))
+    // The browser's own workspace stays open meanwhile.
+    expect(state()).toBe('checking|settled|out|-')
+    expect(screen.getByTestId('account').textContent).toBe('browser')
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Ask again' }))
+    expect(api.createSession).toHaveBeenCalledTimes(2)
+    expect(screen.getByTestId('unconfirmed').textContent).toBe(problem)
+    await waitFor(() => expect(state()).toBe('ready|settled|in|learner@example.com'), { timeout: 7_000 })
+    expect(screen.getByTestId('unconfirmed').textContent).toBe('')
+    // The first refusal's own next try did not come on top.
+    expect(api.createSession).toHaveBeenCalledTimes(3)
+  }, 10_000)
 
   it('forgets the marker when a likely session turns out to be signed out', async () => {
     localStorage.setItem('hafa-code-signed-in-hint-v1', '1')

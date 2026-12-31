@@ -415,9 +415,9 @@ export const api = {
     const res = await fetchApi<{ invitation: CloudOrgInvitation }>(`/api/v1/invitations/${encodeURIComponent(token)}`)
     return res.error ? { data: null, error: res.error } : { data: res.data?.invitation ?? null, error: null }
   },
-  acceptInvitation: async (token: string) => {
+  acceptInvitation: async (token: string): Promise<ApiResponse<CloudOrganization>> => {
     const res = await fetchApi<{ organization: CloudOrganization }>(`/api/v1/invitations/${encodeURIComponent(token)}/accept`, { method: 'POST' })
-    return res.error ? { data: null, error: res.error, status: res.status } : { data: res.data?.organization ?? null, error: null }
+    return { ...res, data: res.data?.organization ?? null }
   },
   getProjects: async (organizationId?: string | null, options: { ownedOnly?: boolean } = {}) => {
     const projects: SavedProject[] = []

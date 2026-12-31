@@ -117,4 +117,6 @@ OWNER_ADMIN_EMAILS=you@example.com
 ALLOW_OPEN_SIGNUPS=true
 ```
 
+Signing in needs `CLERK_SECRET_KEY`: the API reads each person's email address from Clerk.
+
 Without Clerk env vars, the frontend still works as a local-only playground.

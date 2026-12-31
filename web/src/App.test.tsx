@@ -1077,10 +1077,10 @@ describe('App language guide practice projects', () => {
       await act(async () => {})
       return accept
     }
-    const unconfirmed = { data: null, error: "We couldn't confirm your email address right now. Try again in a moment.", status: 503 }
+    const unconfirmed = { data: null, error: "We couldn't confirm your email address right now. Try again in a moment.", status: 503, code: 'email_unconfirmed' }
 
     it('says that an email address could not be confirmed, and joins on the next try without a reload', async () => {
-      const accept = await openInvitation(unconfirmed, unconfirmed, { data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null })
+      const accept = await openInvitation(unconfirmed, unconfirmed, { data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null, status: 200 })
       const card = screen.getByRole('region', { name: 'Organization invitation' })
       expect(within(card).getByRole('alert').textContent).toBe(unconfirmed.error)
       // It waits for the student, and stays when it fails again.
@@ -1093,6 +1093,28 @@ describe('App language guide practice projects', () => {
       expect(accept).toHaveBeenCalledTimes(3)
       expect(screen.queryByRole('region', { name: 'Organization invitation' })).toBeNull()
       expect(window.location.hash).toBe('')
+    })
+
+    it('says so before the account of a new student can open, keeps the work here usable, and joins by itself afterwards', async () => {
+      const accept = await openInvitation()
+      become(null)
+      const retry = vi.fn(async () => {})
+      authHarness.value = { ...authHarness.value, cloudAuth: { ...TEST_CLOUD_AUTH, status: 'checking' }, unconfirmed: { message: unconfirmed.error, retry } }
+      cleanup()
+      accept.mockReset().mockResolvedValue({ data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null, status: 200 })
+      const open = render(<App />)
+      const card = await screen.findByRole('region', { name: 'Organization invitation' })
+      expect(within(card).getByRole('alert').textContent).toBe(unconfirmed.error)
+      expect(within(card).queryByRole('button', { name: /Sign in|Create account/ })).toBeNull()
+      expect(screen.getByLabelText('Project name')).toBeTruthy()
+      await userEvent.setup().click(within(card).getByRole('button', { name: 'Try again' }))
+      expect(retry).toHaveBeenCalledTimes(1)
+      expect(accept).not.toHaveBeenCalled()
+
+      become(1)
+      open.rerender(<App />)
+      expect(await screen.findByText('Joined Period 1.')).toBeTruthy()
+      expect(accept).toHaveBeenCalledTimes(1)
     })
 
     it('closes an invitation that is for someone else, and says so', async () => {

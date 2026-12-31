@@ -21,6 +21,7 @@ class SignInTest < ActionDispatch::IntegrationTest
     @get_before = HTTParty.method(:get)
     HTTParty.define_singleton_method(:get) do |url, **|
       record = records[url.split("/").last]
+      raise Net::OpenTimeout if record == :timeout
       Struct.new(:success?, :parsed_response).new(!record.nil?, record)
     end
   end
@@ -38,6 +39,7 @@ class SignInTest < ActionDispatch::IntegrationTest
     "an address without a status" => ->(email) { [ [ [ email, nil, :primary ] ], {} ] },
     "an address in the token" => ->(email) { [ [], { email: email } ] },
     "an address in the token that says so" => ->(email) { [ [], { email: email, email_verified: false } ] },
+    "an address that the token calls verified" => ->(email) { [ [], { email: email, email_verified: true } ] },
     "a primary address in the token" => ->(email) { [ [], { primary_email_address: email } ] }
   }.freeze
 
@@ -70,7 +72,7 @@ class SignInTest < ActionDispatch::IntegrationTest
       invitation = invite("invited@example.test")
       in_production { sign_in("new", *sign_in_as.call(invitation.email)) }
 
-      assert_response :unauthorized
+      assert_response :service_unavailable
       assert_nil User.find_by(clerk_id: "new")
     end
   end
@@ -85,8 +87,7 @@ class SignInTest < ActionDispatch::IntegrationTest
     assert_predicate stored.reload, :student?
 
     post "/api/v1/invitations/#{invitation.token}/accept", headers: headers_for(stored.clerk_id)
-    assert_response :service_unavailable
-    assert_equal "We couldn't confirm your email address right now. Try again in a moment.", response.parsed_body["error"]
+    assert_unconfirmed
     assert_nil invitation.reload.accepted_at
   end
 
@@ -95,7 +96,7 @@ class SignInTest < ActionDispatch::IntegrationTest
     invitation = invite(student.email)
 
     post "/api/v1/invitations/#{invitation.token}/accept", headers: headers_for(student.clerk_id)
-    assert_response :service_unavailable
+    assert_unconfirmed
 
     record(student.clerk_id, [ [ student.email, "verified", :primary ] ])
     post "/api/v1/invitations/#{invitation.token}/accept", headers: headers_for(student.clerk_id)
@@ -137,8 +138,66 @@ class SignInTest < ActionDispatch::IntegrationTest
     post "/api/v1/invitations/#{invitation.token}/accept", headers: headers_for("new")
     assert_response :success
 
-    sign_in("new", [], email: OWNER, email_verified: true)
+    sign_in("new", [ [ OWNER, "verified", :primary ] ])
     assert_predicate student.reload, :admin?
+  end
+
+  { "open" => ->(test, &block) { block.call }, "closed" => ->(test, &block) { test.send(:in_production, &block) } }.each do |sign_ups, run|
+    test "a student whose Clerk ID changed gets the same account back after Clerk was out of reach, with sign-ups #{sign_ups}" do
+      student = create_user("student@example.test")
+      project = student.projects.create!(title: "Loops", kind: "python", project_files: [ ProjectFile.new(path: "main.py", language: "python", content: "") ])
+      organization = invite("someone@example.test").organization
+      OrganizationMembership.create!(organization: organization, user: student, role: :student)
+
+      run.call(self) do
+        2.times do
+          @records["new"] = :timeout
+          assert_no_difference("User.count") { sign_in("new", nil, email: student.email) }
+          assert_unconfirmed
+        end
+        sign_in("new", [ [ student.email, "verified", :primary ] ])
+      end
+
+      assert_response :success
+      assert_equal student.id, response.parsed_body.dig("user", "id")
+      assert_equal [ [ organization.id, "student" ] ], response.parsed_body["organizations"].map { |entry| entry.values_at("id", "role") }
+      get "/api/v1/projects", headers: headers_for("new")
+      assert_equal [ project.id ], response.parsed_body["projects"].map { |entry| entry["id"] }
+    end
+  end
+
+  test "a new student gets one account, with the real address, after Clerk was out of reach" do
+    @records["new"] = :timeout
+    assert_no_difference("User.count") { sign_in("new") }
+    assert_unconfirmed
+
+    assert_difference("User.count", 1) { sign_in("new", [ [ "new@example.test", "verified", :primary ] ]) }
+    assert_response :success
+    assert_equal "new@example.test", User.find_by(clerk_id: "new").email
+  end
+
+  test "a verified address that belongs to another account changes neither, and the log does not name it" do
+    other = create_user(OWNER, role: :admin)
+    student = create_user("student@example.test")
+    record(student.clerk_id, [ [ OWNER, "verified", :primary ] ], first_name: "Changed")
+    before = [ other, student ].map { |user| user.reload.attributes }
+
+    log = logged { sign_in(student.clerk_id) }
+
+    assert_response :success
+    assert_equal [ student.id, "student@example.test", "student" ], response.parsed_body["user"].values_at("id", "email", "role")
+    assert_equal before, [ other, student ].map { |user| user.reload.attributes }
+    assert_match(/user #{student.id}\b.*email/i, log)
+    assert_not_includes log, OWNER
+  end
+
+  test "an entry without an address does not hide the one that has it" do
+    [ nil, " " ].each_with_index do |blank, index|
+      sign_in("new#{index}", [ [ blank, "verified", :primary ], [ "usable#{index}@example.test", "verified" ] ])
+
+      assert_response :success
+      assert_equal "usable#{index}@example.test", User.find_by(clerk_id: "new#{index}").email
+    end
   end
 
   test "a verified and invited address opens an account while sign-ups are closed" do
@@ -161,12 +220,28 @@ class SignInTest < ActionDispatch::IntegrationTest
     OrganizationInvitation.create!(organization: organization, invited_by: teacher, email: email, role: :student)
   end
 
-  def record(clerk_id, addresses)
+  def assert_unconfirmed
+    assert_response :service_unavailable
+    assert_equal "We couldn't confirm your email address right now. Try again in a moment.", response.parsed_body["error"]
+    assert_equal "email_unconfirmed", response.parsed_body["code"]
+  end
+
+  def logged
+    before = Rails.logger
+    output = StringIO.new
+    Rails.logger = ActiveSupport::Logger.new(output)
+    yield
+    output.string
+  ensure
+    Rails.logger = before
+  end
+
+  def record(clerk_id, addresses, names = {})
     entries = addresses.each_with_index.map do |(email, status, _), index|
       { "id" => "address_#{index}", "email_address" => email, "verification" => status && { "status" => status } }
     end
     primary = addresses.index { |address| address[2] == :primary }
-    @records[clerk_id] = { "email_addresses" => entries, "primary_email_address_id" => primary && "address_#{primary}" }
+    @records[clerk_id] = names.stringify_keys.merge("email_addresses" => entries, "primary_email_address_id" => primary && "address_#{primary}")
   end
 
   def headers_for(clerk_id, claims = {})
