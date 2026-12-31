@@ -61,8 +61,8 @@ describe('LanguageGuide', () => {
     render(<LanguageGuide kind="python" open onClose={vi.fn()} onOpenPractice={vi.fn()} onTryExample={vi.fn()} />)
     await user.click(screen.getByRole('button', { name: 'Copy' }))
 
-    expect(screen.getByRole('button', { name: 'Copy failed' })).toBeTruthy()
-    expect(screen.getByRole('status').textContent).toMatch(/select the code and copy it manually/i)
+    expect(screen.getByRole('button', { name: 'Copy again' })).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toBe('The code may not have been copied. Paste to check, or select it and copy it yourself.')
   })
 
   it('opens directly to a topic requested by the error coach', () => {
