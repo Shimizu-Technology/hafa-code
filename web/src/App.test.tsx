@@ -97,6 +97,11 @@ async function openProjectMenu(user: ReturnType<typeof userEvent.setup>) {
   return screen.getByRole('group', { name: 'Project actions' })
 }
 
+async function importFile(user: ReturnType<typeof userEvent.setup>, project: object) {
+  const file = Object.assign(new File([], 'project.json', { type: 'application/json' }), { text: () => Promise.resolve(JSON.stringify(project)) })
+  await user.upload(document.querySelector<HTMLInputElement>('input[accept="application/json,.json"]')!, file)
+}
+
 async function openSettings(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: 'Workspace and display settings' }))
   return screen.getByRole('group', { name: 'Workspace and display settings' })
@@ -729,6 +734,24 @@ describe('App language guide practice projects', () => {
 
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
     expect(await screen.findByText(/Workspace restored: 1 project/)).toBeTruthy()
+  })
+
+  it('restores work without an account, and says how to get the rest', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    const inAccount = { ...createProject('python', 'Loops'), id: '11', owner: { id: 7, fullName: 'Demo Student' } }
+    const own = createProject('python', 'Lists')
+    const restore = async (projects: SavedProject[]) => {
+      const text = JSON.stringify({ format: 'hafa-code-workspace', version: 1, data: { library: { activeProjectId: '11', projects } } })
+      if (!document.querySelector('.workspace-transfer-sheet')) await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Workspace backup' }))
+      fireEvent.change(document.querySelector('.workspace-transfer-sheet input[type="file"]')!, { target: { files: [{ text: async () => text }] } })
+    }
+    await restore([inAccount])
+    expect(await screen.findByText('Sign in first, then restore this file.')).toBeTruthy()
+    await restore([inAccount, own])
+    expect(await screen.findByText('Workspace restored: 1 project and your learning progress were added. 1 project belongs to an account. Sign in and restore this file again to add it.')).toBeTruthy()
+    expect(storedLibrary().projects.map(({ title }) => title)).toContain('Lists')
+    expect(storedLibrary().projects.map(({ title }) => title)).not.toContain('Loops')
   })
 
   it('restores a backed-up lesson project with its Back to your lesson link', async () => {
@@ -1924,6 +1947,32 @@ describe('App language guide practice projects', () => {
       expect(localStorage.getItem(`${STORAGE_KEY}:1`) ?? '').not.toContain('Lesson one')
     })
 
+    it('lets a signed-in student change and save a copy from an older link that names its maker', async () => {
+      const made = { ...createProject('python', 'From a classmate'), owner: { id: 2, fullName: 'Demo Maker' } }
+      const oldLink = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(made))))
+      const create = vi.spyOn(api, 'createProject').mockResolvedValue({ data: null, error: 'Service unavailable' } as never)
+      window.history.replaceState(null, '', `/#project=${encodeURIComponent(oldLink)}`)
+      authHarness.value = student(1)
+      render(<App />)
+      await waitFor(() => expect(create).toHaveBeenCalled(), { timeout: 4000 })
+      expect(create.mock.calls[0][0]).toMatchObject({ title: 'From a classmate', files: made.files })
+      expect(document.body.textContent).not.toContain('Demo Maker')
+      expect(everywhere()).not.toContain('Demo Maker')
+    })
+
+    it("saves a classmate's exported class project as the student's own, outside the class", async () => {
+      const made = { ...createProject('python', 'From a classmate'), owner: { id: 2, fullName: 'Demo Maker' }, organizationId: '9', organization: { id: 9, name: 'Demo Class', slug: 'demo-class' }, visibility: 'organization' }
+      const create = vi.spyOn(api, 'createProject').mockResolvedValue({ data: null, error: 'Service unavailable' } as never)
+      authHarness.value = student(1)
+      render(<App />)
+      await act(async () => {})
+      await importFile(userEvent.setup(), made)
+      const sent = () => create.mock.calls.map(([project]) => project).find(({ title }) => title === 'From a classmate')
+      await waitFor(() => expect(sent()).toBeTruthy(), { timeout: 4000 })
+      expect(sent()).toMatchObject({ files: made.files, organizationId: null, visibility: 'private' })
+      expect(everywhere()).not.toContain('Demo Class')
+    })
+
     it('leaves nothing of a visitor with the student whose list showed, when a letter comes in the same moment as the answer', async () => {
       const theirs = inCloud('11', 1, 'Private loops')
       localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: fingerprint(theirs) } }))
@@ -2869,6 +2918,92 @@ describe('App language guide practice projects', () => {
     expect(storedLibrary().projects.some((candidate) => candidate.id === '44')).toBe(true)
   })
 
+  it('opens an imported project among the personal ones, also from an archived classroom, and saves it', async () => {
+    const user = userEvent.setup()
+    const organization = { id: 20, name: 'Period 1', slug: 'period-1', role: 'student' as const, archived_at: '2026-12-01T00:00:00Z' }
+    authHarness.value = {
+      isSignedIn: true,
+      isLoading: false,
+      user: { id: 7, email: 'student@example.com', first_name: 'Student', last_name: 'One', full_name: 'Student One', role: 'user' },
+      organizations: [organization],
+      syncSession: vi.fn(),
+      cloudAuth: TEST_CLOUD_AUTH,
+    }
+    const inClass = { ...createProject('ruby', 'Class loops'), id: '42', organizationId: '20', organization, owner: { id: 7, fullName: 'Student One' }, lockVersion: 0 }
+    vi.spyOn(api, 'getProjects').mockResolvedValue({ data: [inClass], error: null })
+    const create = vi.spyOn(api, 'createProject').mockReturnValue(new Promise(() => {}))
+    render(<App />)
+    await user.selectOptions(within(await openSettings(user)).getByLabelText('Switch workspace'), '20')
+    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Class loops'))
+    expect(screen.getByLabelText('Project name')).toHaveProperty('disabled', true)
+
+    await importFile(user, createProject('python', 'From a classmate'))
+    expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('From a classmate')
+    expect(screen.getByLabelText('Project name')).toHaveProperty('disabled', false)
+    expect(document.querySelector('.sidebar-content')?.textContent).toContain('From a classmate')
+    await waitFor(() => expect(create.mock.calls.map(([{ title, organizationId }]) => [title, organizationId])).toContainEqual(['From a classmate', null]), { timeout: 4_000 })
+  })
+
+  describe('in a classroom', () => {
+    const organization = { id: 20, name: 'Period 1', slug: 'period-1', role: 'student' as const }
+    const owner = { id: 7, fullName: 'Student One' }
+    const saved = (id: string, title: string, organizationId: string | null) => ({ ...createProject('ruby', title), id, organizationId, organization: organizationId ? organization : null, owner, lockVersion: 0 })
+    const openName = () => screen.getByLabelText<HTMLInputElement>('Project name').value
+    beforeEach(() => {
+      authHarness.value = {
+        isSignedIn: true,
+        isLoading: false,
+        user: { id: 7, email: 'student@example.com', first_name: 'Student', last_name: 'One', full_name: 'Student One', role: 'user' },
+        organizations: [organization],
+        syncSession: vi.fn(),
+        cloudAuth: TEST_CLOUD_AUTH,
+      }
+      vi.spyOn(api, 'createProject').mockReturnValue(new Promise(() => {}))
+      vi.spyOn(api, 'getCheckpoints').mockResolvedValue({ data: [], error: null })
+    })
+
+    it.each([['some', [saved('41', 'My loops', null)]], ['no', []]])('keeps what it says about an import when %s personal projects load after it', async (_name, personal) => {
+      const user = userEvent.setup()
+      const getProjects = vi.spyOn(api, 'getProjects').mockImplementation(async (id) => ({ data: id ? [saved('42', 'Class loops', '20')] : personal, error: null }))
+      render(<App />)
+      await user.selectOptions(within(await openSettings(user)).getByLabelText('Switch workspace'), '20')
+      await waitFor(() => expect(document.querySelector('.sidebar-content')?.textContent).toContain('Class loops'))
+      getProjects.mockClear()
+      await importFile(user, createProject('python', 'From a file'))
+      await waitFor(() => expect(getProjects.mock.calls.map(([id]) => id ?? null)).toContain(null))
+      await act(async () => {})
+      expect(document.querySelector('.toast')?.textContent).toMatch(/import/i)
+    })
+
+    it('ignores the projects of a classroom that was left before they came', async () => {
+      const user = userEvent.setup()
+      let answer!: () => void
+      vi.spyOn(api, 'getProjects').mockImplementation((id) => id
+        ? new Promise((resolve) => { answer = () => resolve({ data: [], error: null }) })
+        : Promise.resolve({ data: [], error: null }))
+      render(<App />)
+      await user.selectOptions(within(await openSettings(user)).getByLabelText('Switch workspace'), '20')
+      await waitFor(() => expect(answer).toBeTruthy())
+      await importFile(user, createProject('python', 'From a file'))
+      await act(async () => answer())
+      expect(openName()).toBe('From a file')
+      expect(storedLibrary().projects.map(({ title }) => title)).not.toContain('Period 1 Ruby Playground')
+    })
+
+    it('opens a project of the open workspace after a restore, not one of a classroom', async () => {
+      const user = userEvent.setup()
+      vi.spyOn(api, 'getProjects').mockResolvedValue({ data: [], error: null })
+      render(<App />)
+      await openSettings(user)
+      const text = JSON.stringify({ format: 'hafa-code-workspace', version: 1, data: { library: { activeProjectId: '42', projects: [saved('42', 'Class loops', '20'), saved('41', 'My loops', null)] } } })
+      await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Workspace backup' }))
+      fireEvent.change(document.querySelector('.workspace-transfer-sheet input[type="file"]')!, { target: { files: [{ text: async () => text }] } })
+      expect(await screen.findByText(/Workspace restored: 2 projects/)).toBeTruthy()
+      expect(openName()).toBe('My loops')
+      expect(document.querySelector('.sidebar-content')?.textContent).toContain('My loops')
+    })
+  })
+
   it('keeps student source out of teacher workspace storage until a review is opened', async () => {
     const user = userEvent.setup()
     const organization = { id: 20, name: 'Robotics', slug: 'robotics', role: 'instructor' as const }
@@ -2917,7 +3052,7 @@ describe('App language guide practice projects', () => {
     }
     const getProjects = vi.spyOn(api, 'getProjects').mockResolvedValue({ data: [], error: null })
     vi.spyOn(api, 'getOrgMembers').mockResolvedValue({ data: [student], error: null })
-    vi.spyOn(api, 'getOrgInvitations').mockResolvedValue({ data: [], error: null })
+    vi.spyOn(api, 'getOrgInvitations').mockResolvedValue({ data: { emailAvailable: false, invitations: [] }, error: null })
     vi.spyOn(api, 'getOrganizationProjects').mockResolvedValue({ data: [summary], error: null })
     const getProject = vi.spyOn(api, 'getProject').mockResolvedValue({ data: reviewedProject, error: null })
     vi.spyOn(api, 'getProjectComments').mockResolvedValue({ data: { comments: [], unread_count: 0 }, error: null })
@@ -2940,6 +3075,147 @@ describe('App language guide practice projects', () => {
     expect(within(actions).getByRole('button', { name: 'Delete' })).toHaveProperty('disabled', true)
     expect(within(actions).getByRole('button', { name: 'Duplicate' })).toHaveProperty('disabled', false)
     expect(Object.values({ ...localStorage }).join()).not.toContain('student secret')
+
+    // An imported project closes the review and opens as the teacher's own.
+    vi.spyOn(api, 'createProject').mockReturnValue(new Promise(() => {}))
+    await importFile(user, createProject('python', 'My example'))
+    expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('My example')
+    expect(Object.values({ ...localStorage }).join()).not.toContain('student secret')
+  })
+
+  describe('inviting a class', () => {
+    const organization = { id: 20, name: 'Period 1', slug: 'period-1', role: 'owner' as const }
+    const otherClass = { id: 30, name: 'Period 2', slug: 'period-2', role: 'owner' as const }
+    const invited = (id: number, delivery_status: 'pending' | 'sent' | 'failed') =>
+      ({ id, token: `token-${id}`, email: `student${id}@example.test`, role: 'student' as const, invitation_url: `https://example.test/#invite=token-${id}`, delivery_status, expires_at: '2027-02-01T00:00:00Z' })
+
+    const openInvitations = async (user: ReturnType<typeof userEvent.setup>, emailAvailable: boolean, invitations = [invited(1, 'pending')]) => {
+      authHarness.value = {
+        isSignedIn: true,
+        isLoading: false,
+        user: { id: 7, email: 'teacher@example.com', first_name: 'Tess', last_name: 'Teacher', full_name: 'Tess Teacher', role: 'user' },
+        organizations: [organization, otherClass],
+        syncSession: vi.fn(),
+        cloudAuth: TEST_CLOUD_AUTH,
+      }
+      vi.spyOn(api, 'getProjects').mockResolvedValue({ data: [], error: null })
+      vi.spyOn(api, 'getOrgMembers').mockResolvedValue({ data: [], error: null })
+      vi.spyOn(api, 'getOrganizationProjects').mockResolvedValue({ data: [], error: null })
+      vi.spyOn(api, 'getOrgInvitations').mockImplementation(async (id) => ({ data: { emailAvailable, invitations: id === '20' ? invitations : [] }, error: null }))
+      render(<App />)
+      return openClass(user, '20')
+    }
+
+    const openClass = async (user: ReturnType<typeof userEvent.setup>, id: string) => {
+      await user.selectOptions(within(await openSettings(user)).getByLabelText('Switch workspace'), id)
+      await user.click(await screen.findByRole('button', { name: 'Classroom' }))
+      await user.click(await screen.findByRole('tab', { name: 'Invitations' }))
+      return document.getElementById('classroom-invitations-panel')!
+    }
+
+    it('promises no email when the server can send none, and has every link', async () => {
+      const user = userEvent.setup()
+      const panel = await openInvitations(user, false, Array.from({ length: 9 }, (_, index) => invited(index + 1, 'pending')))
+      expect(within(panel).getByRole('button', { name: 'Create link' })).toBeTruthy()
+      expect(panel.textContent).toContain('Copy it and send it to them yourself.')
+      expect(panel.textContent).not.toMatch(/emails each|send invite|resend/i)
+      expect(within(panel).getAllByRole('button', { name: /^Copy link for student\d@example\.test$/ })).toHaveLength(9)
+      expect(within(panel).getByRole('button', { name: 'Revoke invitation for student9@example.test' })).toBeTruthy()
+
+      await user.click(within(panel).getByLabelText('Student emails'))
+      await user.paste('a@example.test b@example.test')
+      expect(within(panel).getByRole('button', { name: 'Create links' })).toBeTruthy()
+    })
+
+    it('sends once, also when clicked twice, and says what became of the email', async () => {
+      const user = userEvent.setup()
+      const panel = await openInvitations(user, true)
+      let answer!: (value: Awaited<ReturnType<typeof api.createOrgInvitation>>) => void
+      const create = vi.spyOn(api, 'createOrgInvitation').mockReturnValue(new Promise((resolve) => { answer = resolve }))
+      await user.click(within(panel).getByLabelText('Student emails'))
+      await user.paste('student2@example.test')
+      await user.dblClick(within(panel).getByRole('button', { name: 'Send invite' }))
+      expect(within(panel).getByRole('button', { name: 'Sending…' })).toHaveProperty('disabled', true)
+      expect(create).toHaveBeenCalledOnce()
+
+      await act(async () => answer({ data: invited(2, 'failed'), error: null }))
+      expect(await screen.findByText(/^The email could not be sent\. The link/)).toBeTruthy()
+      expect(within(panel).getByText('student · not sent')).toBeTruthy()
+      expect(within(panel).getByRole('button', { name: 'Send invite' })).toHaveProperty('disabled', false)
+
+      vi.spyOn(api, 'resendOrgInvitation').mockResolvedValue({ data: invited(2, 'sent'), error: null })
+      await user.click(within(panel).getByRole('button', { name: 'Resend to student2@example.test' }))
+      expect(await screen.findByText('Invitation sent. The link is in the classroom panel too.')).toBeTruthy()
+      expect(within(panel).getByText('student · sent')).toBeTruthy()
+    })
+
+    it.each(['one', 'several', 'resend', 'revoke'] as const)('keeps a late answer (%s) out of another class', async (kind) => {
+      const user = userEvent.setup()
+      const copied = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: copied }, configurable: true })
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      let answer!: () => void
+      const late = <T,>(value: T) => new Promise<T>((resolve) => { answer = () => resolve(value) })
+      vi.spyOn(api, 'createOrgInvitation').mockReturnValue(late({ data: invited(2, 'sent'), error: null }))
+      const panel = await openInvitations(user, true)
+      if (kind === 'several') vi.spyOn(api, 'createOrgInvitations').mockReturnValue(late({ data: { invitations: [invited(2, 'sent'), invited(3, 'sent')], errors: [] }, error: null }))
+      if (kind === 'resend') vi.spyOn(api, 'resendOrgInvitation').mockReturnValue(late({ data: invited(1, 'sent'), error: null }))
+      if (kind === 'revoke') vi.spyOn(api, 'deleteOrgInvitation').mockReturnValue(late({ data: null, error: null, status: 204 }))
+      if (kind === 'one' || kind === 'several') {
+        await user.click(within(panel).getByLabelText('Student emails'))
+        await user.paste(kind === 'one' ? 'student2@example.test' : 'student2@example.test student3@example.test')
+        await user.click(within(panel).getByRole('button', { name: /^Send invites?$/ }))
+      } else {
+        await user.click(within(panel).getByRole('button', { name: kind === 'resend' ? 'Resend to student1@example.test' : 'Revoke invitation for student1@example.test' }))
+      }
+
+      const other = await openClass(user, '30')
+      await act(async () => answer())
+      expect(await screen.findByText(kind === 'revoke' ? 'Invitation revoked.' : 'Your invitations for Period 1 are done. Open that classroom to see them.')).toBeTruthy()
+      expect(within(other).queryByText(/student\d@example\.test/)).toBeNull()
+      expect(within(other).queryByLabelText('Latest invite link')).toBeNull()
+      expect(within(other).getByLabelText('Student emails')).toHaveProperty('value', '')
+      expect(within(other).getByRole('button', { name: 'Send invite' })).toHaveProperty('disabled', false)
+      expect(copied).not.toHaveBeenCalled()
+    })
+
+    it('keeps a late list out of another class', async () => {
+      const user = userEvent.setup()
+      await openInvitations(user, true, [])
+      let answer!: () => void
+      vi.spyOn(api, 'getOrgInvitations').mockImplementation((id) => id === '30'
+        ? new Promise((resolve) => { answer = () => resolve({ data: { emailAvailable: true, invitations: [invited(7, 'sent')] }, error: null }) })
+        : Promise.resolve({ data: { emailAvailable: true, invitations: [] }, error: null }))
+      await openClass(user, '30')
+      const panel = await openClass(user, '20')
+      await act(async () => answer())
+      expect(within(panel).queryByText('student7@example.test')).toBeNull()
+    })
+
+    it('sends nothing before it knows whether the server can send email', async () => {
+      const user = userEvent.setup()
+      const answers: Array<(value: Awaited<ReturnType<typeof api.getOrgInvitations>>) => void> = []
+      const create = vi.spyOn(api, 'createOrgInvitation')
+      const ready = openInvitations(user, true)
+      vi.spyOn(api, 'getOrgInvitations').mockImplementation(() => new Promise((resolve) => { answers.push(resolve) }))
+      const panel = await ready
+      await user.click(within(panel).getByLabelText('Student emails'))
+      await user.paste('student2@example.test')
+      expect(within(panel).getByRole('button', { name: 'Loading…' })).toHaveProperty('disabled', true)
+      expect(panel.textContent).not.toMatch(/create link|send it to them yourself|emails each/i)
+
+      await act(async () => answers.at(-1)!({ data: null, error: 'Server error' }))
+      expect(within(panel).getByRole('alert').textContent).toContain("Couldn't load the invitations.")
+      expect(within(panel).getByRole('button', { name: 'Invite' })).toHaveProperty('disabled', true)
+      fireEvent.submit(panel.querySelector('form')!)
+      expect(create).not.toHaveBeenCalled()
+
+      await user.click(within(panel).getByRole('button', { name: 'Try again' }))
+      expect(within(panel).queryByRole('alert')).toBeNull()
+      await act(async () => answers.at(-1)!({ data: { emailAvailable: true, invitations: [] }, error: null }))
+      expect(within(panel).getByRole('button', { name: 'Send invite' })).toHaveProperty('disabled', false)
+      expect(within(panel).getByLabelText('Student emails')).toHaveProperty('value', 'student2@example.test')
+    })
   })
 
   describe('pilot learner trust', () => {

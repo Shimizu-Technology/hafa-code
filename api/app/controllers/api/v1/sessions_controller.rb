@@ -8,6 +8,7 @@ module Api
           user: user_json(current_user),
           organizations: current_user.organizations.includes(:organization_memberships).order(:name).map { |organization| organization_json(organization) }
         }
+        ExpiredData.clean_up_daily
       end
 
       private

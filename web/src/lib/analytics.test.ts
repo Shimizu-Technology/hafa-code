@@ -15,18 +15,27 @@ describe('Håfa Code analytics', () => {
     initMock.mockClear()
   })
 
-  it('redacts sensitive query params, strips #invite fragments, and preserves unrelated params', async () => {
+  it('keeps only the listed query params and strips fragments', async () => {
     const { sanitizeAnalyticsUrl } = await import('./analytics.ts')
 
     expect(
       sanitizeAnalyticsUrl('https://code.shimizu-technology.com/?email=learner@example.test&lang=python#invite=SECRET_TOKEN'),
-    ).toBe('https://code.shimizu-technology.com/?email=%5BREDACTED%5D&lang=python')
+    ).toBe('https://code.shimizu-technology.com/?lang=python')
 
-    expect(sanitizeAnalyticsUrl('/?invitation_token=abc&tab=lab#invite=tok')).toBe(
-      '/?invitation_token=%5BREDACTED%5D&tab=lab',
-    )
+    expect(sanitizeAnalyticsUrl('/?share=abc&invite=abc&project=abc&__clerk_ticket=abc&about&utm_source=class#invite=tok')).toBe('/?about=&utm_source=class')
+
+    expect(sanitizeAnalyticsUrl('https://hafa-code.onrender.com/api/v1/shares/SECRET_TOKEN')).toBe('https://hafa-code.onrender.com/api/v1/shares/[REDACTED]')
+    expect(sanitizeAnalyticsUrl('/api/v1/invitations/SECRET_TOKEN/accept')).toBe('/api/v1/invitations/[REDACTED]/accept')
 
     expect(sanitizeAnalyticsUrl('http://[::1')).toBe('http://[::1')
+    expect(sanitizeAnalyticsUrl('http://[::1/api/v1/shares/SECRET_TOKEN?email=a#invite=tok')).toBe('http://[::1/api/v1/shares/[REDACTED]')
+  })
+
+  it('cleans the paths that PostHog sends next to the addresses', async () => {
+    const { sanitizeAnalyticsEvent } = await import('./analytics.ts')
+    const paths = ['$pathname', '$prev_pageview_pathname', '$session_entry_pathname', '$initial_pathname']
+    const sent = sanitizeAnalyticsEvent({ uuid: '1', event: '$pageview', properties: Object.fromEntries(paths.map((key) => [key, '/invitations/SECRET_TOKEN'])) })
+    expect(sent?.properties).toEqual(Object.fromEntries(paths.map((key) => [key, '/invitations/[REDACTED]'])))
   })
 
   it('sanitizes top-level URL properties, nested replay metadata, and network requests', async () => {
@@ -54,12 +63,12 @@ describe('Håfa Code analytics', () => {
       },
     })
 
-    expect(sanitized?.properties.$current_url).toBe('https://code.shimizu-technology.com/?email=%5BREDACTED%5D')
+    expect(sanitized?.properties.$current_url).toBe('https://code.shimizu-technology.com/')
     expect(sanitized?.properties.lang).toBe('python')
     expect(sanitized?.properties.$snapshot_data).toEqual([
       {
         type: 4,
-        data: { href: 'https://code.shimizu-technology.com/?email=%5BREDACTED%5D' },
+        data: { href: 'https://code.shimizu-technology.com/' },
       },
     ])
 
@@ -68,8 +77,15 @@ describe('Håfa Code analytics', () => {
         name: 'https://code.shimizu-technology.com/?email=learner@example.test#invite=tok',
       }),
     ).toEqual({
-      name: 'https://code.shimizu-technology.com/?email=%5BREDACTED%5D',
+      name: 'https://code.shimizu-technology.com/',
     })
+  })
+
+  it('sends page views, clicks and recordings, and drops every other event', async () => {
+    const { sanitizeAnalyticsEvent } = await import('./analytics.ts')
+    const kept = (event: string) => sanitizeAnalyticsEvent({ uuid: '1', event, properties: {} }) !== null
+    expect(['$pageview', '$pageleave', '$autocapture', '$snapshot'].map(kept)).toEqual([true, true, true, true])
+    expect(['$web_vitals', '$$heatmap', '$dead_click', '$rageclick', '$exception', 'survey shown', 'anything new'].some(kept)).toBe(false)
   })
 
   it('redacts hand-off addresses in captured events and keeps Dates and other non-plain objects as they are', async () => {
@@ -78,7 +94,7 @@ describe('Håfa Code analytics', () => {
     const tags = new Set(['a'])
     const sanitized = sanitizeAnalyticsEvent({
       uuid: 'u',
-      event: 'custom',
+      event: '$pageview',
       properties: {
         when,
         tags,
@@ -115,11 +131,12 @@ describe('Håfa Code analytics', () => {
           recordBody: false,
           recordHeaders: false,
         }),
+        enable_recording_console_log: false,
+        mask_all_text: true,
+        mask_all_element_attributes: true,
       }),
     )
 
-    expect(REPLAY_MASK_TEXT_SELECTOR).toContain('.monaco-editor')
-    expect(REPLAY_MASK_TEXT_SELECTOR).toContain(`.${REPLAY_MASK_OUTPUT_CLASS}`)
     expect(POSTHOG_NO_CAPTURE_CLASS).toBe('ph-no-capture')
 
     const editorEl = document.createElement('div')
@@ -128,6 +145,24 @@ describe('Håfa Code analytics', () => {
     outputEl.className = `terminal ${REPLAY_MASK_OUTPUT_CLASS} ${POSTHOG_NO_CAPTURE_CLASS}`
     expect(editorEl.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
     expect(outputEl.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+  })
+
+  it('records no names: not in the text on the page, and not in what buttons are called', async () => {
+    vi.stubEnv('VITE_PUBLIC_POSTHOG_KEY', 'phc_valid_key')
+    vi.stubEnv('PROD', true)
+
+    const { loadPostHog, REPLAY_MASK_TEXT_SELECTOR } = await import('./analytics.ts')
+    await loadPostHog()
+
+    const student = document.createElement('option')
+    expect(student.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+    const { maskAttributeFn } = initMock.mock.calls[0][1].session_recording
+    expect(maskAttributeFn('aria-label', 'Role for Demo Student')).toBe('*********************')
+    expect(maskAttributeFn('data-anything-new', 'Demo Student')).toBe('************')
+    expect(maskAttributeFn('rr_src', '/a?b')).toBe('****')
+    expect(maskAttributeFn('rr_width', '20px')).toBe('20px')
+    expect(maskAttributeFn('class', 'project-card active')).toBe('project-card active')
+    expect(maskAttributeFn('viewBox', '0 0 24 24')).toBe('0 0 24 24')
   })
 
   it('skips loading when key is missing, placeholder, or in dev without opt-in', async () => {

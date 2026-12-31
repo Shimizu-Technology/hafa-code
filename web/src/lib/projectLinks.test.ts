@@ -45,6 +45,26 @@ describe('share links', () => {
     expect(decodeSharedProject(legacy.replace(/\+/g, ' ')).files).toEqual(project.files)
     expect(decodeSharedProject(legacy.replace(/=+$/, '')).files).toEqual(project.files)
   })
+
+  test('hold only what the copy needs to open: nothing about the maker, the account or the class', () => {
+    const project = {
+      ...pythonProject('Lab one', 'print(1)\n'),
+      id: '4821',
+      visibility: 'unlisted' as const,
+      owner: { id: 77, fullName: 'Demo Student' },
+      organization: { id: 9, name: 'Demo Class', slug: 'demo-class' },
+      lockVersion: 12,
+    }
+    const encoded = encodeProjectForShare(project)
+    const inside = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(encoded.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0))))
+    expect(inside).toEqual({ title: 'Lab one', kind: 'python', entryPath: 'main.py', files: project.files })
+
+    // A link made before this change still opens, and what is passed on from there no longer has the name.
+    const { library } = visit(`/#project=${encodeURIComponent(legacyEncode(project))}`)
+    expect(library.projects).toHaveLength(1)
+    expect(library.projects[0]).toMatchObject({ title: 'Lab one', kind: 'python', entryPath: 'main.py', files: project.files })
+    expect(encodeProjectForShare(library.projects[0])).toBe(encoded)
+  })
 })
 
 describe('imports and project names', () => {

@@ -24,6 +24,7 @@ import {
   lessonLinksForProjects,
   loadLessonLinks,
   normalizeLessonLinks,
+  replaceLessonProjectId,
   resetLessonLinksCache,
   type LessonLinks,
 } from './lessonLinks'
@@ -61,6 +62,8 @@ export interface WorkspaceBackup {
 
 type WorkspaceBackupInput = {
   library: ProjectLibrary
+  /** Whose workspace is open; null when nobody is signed in. */
+  account?: number | null
   theme: ThemePreference
   colorMode: ColorModePreference
 }
@@ -73,9 +76,21 @@ function normalizeColorMode(value: unknown): ColorModePreference {
   return value === 'colorblind' ? 'colorblind' : 'default'
 }
 
-export function createWorkspaceBackup({ library, theme, colorMode }: WorkspaceBackupInput): WorkspaceBackup {
-  const normalizedLibrary = normalizeProjectLibrary(library)
-  if (!normalizedLibrary) throw new Error('There are no valid projects to back up.')
+/**
+ * An open class puts classmates' projects in the list, and older backups took them along. Only a person's own belong in
+ * a backup. With nobody signed in, those are the projects without an owner: whose the others are would be a guess.
+ * Names stay out. The owner's and the class's numbers stay: they put a project back into its account and its class.
+ */
+function ownProjects(library: ProjectLibrary, account: number | null) {
+  const projects = library.projects
+    .filter(({ owner }) => !owner || owner.id === account)
+    .map((project) => ({ ...project, owner: project.owner && { id: project.owner.id, fullName: '' }, organization: null }))
+  return { library: normalizeProjectLibrary({ ...library, projects }), leftOut: library.projects.length - projects.length }
+}
+
+export function createWorkspaceBackup({ library, account = null, theme, colorMode }: WorkspaceBackupInput): WorkspaceBackup {
+  const normalizedLibrary = ownProjects(library, account).library
+  if (!normalizedLibrary) throw new Error('There are no projects of yours to back up.')
 
   // Only what belongs to the projects on screen. Storage can hold checkpoints of other ones.
   const ids = new Set(normalizedLibrary.projects.map((project) => project.id))
@@ -112,7 +127,8 @@ export function downloadWorkspaceBackup(backup: WorkspaceBackup) {
   URL.revokeObjectURL(url)
 }
 
-export function parseWorkspaceBackup(raw: string): WorkspaceBackup {
+/** `leftOut` counts the projects in the file that belong to another account, or to any account while nobody is signed in. */
+export function parseWorkspaceBackup(raw: string, account: number | null = null): WorkspaceBackup & { leftOut: number } {
   let candidate: unknown
   try {
     candidate = JSON.parse(raw)
@@ -130,27 +146,53 @@ export function parseWorkspaceBackup(raw: string): WorkspaceBackup {
   }
 
   const data = value.data as Record<string, unknown> | undefined
-  const library = normalizeProjectLibrary((data?.library ?? null) as ProjectLibrary | null)
-  if (!library) throw new Error('That backup does not contain any valid projects.')
+  const everything = normalizeProjectLibrary((data?.library ?? null) as ProjectLibrary | null)
+  if (!everything) throw new Error('That backup does not contain any valid projects.')
+  const { library, leftOut } = ownProjects(everything, account)
+  if (!library) throw new Error(account === null ? 'Sign in first, then restore this file.' : 'Could not restore that backup: its projects belong to another account.')
+  const ids = new Set(library.projects.map(({ id }) => id))
+  const ofThese = <T,>(records: Record<string, T>) => Object.fromEntries(Object.entries(records).filter(([id]) => ids.has(id)))
+  const progress = normalizePracticeProgress(data?.practiceProgress as Partial<PracticeProgress> | null)
 
   const preferences = (data?.preferences ?? {}) as Record<string, unknown>
   return {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
+    leftOut,
     exportedAt: typeof value.exportedAt === 'string' ? value.exportedAt : new Date().toISOString(),
     data: {
       library,
-      checkpoints: normalizeCheckpointLibrary(data?.checkpoints),
-      practiceProgress: normalizePracticeProgress(data?.practiceProgress as Partial<PracticeProgress> | null),
+      checkpoints: ofThese(normalizeCheckpointLibrary(data?.checkpoints)),
+      practiceProgress: { ...progress, projectChallenges: ofThese(progress.projectChallenges) },
       // The same allowlist as links and storage: a hand-edited backup cannot add a bad return link.
       lessonLinks: data?.lessonLinks === undefined
         ? emptyLessonLinks()
-        : lessonLinksForProjects(normalizeLessonLinks(data.lessonLinks), library.projects.map((project) => project.id)),
+        : lessonLinksForProjects(normalizeLessonLinks(data.lessonLinks), ids),
       preferences: {
         theme: normalizeTheme(preferences.theme),
         colorMode: normalizeColorMode(preferences.colorMode),
       },
     },
+  }
+}
+
+/**
+ * Work that was saved to the account since the backup has a number there now. A project with the same text takes that
+ * number, with its checkpoints, exercise and lesson, so that it comes back only once.
+ */
+export function withAccountNumbers(data: WorkspaceBackup['data'], current: ProjectLibrary, removals: Removals): WorkspaceBackup['data'] {
+  const here = new Map(current.projects.map((project) => [project.id, project]))
+  const saved = new Map(data.library.projects.flatMap((project) => {
+    const inAccount = here.has(project.id) ? undefined : here.get(removals[project.id]?.movedTo ?? '')
+    return inAccount && inAccount.title === project.title && sameProjectContent(inAccount, project) ? [[project.id, inAccount]] : []
+  }))
+  const idNow = (id: string) => saved.get(id)?.id ?? id
+  return {
+    ...data,
+    library: normalizeProjectLibrary({ activeProjectId: idNow(data.library.activeProjectId), projects: data.library.projects.map((project) => saved.get(project.id) ?? project) })!,
+    checkpoints: Object.entries(data.checkpoints).reduce<CheckpointLibrary>((all, [id, checkpoints]) => mergeCheckpointLibraries(all, { [idNow(id)]: checkpoints }), {}),
+    practiceProgress: { ...data.practiceProgress, projectChallenges: Object.fromEntries(Object.entries(data.practiceProgress.projectChallenges).map(([id, challenge]) => [idNow(id), challenge])) },
+    lessonLinks: [...saved].reduce((links, [id, project]) => replaceLessonProjectId(links, id, project.id), data.lessonLinks),
   }
 }
 

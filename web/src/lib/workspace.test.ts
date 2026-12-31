@@ -8,6 +8,7 @@ import {
   mergeCloudAndLocalProjects,
   projectSourceBytes,
   projectSourceUsage,
+  writeClipboardText,
 } from './workspace'
 
 function project(id: string, updatedAt: string, organizationId: string | null = '10'): SavedProject {
@@ -201,5 +202,20 @@ describe('project source usage', () => {
     expect(formatSourceBytes(1_001)).toBe('2 KB')
     expect(formatSourceBytes(1_000_000)).toBe('1.00 MB')
     expect(formatSourceBytes(PROJECT_SOURCE_LIMIT_BYTES)).toBe('2.00 MB')
+  })
+})
+
+describe('copying', () => {
+  test('counts as not copied when the browser never answers', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('navigator', { clipboard: { writeText: () => new Promise(() => {}) } })
+    try {
+      const copied = writeClipboardText('puts 1')
+      await vi.advanceTimersByTimeAsync(3000)
+      await expect(Promise.race([copied, Promise.resolve('no answer yet')])).resolves.toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
   })
 })

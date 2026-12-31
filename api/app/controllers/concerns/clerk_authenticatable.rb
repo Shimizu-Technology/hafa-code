@@ -3,7 +3,8 @@ module ClerkAuthenticatable
 
   private
 
-  def authenticate_user!
+  # `fresh` asks Clerk for the address as it is now, for a request that gives something to whoever has it.
+  def authenticate_user!(fresh: false)
     header = request.headers["Authorization"]
     unless header.present?
       render_unauthorized("Missing authorization header")
@@ -21,7 +22,8 @@ module ClerkAuthenticatable
       clerk_id: decoded["sub"],
       email: (decoded["email"] if ClerkAuth.test_token?(token)),
       first_name: decoded["first_name"],
-      last_name: decoded["last_name"]
+      last_name: decoded["last_name"],
+      fresh: fresh
     )
 
     return if @current_user
@@ -41,14 +43,14 @@ module ClerkAuthenticatable
 
   # `email` is a verified address or nil. Only a verified one says whose account this is, or what it may do.
   # It never comes from a real token, which can't say whether the address in it is the one that was verified.
-  def find_or_create_user(clerk_id:, email:, first_name:, last_name:)
+  def find_or_create_user(clerk_id:, email:, first_name:, last_name:, fresh: false)
     return nil if clerk_id.blank?
 
     if email.blank? && ENV["CLERK_SECRET_KEY"].present?
-      clerk_profile = fetch_clerk_profile(clerk_id)
-      email = clerk_profile[:email]
-      first_name ||= clerk_profile[:first_name]
-      last_name ||= clerk_profile[:last_name]
+      profile = clerk_profile(clerk_id, fresh: fresh)
+      email = profile[:email]
+      first_name ||= profile[:first_name]
+      last_name ||= profile[:last_name]
     end
 
     @verified_email = email.presence
@@ -115,25 +117,15 @@ module ClerkAuthenticatable
     false
   end
 
-  def fetch_clerk_profile(clerk_id)
-    response = HTTParty.get(
-      "https://api.clerk.com/v1/users/#{clerk_id}",
-      headers: { "Authorization" => "Bearer #{ENV.fetch('CLERK_SECRET_KEY')}" },
-      timeout: 5
-    )
-    return {} unless response.success?
+  # A kept answer only says who a person we know is. An address that gives an account, a class or a role is asked for now.
+  def clerk_profile(clerk_id, fresh:)
+    return ClerkProfiles.ask_alone(clerk_id) if fresh
 
-    clerk_user = response.parsed_response
-    verified = (clerk_user["email_addresses"] || []).select { |entry| entry["email_address"].present? && entry.dig("verification", "status") == "verified" }
-    primary_email = verified.find { |entry| entry["id"] == clerk_user["primary_email_address_id"] }
-    {
-      email: (primary_email || verified.first)&.dig("email_address"),
-      first_name: clerk_user["first_name"],
-      last_name: clerk_user["last_name"]
-    }
-  rescue => e
-    Rails.logger.warn("Clerk API lookup failed: #{e.class}")
-    {}
+    known = User.find_by(clerk_id: clerk_id)
+    kept = ClerkProfiles.kept(clerk_id) if known
+    return kept if kept && (known.admin? || !owner_admin_email?(kept[:email]))
+
+    ClerkProfiles.ask(clerk_id, wait: known.nil?)
   end
 
   def owner_admin_email?(email)

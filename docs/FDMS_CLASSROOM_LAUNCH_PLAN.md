@@ -20,7 +20,7 @@ The application already has a credible classroom foundation:
 - Invitations, role management, project history, multi-file projects, sharing, archiving, and mobile layouts already exist.
 - The current lint, TypeScript build, Rails tests, RuboCop, and Brakeman checks pass.
 
-The current `main` branch includes durable per-project cloud sync, optimistic conflict protection, private feedback threads, class-preserving copies, bulk invitations, durable email jobs, classroom lifecycle/export/audit behavior, quotas and cleanup, accessibility fixes, safer sharing defaults, leaner PWA caching, active root-level CI, and clear dependency audits. Multi-role Rails integration tests and focused React tests cover the most important authorization, saving, feedback, invitation, lifecycle, and accessibility paths.
+The current `main` branch includes durable per-project cloud sync, optimistic conflict protection, private feedback threads, class-preserving copies, bulk invitations by email or link, classroom lifecycle/export/audit behavior, quotas and cleanup, accessibility fixes, safer sharing defaults, leaner PWA caching, active root-level CI, and clear dependency audits. Multi-role Rails integration tests and focused React tests cover the most important authorization, saving, feedback, invitation, lifecycle, and accessibility paths.
 
 The remaining launch gates are deployed-provider, school, and operating evidence rather than unimplemented classroom fundamentals:
 
@@ -373,7 +373,7 @@ This plan is a product and engineering checklist, not legal advice.
 - [x] Add paste-list or CSV invitations for 15–20 students.
 - [x] Prevent duplicate pending invitations for the same organization/email.
 - [x] Add optional allowed-domain enforcement.
-- [x] Move email delivery out of the request into a durable background job.
+- [x] Send invitation email within the teacher's request, with a time limit, and say what became of each one.
 - [x] Record provider message ID, delivery state, failure reason, sender, and timestamps.
 - [x] Keep resend and revoke controls.
 - [x] Stop returning the invitee email from the public invitation-token lookup unless the UI genuinely needs it.
