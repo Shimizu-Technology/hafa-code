@@ -4,6 +4,7 @@ import {
   PROJECT_LIBRARY_STORAGE_KEY,
   createLocalCheckpoint,
   createProject,
+  exportProject,
   loadCheckpointLibrary,
   parseImportedProject,
   projectExportFormat,
@@ -11,6 +12,7 @@ import {
   saveCheckpointLibrary,
   saveProjectLibrary,
 } from './projectStorage'
+import type { SavedProject } from './codeRunner'
 
 function storageThatThrows() {
   return {
@@ -92,5 +94,39 @@ describe('Go project portability', () => {
     const imported = parseImportedProject(JSON.stringify(multiFile))
     expect(imported).toMatchObject({ kind: 'go', entryPath: 'main.go' })
     expect(imported.files.map((file) => [file.path, file.language])).toEqual([['main.go', 'go'], ['helper.go', 'go']])
+  })
+
+  test('an exported file holds only the project, and an older one opens without its owner and class', async () => {
+    const project: SavedProject = {
+      ...createProject('go', 'Lab one'),
+      id: '4821',
+      files: [{ path: 'main.go', language: 'go', content: 'package main\n' }, { path: 'helper.go', language: 'go', content: 'package main\n' }],
+      visibility: 'organization',
+      organizationId: '9',
+      organization: { id: 9, name: 'Demo Class', slug: 'demo-class' },
+      owner: { id: 77, fullName: 'Demo Student' },
+      lockVersion: 12,
+    }
+    const onlyProject = { title: 'Lab one', kind: 'go', entryPath: 'main.go', files: project.files }
+    // A restored checkpoint from the account brings the server's own fields along.
+    project.files = project.files.map((file, position) => ({ ...file, position }))
+    let exported: Blob | undefined
+    Object.assign(URL, { createObjectURL: (blob: Blob) => { exported = blob; return 'blob:' }, revokeObjectURL: () => {} })
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    exportProject(project)
+    click.mockRestore()
+    const file = await new Promise<string>((resolve) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.readAsText(exported!)
+    })
+    expect(JSON.parse(file)).toEqual(onlyProject)
+
+    for (const saved of [file, JSON.stringify(project)]) {
+      const imported = parseImportedProject(saved)
+      expect(imported).toMatchObject({ ...onlyProject, visibility: 'private', organizationId: null, organization: null, owner: null })
+      expect(imported.lockVersion).toBeUndefined()
+      expect(imported.id).not.toBe('4821')
+    }
   })
 })

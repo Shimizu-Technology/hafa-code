@@ -239,7 +239,7 @@ export function projectSnapshot(project: SavedProject): ProjectSnapshot {
     title: project.title,
     kind: project.kind,
     entryPath: project.entryPath,
-    files: project.files.map((file) => ({ ...file })),
+    files: project.files.map(({ path, language, content }) => ({ path, language, content })),
   }
 }
 
@@ -427,19 +427,22 @@ export function exportProject(project: SavedProject) {
     downloadBlob(new Blob([project.files[0].content], { type: 'text/plain;charset=utf-8' }), format.fileName)
     return format
   }
-  downloadBlob(new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }), format.fileName)
+  downloadBlob(new Blob([JSON.stringify(projectSnapshot(project), null, 2)], { type: 'application/json' }), format.fileName)
   return format
 }
 
 export function parseImportedProject(raw: string): SavedProject {
   const parsed = JSON.parse(raw) as Partial<SavedProject>
   const now = new Date().toISOString()
+  // Only the project itself. Older links and files also name their maker and class, but the copy belongs to whoever opens it.
   const normalized = normalizeProject({
-    ...parsed,
+    title: parsed?.title,
+    kind: parsed?.kind,
+    entryPath: parsed?.entryPath,
+    files: parsed?.files,
     id: crypto.randomUUID(),
     createdAt: now,
     updatedAt: now,
-    archivedAt: null,
   })
 
   if (!normalized) {
@@ -449,9 +452,12 @@ export function parseImportedProject(raw: string): SavedProject {
   return normalized
 }
 
-/** URL-safe base64 (RFC 4648 §5) so `+`, `/`, and `=` never need escaping in a link. */
+/**
+ * Whoever gets the link can read all of it, so it holds only what the copy needs to open.
+ * URL-safe base64 (RFC 4648 §5) so `+`, `/`, and `=` never need escaping in a link.
+ */
 export function encodeProjectForShare(project: SavedProject) {
-  return encodeBase64Url(JSON.stringify({ ...project, archivedAt: null }))
+  return encodeBase64Url(JSON.stringify(projectSnapshot(project)))
 }
 
 /**

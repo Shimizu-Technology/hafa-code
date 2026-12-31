@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { starterProject } from './codeRunner'
-import { decodeSharedProject, encodeProjectForShare, saveCheckpointLibrary, type ProjectLibrary } from './projectStorage'
-import { savePracticeProgress } from './practiceProgress'
+import { decodeSharedProject, encodeProjectForShare, loadCheckpointLibrary, saveCheckpointLibrary, type ProjectLibrary } from './projectStorage'
+import type { SavedProject } from './projectTypes'
+import { loadPracticeProgress, savePracticeProgress } from './practiceProgress'
 import { emptyLessonLinks, LESSON_LINKS_STORAGE_KEY, loadLessonLinks, mergeLessonLinks, recordLessonLink, resetLessonLinksCache, saveLessonLinks } from './lessonLinks'
 import {
   createWorkspaceBackup,
@@ -188,6 +189,89 @@ describe('workspace backups', () => {
       theme: 'system',
       colorMode: 'default',
     })).toBe(true)
+  })
+})
+
+describe('whose work a backup holds', () => {
+  const inClass = { organizationId: '9', organization: { id: 9, name: 'Demo Class', slug: 'demo-class' }, visibility: 'organization' as const }
+  const made = (id: string, owner: { id: number; fullName: string } | null, rest: Partial<SavedProject> = {}): SavedProject => {
+    const project = starterProject('ruby')
+    return { ...project, id, title: `Project ${id}`, owner, lockVersion: 3, files: [{ ...project.files[0], content: `# text of ${id}` }], ...rest }
+  }
+  const me = { id: 7, fullName: 'Demo Student' }
+  const mate = { id: 8, fullName: 'Demo Classmate' }
+  const all: ProjectLibrary = { activeProjectId: '13', projects: [made('local', null), made('11', me), made('12', me, inClass), made('13', mate, inClass)] }
+  const settings = { theme: 'dark', colorMode: 'default' } as const
+
+  beforeEach(() => {
+    localStorage.clear()
+    resetLessonLinksCache()
+    const ids = all.projects.map(({ id }) => id)
+    saveCheckpointLibrary(Object.fromEntries(all.projects.map(({ id, title, kind, entryPath, files }) => [id, [{ id: `before ${id}`, title: `Before ${id}`, createdAt: '2026-09-04T00:00:00.000Z', snapshot: { title, kind, entryPath, files } }]])))
+    savePracticeProgress({ completedChallengeIds: [], projectChallenges: Object.fromEntries(ids.map((id) => [id, 'ruby-loops'])) })
+    saveLessonLinks(ids.reduce((links, id) => recordLessonLink(links, id, { returnTarget: { url: `https://learn.codeschoolofguam.com/lessons/${id}`, label: 'Lesson' }, starterKey: `csg:${id}` }), emptyLessonLinks()))
+  })
+
+  /** What the site wrote before it left anyone out. */
+  const olderBackup = (library: ProjectLibrary) => JSON.stringify({ format: 'hafa-code-workspace', version: 1, exportedAt: '2026-12-01T00:00:00.000Z', data: { library, checkpoints: loadCheckpointLibrary(), practiceProgress: loadPracticeProgress(), lessonLinks: loadLessonLinks(), preferences: settings } })
+  const idsIn = ({ data }: ReturnType<typeof parseWorkspaceBackup>) => [data.library.projects.map(({ id }) => id), Object.keys(data.checkpoints), Object.keys(data.practiceProgress.projectChallenges), Object.keys(data.lessonLinks.projects)].map((ids) => ids.sort())
+  const mine = ['11', '12', 'local']
+
+  it.each([['signed in', 7, mine], ['signed out', null, ['local']]])('holds only their own projects, and no names, %s', (_name, account, theirs) => {
+    const file = serializeWorkspaceBackup(createWorkspaceBackup({ library: all, account, ...settings }))
+    expect(file).not.toMatch(/Demo|demo-class|text of 13|Before 13|lessons\/13/)
+    const backup = parseWorkspaceBackup(file, account)
+    expect(idsIn(backup)).toEqual([theirs, theirs, theirs, theirs])
+    expect(backup.leftOut).toBe(0)
+  })
+
+  it('puts a class project back into its class and account, and keeps the version that is here', () => {
+    const { data: { library } } = parseWorkspaceBackup(serializeWorkspaceBackup(createWorkspaceBackup({ library: all, account: 7, ...settings })), 7)
+    const elsewhere = mergeWorkspaceLibraries({ activeProjectId: 'x', projects: [made('x', null)] }, library).projects.find(({ id }) => id === '12')
+    expect(elsewhere).toMatchObject({ organizationId: '9', visibility: 'organization', lockVersion: 3, owner: { id: 7 } })
+    const newer = made('12', me, { ...inClass, title: 'Changed since', lockVersion: 5 })
+    expect(mergeWorkspaceLibraries({ activeProjectId: '12', projects: [newer] }, library).projects.find(({ id }) => id === '12')).toBe(newer)
+  })
+
+  it("leaves someone else's project in an older backup where it is", () => {
+    const backup = parseWorkspaceBackup(olderBackup(all), 7)
+    expect(idsIn(backup)).toEqual([mine, mine, mine, mine])
+    expect(backup.leftOut).toBe(1)
+    expect(mergeWorkspaceLibraries(all, backup.data.library).projects.find(({ id }) => id === '13')).toBe(all.projects[3])
+  })
+
+  it('says so when nothing in it belongs to this account', () => {
+    expect(() => parseWorkspaceBackup(olderBackup({ activeProjectId: '13', projects: [all.projects[3]] }), 7)).toThrow(/belongs? to another account/)
+    expect(() => createWorkspaceBackup({ library: { activeProjectId: '13', projects: [all.projects[3]] }, account: 7, ...settings })).toThrow(/no projects of yours/)
+  })
+
+  it.each([
+    ['a class project of their own and one of a classmate', [made('local', null), made('12', me, inClass), made('13', mate, inClass)]],
+    ['personal projects of two accounts', [made('local', null), made('11', me), made('21', mate)]],
+    ["work without an account and a classmate's project", [made('local', null), made('13', mate, inClass)]],
+  ])('does not guess whose projects they are with nobody signed in: %s', (_name, projects) => {
+    const file = olderBackup({ activeProjectId: projects.at(-1)!.id, projects })
+    const backup = parseWorkspaceBackup(file)
+    expect(idsIn(backup)).toEqual([['local'], ['local'], ['local'], ['local']])
+    expect(backup.leftOut).toBe(projects.length - 1)
+    expect(() => parseWorkspaceBackup(olderBackup({ activeProjectId: '', projects: projects.slice(1) }))).toThrow('Sign in first, then restore this file.')
+  })
+
+  it('adds the rest when the same file is restored again after signing in, and nothing twice', () => {
+    const file = olderBackup({ activeProjectId: 'local', projects: [made('local', null), made('12', me, inClass), made('13', mate, inClass)] })
+    // The account took the work that had no owner, and gave it a number.
+    const saved = { ...made('local', me), id: '31' }
+    const removals = { local: { at: new Date().toISOString(), version: '2026-12-01T00:00:00.000Z', movedTo: '31' } }
+    const again = (here: SavedProject) => mergeWorkspaceLibraries({ activeProjectId: '31', projects: [here] }, parseWorkspaceBackup(file, 7).data.library, removals)
+    expect(again(saved)).toMatchObject({ activeProjectId: '31', projects: [{ id: '12' }, { id: '31' }] })
+    // Text that only the backup still has comes back as a project of its own.
+    expect(again({ ...saved, title: 'Changed since' }).projects.map(({ id }) => id)).toEqual(['local', '12', '31'])
+  })
+
+  it('keeps a numbered project without an owner: the file cannot say whose it is', () => {
+    const file = olderBackup({ activeProjectId: '14', projects: [made('14', null)] })
+    expect(idsIn(parseWorkspaceBackup(file))[0]).toEqual(['14'])
+    expect(idsIn(parseWorkspaceBackup(file, 7))[0]).toEqual(['14'])
   })
 })
 

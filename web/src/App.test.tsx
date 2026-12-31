@@ -97,6 +97,11 @@ async function openProjectMenu(user: ReturnType<typeof userEvent.setup>) {
   return screen.getByRole('group', { name: 'Project actions' })
 }
 
+async function importFile(user: ReturnType<typeof userEvent.setup>, project: object) {
+  const file = Object.assign(new File([], 'project.json', { type: 'application/json' }), { text: () => Promise.resolve(JSON.stringify(project)) })
+  await user.upload(document.querySelector<HTMLInputElement>('input[accept="application/json,.json"]')!, file)
+}
+
 async function openSettings(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: 'Workspace and display settings' }))
   return screen.getByRole('group', { name: 'Workspace and display settings' })
@@ -729,6 +734,24 @@ describe('App language guide practice projects', () => {
 
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
     expect(await screen.findByText(/Workspace restored: 1 project/)).toBeTruthy()
+  })
+
+  it('restores work without an account, and says how to get the rest', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    const inAccount = { ...createProject('python', 'Loops'), id: '11', owner: { id: 7, fullName: 'Demo Student' } }
+    const own = createProject('python', 'Lists')
+    const restore = async (projects: SavedProject[]) => {
+      const text = JSON.stringify({ format: 'hafa-code-workspace', version: 1, data: { library: { activeProjectId: '11', projects } } })
+      if (!document.querySelector('.workspace-transfer-sheet')) await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Workspace backup' }))
+      fireEvent.change(document.querySelector('.workspace-transfer-sheet input[type="file"]')!, { target: { files: [{ text: async () => text }] } })
+    }
+    await restore([inAccount])
+    expect(await screen.findByText('Sign in first, then restore this file.')).toBeTruthy()
+    await restore([inAccount, own])
+    expect(await screen.findByText('Workspace restored: 1 project and your learning progress were added. 1 project belongs to an account. Sign in and restore this file again to add it.')).toBeTruthy()
+    expect(storedLibrary().projects.map(({ title }) => title)).toContain('Lists')
+    expect(storedLibrary().projects.map(({ title }) => title)).not.toContain('Loops')
   })
 
   it('restores a backed-up lesson project with its Back to your lesson link', async () => {
@@ -1924,6 +1947,32 @@ describe('App language guide practice projects', () => {
       expect(localStorage.getItem(`${STORAGE_KEY}:1`) ?? '').not.toContain('Lesson one')
     })
 
+    it('lets a signed-in student change and save a copy from an older link that names its maker', async () => {
+      const made = { ...createProject('python', 'From a classmate'), owner: { id: 2, fullName: 'Demo Maker' } }
+      const oldLink = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(made))))
+      const create = vi.spyOn(api, 'createProject').mockResolvedValue({ data: null, error: 'Service unavailable' } as never)
+      window.history.replaceState(null, '', `/#project=${encodeURIComponent(oldLink)}`)
+      authHarness.value = student(1)
+      render(<App />)
+      await waitFor(() => expect(create).toHaveBeenCalled(), { timeout: 4000 })
+      expect(create.mock.calls[0][0]).toMatchObject({ title: 'From a classmate', files: made.files })
+      expect(document.body.textContent).not.toContain('Demo Maker')
+      expect(everywhere()).not.toContain('Demo Maker')
+    })
+
+    it("saves a classmate's exported class project as the student's own, outside the class", async () => {
+      const made = { ...createProject('python', 'From a classmate'), owner: { id: 2, fullName: 'Demo Maker' }, organizationId: '9', organization: { id: 9, name: 'Demo Class', slug: 'demo-class' }, visibility: 'organization' }
+      const create = vi.spyOn(api, 'createProject').mockResolvedValue({ data: null, error: 'Service unavailable' } as never)
+      authHarness.value = student(1)
+      render(<App />)
+      await act(async () => {})
+      await importFile(userEvent.setup(), made)
+      const sent = () => create.mock.calls.map(([project]) => project).find(({ title }) => title === 'From a classmate')
+      await waitFor(() => expect(sent()).toBeTruthy(), { timeout: 4000 })
+      expect(sent()).toMatchObject({ files: made.files, organizationId: null, visibility: 'private' })
+      expect(everywhere()).not.toContain('Demo Class')
+    })
+
     it('leaves nothing of a visitor with the student whose list showed, when a letter comes in the same moment as the answer', async () => {
       const theirs = inCloud('11', 1, 'Private loops')
       localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: fingerprint(theirs) } }))
@@ -2869,6 +2918,32 @@ describe('App language guide practice projects', () => {
     expect(storedLibrary().projects.some((candidate) => candidate.id === '44')).toBe(true)
   })
 
+  it('opens an imported project among the personal ones, also from an archived classroom, and saves it', async () => {
+    const user = userEvent.setup()
+    const organization = { id: 20, name: 'Period 1', slug: 'period-1', role: 'student' as const, archived_at: '2026-12-01T00:00:00Z' }
+    authHarness.value = {
+      isSignedIn: true,
+      isLoading: false,
+      user: { id: 7, email: 'student@example.com', first_name: 'Student', last_name: 'One', full_name: 'Student One', role: 'user' },
+      organizations: [organization],
+      syncSession: vi.fn(),
+      cloudAuth: TEST_CLOUD_AUTH,
+    }
+    const inClass = { ...createProject('ruby', 'Class loops'), id: '42', organizationId: '20', organization, owner: { id: 7, fullName: 'Student One' }, lockVersion: 0 }
+    vi.spyOn(api, 'getProjects').mockResolvedValue({ data: [inClass], error: null })
+    const create = vi.spyOn(api, 'createProject').mockReturnValue(new Promise(() => {}))
+    render(<App />)
+    await user.selectOptions(within(await openSettings(user)).getByLabelText('Switch workspace'), '20')
+    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Class loops'))
+    expect(screen.getByLabelText('Project name')).toHaveProperty('disabled', true)
+
+    await importFile(user, createProject('python', 'From a classmate'))
+    expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('From a classmate')
+    expect(screen.getByLabelText('Project name')).toHaveProperty('disabled', false)
+    expect(document.querySelector('.sidebar-content')?.textContent).toContain('From a classmate')
+    await waitFor(() => expect(create.mock.calls.map(([{ title, organizationId }]) => [title, organizationId])).toContainEqual(['From a classmate', null]), { timeout: 4_000 })
+  })
+
   it('keeps student source out of teacher workspace storage until a review is opened', async () => {
     const user = userEvent.setup()
     const organization = { id: 20, name: 'Robotics', slug: 'robotics', role: 'instructor' as const }
@@ -2939,6 +3014,12 @@ describe('App language guide practice projects', () => {
     expect(within(actions).getByRole('button', { name: 'Archive' })).toHaveProperty('disabled', true)
     expect(within(actions).getByRole('button', { name: 'Delete' })).toHaveProperty('disabled', true)
     expect(within(actions).getByRole('button', { name: 'Duplicate' })).toHaveProperty('disabled', false)
+    expect(Object.values({ ...localStorage }).join()).not.toContain('student secret')
+
+    // An imported project closes the review and opens as the teacher's own.
+    vi.spyOn(api, 'createProject').mockReturnValue(new Promise(() => {}))
+    await importFile(user, createProject('python', 'My example'))
+    expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('My example')
     expect(Object.values({ ...localStorage }).join()).not.toContain('student secret')
   })
 

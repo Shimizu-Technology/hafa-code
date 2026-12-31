@@ -28,6 +28,14 @@ describe('Håfa Code analytics', () => {
     expect(sanitizeAnalyticsUrl('/api/v1/invitations/SECRET_TOKEN/accept')).toBe('/api/v1/invitations/[REDACTED]/accept')
 
     expect(sanitizeAnalyticsUrl('http://[::1')).toBe('http://[::1')
+    expect(sanitizeAnalyticsUrl('http://[::1/api/v1/shares/SECRET_TOKEN?email=a#invite=tok')).toBe('http://[::1/api/v1/shares/[REDACTED]')
+  })
+
+  it('cleans the paths that PostHog sends next to the addresses', async () => {
+    const { sanitizeAnalyticsEvent } = await import('./analytics.ts')
+    const paths = ['$pathname', '$prev_pageview_pathname', '$session_entry_pathname', '$initial_pathname']
+    const sent = sanitizeAnalyticsEvent({ uuid: '1', event: '$pageview', properties: Object.fromEntries(paths.map((key) => [key, '/invitations/SECRET_TOKEN'])) })
+    expect(sent?.properties).toEqual(Object.fromEntries(paths.map((key) => [key, '/invitations/[REDACTED]'])))
   })
 
   it('sanitizes top-level URL properties, nested replay metadata, and network requests', async () => {
@@ -151,6 +159,8 @@ describe('Håfa Code analytics', () => {
     const { maskAttributeFn } = initMock.mock.calls[0][1].session_recording
     expect(maskAttributeFn('aria-label', 'Role for Demo Student')).toBe('*********************')
     expect(maskAttributeFn('data-anything-new', 'Demo Student')).toBe('************')
+    expect(maskAttributeFn('rr_src', '/a?b')).toBe('****')
+    expect(maskAttributeFn('rr_width', '20px')).toBe('20px')
     expect(maskAttributeFn('class', 'project-card active')).toBe('project-card active')
     expect(maskAttributeFn('viewBox', '0 0 24 24')).toBe('0 0 24 24')
   })

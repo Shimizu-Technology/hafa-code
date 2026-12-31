@@ -38,7 +38,7 @@ export function WorkspaceTransferDialog({
           <button className="ghost icon-button" type="button" aria-label="Close workspace backup" onClick={onClose}><X size={18} /></button>
         </div>
         <p className="helper-text">
-          One backup includes every project in your list here, their checkpoints saved on this computer, Practice Lab progress, and display preferences. Cloud projects remain in your account too.
+          One backup includes all your own projects here, their checkpoints saved on this computer, Practice Lab progress, and display preferences. Cloud projects remain in your account too.
         </p>
         {isLegacyHost ? (
           <div className="domain-move-instructions">
@@ -46,11 +46,12 @@ export function WorkspaceTransferDialog({
             <ol>
               <li>Download your complete backup here.</li>
               <li>Open <a href={PUBLIC_SITE_URL}>{PUBLIC_SITE_URL.replace('https://', '')}</a>.</li>
+              <li>If you have an account, sign in there first.</li>
               <li>Choose Workspace backup there and restore this file.</li>
             </ol>
           </div>
         ) : (
-          <p className="transfer-callout">Coming from the old Netlify address? Download a backup there first, then restore it here.</p>
+          <p className="transfer-callout">Coming from the old Netlify address? Download a backup there first, then restore it here. If you have an account, sign in here before you restore.</p>
         )}
         <div className="workspace-transfer-actions">
           <button className="primary" type="button" onClick={onDownloadBackup}><Download size={17} /> Download complete backup</button>

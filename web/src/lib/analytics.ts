@@ -15,7 +15,7 @@ export const isAnalyticsEnabled =
 
 /** What stays in a page's address. Everything else in the query, and all after `#`, is left out. */
 const SENT_PARAMS = new Set(['about', 'lang', 'utm_campaign', 'utm_content', 'utm_medium', 'utm_source', 'utm_term'])
-const NESTED_URL_KEYS = new Set(['href', 'url', 'name'])
+const NESTED_URL_KEYS = /^(href|url|name)$|pathname$/
 /** A Get a hint hand-off URL or fragment. The page never holds one; this is a backstop. */
 const HINT_HANDOFF_PATTERN = /handoff=|\/hint-handoff/i
 export const REDACTED_HINT_HANDOFF = '[REDACTED]'
@@ -61,7 +61,7 @@ export function sanitizeAnalyticsUrl(rawUrl: string): string {
       ? `${parsed.pathname}${parsed.search}`
       : parsed.toString()
   } catch {
-    return rawUrl.split(/[?#]/)[0]
+    return rawUrl.split(/[?#]/)[0].replace(LINK_CODES, '/$1/[REDACTED]')
   }
 }
 
@@ -76,7 +76,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function sanitizeValue(value: unknown, key = ''): unknown {
   if (typeof value === 'string') {
     if (HINT_HANDOFF_PATTERN.test(value)) return REDACTED_HINT_HANDOFF
-    return /^https?:\/\//i.test(value) || (value.startsWith('/') && NESTED_URL_KEYS.has(key)) ? sanitizeAnalyticsUrl(value) : value
+    return /^https?:\/\//i.test(value) || (value.startsWith('/') && NESTED_URL_KEYS.test(key)) ? sanitizeAnalyticsUrl(value) : value
   }
   if (Array.isArray(value)) return value.map((item) => sanitizeValue(item))
   if (isPlainObject(value)) {
@@ -141,7 +141,7 @@ export function loadPostHog(): Promise<PostHogClient | null> {
           session_recording: {
             maskAllInputs: true,
             maskTextSelector: REPLAY_MASK_TEXT_SELECTOR,
-            maskAttributeFn: (name, value) => REPLAY_ATTRIBUTES.has(name.toLowerCase()) || /^rr_(?!dataurl)/i.test(name) ? value : '*'.repeat(value.length),
+            maskAttributeFn: (name, value) => REPLAY_ATTRIBUTES.has(name.toLowerCase()) || /^rr_(?!dataurl|src$)/i.test(name) ? value : '*'.repeat(value.length),
             captureCanvas: { recordCanvas: false },
             recordHeaders: false,
             recordBody: false,
