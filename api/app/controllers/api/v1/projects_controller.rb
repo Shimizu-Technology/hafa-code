@@ -28,7 +28,10 @@ module Api
       end
 
       def create
+        return if render_project_made_before
+
         project = current_user.projects.new(project_attrs)
+        project.client_key = client_key
         project.organization = project_organization
         return render_archived_organization_error if project.organization&.archived?
         assign_files(project)
@@ -39,6 +42,8 @@ module Api
         else
           render json: { errors: validation_errors(project) }, status: :unprocessable_entity
         end
+      rescue ActiveRecord::RecordNotUnique
+        raise unless render_project_made_before
       end
 
       def update
@@ -100,6 +105,8 @@ module Api
       end
 
       def duplicate
+        return if render_project_made_before
+
         destination = duplicate_organization
         return render_archived_organization_error if destination&.archived?
 
@@ -109,7 +116,8 @@ module Api
           entry_path: @project.entry_path,
           visibility: "private",
           organization: destination,
-          forked_from: @project
+          forked_from: @project,
+          client_key: client_key
         )
         @project.project_files.each_with_index do |file, index|
           copy.project_files.build(
@@ -131,6 +139,8 @@ module Api
         else
           render json: { errors: copy.errors.full_messages }, status: :unprocessable_entity
         end
+      rescue ActiveRecord::RecordNotUnique
+        raise unless render_project_made_before
       end
 
       private
@@ -162,6 +172,18 @@ module Api
 
       def set_owned_project
         @project = current_user.projects.includes(:project_files, :user, :organization).find(params[:id])
+      end
+
+      # A browser that got no answer asks again with the same key. It gets the project it has, with status 200.
+      def render_project_made_before
+        project = client_key && current_user.projects.includes(:project_files, :user, :organization).find_by(client_key: client_key)
+        render json: { project: project_json(project) } if project
+        project.present?
+      end
+
+      def client_key
+        key = params[:client_key]
+        key if key.is_a?(String) && key.match?(/\A[\w-]{1,64}\z/)
       end
 
       def project_attrs
