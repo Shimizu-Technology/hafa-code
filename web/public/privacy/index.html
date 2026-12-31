@@ -62,8 +62,8 @@
         <li><strong>Share</strong> puts a copy of the project on our server. Anyone with the link can open that copy for 30 days. If our server can’t be reached, you can make an offline link instead. The whole project is inside that link, but not your name. It never expires, and we can’t turn it off. <!-- The day the offline link change went live. -->Offline links made before January 2, 2027 by someone who was signed in also hold that person’s name.</li>
         <li><strong>Get a hint</strong> opens your lesson on Code School of Guam’s Learn site, with your code and what it last printed, errors too.</li>
       </ul>
-      <!-- True once #115 is live: api/app/services/expired_data.rb. -->
-      <p>When you make a shared link, we also note your internet address, so that nobody can make too many. A day later it goes, the next time anyone signs in or shares a link.</p>
+      <!-- True once #119 is live: project_shares_controller.rb (share_limit_key), trusted_proxies.rb, expired_data.rb. -->
+      <p>We count shared links, so that nobody can make too many: by your account if you are signed in, and by your internet address if you aren’t. A count is deleted a day or two later. If nobody signs in or shares a link then, it goes the next time someone does.</p>
 
       <h2>With an account</h2>
       <p>We keep:</p>
@@ -94,7 +94,7 @@
         <div><dt>Render</dt><dd>Runs our server, for accounts, classes and shared links.</dd></div>
         <div><dt>Neon</dt><dd>Stores our database, in Singapore.</dd></div>
         <div><dt>Clerk</dt><dd>Handles sign-in. It has your name and email address, your picture if you have one, and your password if you use one. It uses cookies to keep you signed in.</dd></div>
-        <div><dt>Cloudflare</dt><dd>Checks for Clerk that a person, not a program, is signing up.</dd></div>
+        <div><dt>Cloudflare</dt><dd>Carries requests between your browser and our server. It also checks for Clerk that a person, not a program, is signing up.</dd></div>
         <div><dt>Google</dt><dd>Only if you choose to sign in with Google. It gives Clerk your name, email address and picture.</dd></div>
         <div><dt>Resend</dt><dd>Sends class invitations that go by email, and keeps a record of them.</dd></div>
         <div><dt>Leaning Technologies</dt><dd>Your browser downloads part of Java from them when you run Java. We don’t send them your code.</dd></div>
