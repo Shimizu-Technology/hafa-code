@@ -1105,6 +1105,17 @@ describe('App language guide practice projects', () => {
       expect(window.location.hash).toBe('')
     })
 
+    it.each([['there is no connection', 0, 'Failed to fetch'], ['the server fails', 502, 'Request failed with status 502']])('keeps the invitation open when %s, and joins on the next try', async (_name, status, error) => {
+      const accept = await openInvitation(unconfirmed, { data: null, error, status }, { data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null, status: 200 })
+      const card = screen.getByRole('region', { name: 'Organization invitation' })
+      const user = userEvent.setup()
+      await user.click(within(card).getByRole('button', { name: 'Try again' }))
+      expect(within(card).getByRole('alert').textContent).toBe("We couldn't accept the invitation right now. Try again in a moment.")
+      expect(accept).toHaveBeenCalledTimes(2)
+      await user.click(within(card).getByRole('button', { name: 'Try again' }))
+      expect(await screen.findByText('Joined Period 1.')).toBeTruthy()
+    })
+
     it('says so before the account of a new student can open, keeps the work here usable, and joins by itself afterwards', async () => {
       const accept = await openInvitation()
       become(null)

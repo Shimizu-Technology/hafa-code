@@ -257,6 +257,15 @@ describe('CloudAuthProvider', () => {
       await act(async () => fail())
       expect(screen.getByTestId('unconfirmed').textContent).not.toContain('sign you out')
     })
+
+    it('shows the next student nothing of the last one’s, also no button that would act for them', async () => {
+      await refuseFirst()
+      nextAnswer()
+      act(() => bridge.props!.onSnapshot(snapshot({ isSignedIn: true, userId: 'user_2' })))
+      await passed(0)
+      expect(asked()).toBe(2)
+      expect(screen.getByTestId('unconfirmed').textContent).toBe('')
+    })
   })
 
   it('forgets the marker when a likely session turns out to be signed out', async () => {

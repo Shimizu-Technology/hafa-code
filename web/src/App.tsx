@@ -935,6 +935,8 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
         setNotice(`Joined ${res.data.name}.`)
       } else if (res.code === 'email_unconfirmed' && res.error) {
         setInvitationError(res.error)
+      } else if (!res.status || res.status >= 500) {
+        setInvitationError("We couldn't accept the invitation right now. Try again in a moment.")
       } else {
         setNotice(`Could not accept invitation: ${res.error || 'unknown error'}`)
         setPendingInvitationToken(null)

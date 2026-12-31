@@ -327,7 +327,11 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
       if (asking && shown && shown !== person) show(null, first)
     })
     void ask()
-    return stop
+    return () => {
+      stop()
+      // Its buttons act for this person only.
+      setUnconfirmed(null)
+    }
   }, [isLoaded, person, show, shownRef, unsure])
 
   useEffect(() => {
@@ -391,7 +395,7 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
   const Bridge = bridge?.default
 
   return (
-    <AuthContext.Provider value={{ account, isSignedIn, isLoading, user: isSignedIn ? user : null, organizations: isSignedIn ? organizations : NO_ORGANIZATIONS, syncSession, unconfirmed: person === null ? null : unconfirmed, cloudAuth }}>
+    <AuthContext.Provider value={{ account, isSignedIn, isLoading, user: isSignedIn ? user : null, organizations: isSignedIn ? organizations : NO_ORGANIZATIONS, syncSession, unconfirmed, cloudAuth }}>
       {children}
       {Bridge && !bridgeCrashed && (
         <ClerkErrorBoundary onError={handleBridgeCrash}>
