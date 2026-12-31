@@ -1,4 +1,4 @@
-import { LAST_ACCOUNT_STORAGE_KEY } from './workspaceAccount'
+import { readLastAccount } from './workspaceAccount'
 
 /**
  * Decides when the Clerk sign-in code (about 300 KB) should download.
@@ -79,7 +79,7 @@ export function clerkStartupFor({
   if (/[?&#]__clerk_|sso-callback/.test(`${search}${hash}`)) return 'immediate'
   if (new URLSearchParams(hash.replace(/^#/, '')).has('invite')) return 'immediate'
   if (signInIntentIsFresh(storage, now)) return 'immediate'
-  if (clerkSessionCookiePresent(cookie) || readStorage(storage, SIGNED_IN_HINT_STORAGE_KEY) === '1' || readStorage(storage, LAST_ACCOUNT_STORAGE_KEY)) return 'after-editor'
+  if (clerkSessionCookiePresent(cookie) || readStorage(storage, SIGNED_IN_HINT_STORAGE_KEY) === '1' || readLastAccount()) return 'after-editor'
   return 'on-demand'
 }
 

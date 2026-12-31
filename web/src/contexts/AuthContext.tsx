@@ -10,7 +10,7 @@ import {
 import { createLazyModule } from '../lib/lazyModule'
 import { holdOptionalDownloadsUntil, runAfterEditor } from '../lib/startupScheduler'
 import { accountOfOlderList } from '../lib/accountLists'
-import { accountLeft, leftByMistake, openWorkspace, readLastAccount, rememberLastAccount, type WorkspaceAccount } from '../lib/workspaceAccount'
+import { accountLeft, nobodyNoted, noteSignOut, openWorkspace, readLastAccount, rememberLastAccount, signOutMark, type WorkspaceAccount } from '../lib/workspaceAccount'
 import { noteDeparture } from '../lib/workspaceOpening'
 import type { ClerkSnapshot } from './ClerkBridge'
 
@@ -107,18 +107,24 @@ let startupPlan: { startup: ClerkStartup; settle: () => void } | null = null
 const SESSION_RETRY_MS = 5_000
 
 /** The account whose workspace is shown, and the one way to change it. */
-function useShownAccount(first: () => WorkspaceAccount | null) {
-  const [account, setAccount] = useState(first)
+function useShownAccount(initial: () => WorkspaceAccount | null) {
+  const [account, setAccount] = useState(initial)
   const shownRef = useRef(account)
-  /** `noted` keeps what another tab has noted about who is signed in. */
-  const show = useCallback((next: WorkspaceAccount | null, mistaken = false, noted = false) => {
-    const left = shownRef.current
-    if (!noted) rememberLastAccount(next, mistaken && left !== null && left.id !== next?.id)
-    if (left?.id === next?.id && left?.person === next?.person) return
-    if (left && left.id !== next?.id) noteDeparture({ left: left.id, signedIn: (noted ? readLastAccount() : next)?.id ?? null, mistaken })
+  const [markOnArrival] = useState(() => account && signOutMark(account.id))
+  /** `first`: nothing was known before. `noted` keeps what another tab has noted about who is signed in. */
+  const show = useCallback((next: WorkspaceAccount | null, first = false, noted = false) => {
+    const before = shownRef.current
+    const left = before?.id === next?.id ? undefined : before?.id
+    const mistaken = first && left !== undefined && markOnArrival !== null && signOutMark(left) === markOnArrival
+    if (!noted) {
+      if (left !== undefined && !mistaken) noteSignOut(left)
+      rememberLastAccount(next, mistaken)
+    }
+    if (left === undefined && before?.person === next?.person) return
+    if (left !== undefined) noteDeparture({ left, signedIn: (noted ? readLastAccount() : next)?.id ?? null, mistaken })
     shownRef.current = next
     setAccount(next)
-  }, [])
+  }, [markOnArrival])
   // Browser Back can bring this page back from memory after someone signed out or in elsewhere.
   useEffect(() => {
     const shown = (event: PageTransitionEvent) => {
@@ -133,7 +139,7 @@ function useShownAccount(first: () => WorkspaceAccount | null) {
 /** A browser that used an older version of the site has not noted whose list it holds. */
 function lastAccountHere(expectingSession: boolean) {
   const last = readLastAccount()
-  if (last || !expectingSession) return last
+  if (last || !expectingSession || nobodyNoted()) return last
   const id = accountOfOlderList()
   if (id === null) return null
   const account = { id, person: null }
@@ -206,7 +212,7 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
   useEffect(() => {
     const heard = () => {
       const current = snapshotRef.current
-      if ((!current?.isLoaded || current.unsure) && accountLeft()) show(null, !answeredRef.current && leftByMistake(), true)
+      if ((!current?.isLoaded || current.unsure) && accountLeft()) show(null, !answeredRef.current, true)
     }
     window.addEventListener('storage', heard)
     return () => window.removeEventListener('storage', heard)
@@ -244,12 +250,12 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
 
   useEffect(() => {
     if (!isLoaded || unsure) return
-    const mistaken = !answeredRef.current
+    const first = !answeredRef.current
     answeredRef.current = true
     if (person === null) {
       rememberSignedIn(false)
       queueMicrotask(() => {
-        show(null, mistaken)
+        show(null, first)
         setUser(null)
         setOrganizations([])
         setFirstAnswer(true)
@@ -266,7 +272,7 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
       if (res.data?.user) {
         setUser(res.data.user)
         setOrganizations(res.data.organizations ?? [])
-        show({ id: res.data.user.id, person }, mistaken)
+        show({ id: res.data.user.id, person }, first)
       } else {
         console.error('Session sync failed:', res.error)
         retry = window.setTimeout(() => { void ask() }, SESSION_RETRY_MS)
@@ -275,7 +281,7 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
     }
     queueMicrotask(() => {
       const shown = shownRef.current?.person
-      if (asking && shown && shown !== person) show(null, mistaken)
+      if (asking && shown && shown !== person) show(null, first)
     })
     void ask()
     return () => {

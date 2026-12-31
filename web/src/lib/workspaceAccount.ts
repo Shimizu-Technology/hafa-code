@@ -37,10 +37,35 @@ export function readLastAccount(): WorkspaceAccount | null {
   }
 }
 
-/** The last account's sign-in had ended before the page that noticed it was opened. */
-export function leftByMistake() {
+const signOutKey = (id: number) => `hafa-code-signed-out-v1:${id}`
+
+/**
+ * A random value that changes each time this account signs out here. A page that is still asking who is signed in
+ * compares it with the one it found on arrival: the same one means that the account was not here. Null when it can't
+ * tell. While nobody is noted that is so too: an older version of the site signs out without changing the mark.
+ */
+export function signOutMark(id: number) {
   try {
-    return (JSON.parse(localStorage.getItem(LAST_ACCOUNT_STORAGE_KEY) ?? 'null') as { mistaken?: boolean } | null)?.mistaken === true
+    return localStorage.getItem(LAST_ACCOUNT_STORAGE_KEY) && localStorage.getItem(signOutKey(id))
+  } catch {
+    return null
+  }
+}
+
+/** The account was here until now. */
+export function noteSignOut(id: number) {
+  try {
+    localStorage.removeItem(signOutKey(id))
+    localStorage.setItem(signOutKey(id), crypto.randomUUID())
+  } catch {
+    // Without a mark no page takes the account for one that was not here.
+  }
+}
+
+/** It was noted that nobody is signed in, so nothing may guess whose list this is. */
+export function nobodyNoted() {
+  try {
+    return localStorage.getItem(LAST_ACCOUNT_STORAGE_KEY) !== null && !readLastAccount()
   } catch {
     return false
   }
@@ -49,11 +74,16 @@ export function leftByMistake() {
 /** Another tab has noted that nobody, or someone else, is signed in. */
 export const accountLeft = () => open.account !== null && readLastAccount()?.id !== open.account.id
 
-/** `mistaken`: the account noted until now was not signed in when this page opened. Other tabs that show it have to know. */
+/**
+ * `mistaken`: the account noted until now turned out not to be here. Only tabs that still run the version of
+ * December 31, 2026 read that. It can go once those are closed.
+ */
 export function rememberLastAccount(account: WorkspaceAccount | null, mistaken = false) {
   try {
     if (account || mistaken) localStorage.setItem(LAST_ACCOUNT_STORAGE_KEY, JSON.stringify({ ...account, ...(mistaken ? { mistaken } : {}) }))
     else if (readLastAccount()) localStorage.removeItem(LAST_ACCOUNT_STORAGE_KEY)
+    // Written now, so that a full storage has room to replace it.
+    if (account && !localStorage.getItem(signOutKey(account.id))) localStorage.setItem(signOutKey(account.id), crypto.randomUUID())
   } catch {
     // Without storage every page starts with nobody and waits for the sign-in service.
   }
