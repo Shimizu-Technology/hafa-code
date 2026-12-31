@@ -40,5 +40,8 @@ module Api
     # Middleware like session, flash, cookies can be added back manually.
     # Skip views, helpers and assets when generating a new resource.
     config.api_only = true
+
+    # The details behind a refused request can quote what a person typed. Its "Started" line stays.
+    config.action_dispatch.log_rescued_responses = false
   end
 end
