@@ -26,6 +26,9 @@ describe('Håfa Code analytics', () => {
       '/?invitation_token=%5BREDACTED%5D&tab=lab',
     )
 
+    expect(sanitizeAnalyticsUrl('https://hafa-code.onrender.com/api/v1/shares/SECRET_TOKEN')).toBe('https://hafa-code.onrender.com/api/v1/shares/[REDACTED]')
+    expect(sanitizeAnalyticsUrl('/api/v1/invitations/SECRET_TOKEN/accept')).toBe('/api/v1/invitations/[REDACTED]/accept')
+
     expect(sanitizeAnalyticsUrl('http://[::1')).toBe('http://[::1')
   })
 
@@ -115,11 +118,12 @@ describe('Håfa Code analytics', () => {
           recordBody: false,
           recordHeaders: false,
         }),
+        enable_recording_console_log: false,
+        mask_all_text: true,
+        autocapture: { element_attribute_ignorelist: ['aria-label', 'title', 'alt', 'placeholder', 'value', 'data-uri', 'src', 'srcset'] },
       }),
     )
 
-    expect(REPLAY_MASK_TEXT_SELECTOR).toContain('.monaco-editor')
-    expect(REPLAY_MASK_TEXT_SELECTOR).toContain(`.${REPLAY_MASK_OUTPUT_CLASS}`)
     expect(POSTHOG_NO_CAPTURE_CLASS).toBe('ph-no-capture')
 
     const editorEl = document.createElement('div')
@@ -128,6 +132,20 @@ describe('Håfa Code analytics', () => {
     outputEl.className = `terminal ${REPLAY_MASK_OUTPUT_CLASS} ${POSTHOG_NO_CAPTURE_CLASS}`
     expect(editorEl.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
     expect(outputEl.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+  })
+
+  it('records no names: not in the text on the page, and not in what buttons are called', async () => {
+    vi.stubEnv('VITE_PUBLIC_POSTHOG_KEY', 'phc_valid_key')
+    vi.stubEnv('PROD', true)
+
+    const { loadPostHog, REPLAY_MASK_TEXT_SELECTOR } = await import('./analytics.ts')
+    await loadPostHog()
+
+    const student = document.createElement('option')
+    expect(student.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+    const { maskAttributeFn } = initMock.mock.calls[0][1].session_recording
+    expect(maskAttributeFn('aria-label', 'Role for Demo Student')).toBe('*********************')
+    expect(maskAttributeFn('class', 'project-card active')).toBe('project-card active')
   })
 
   it('skips loading when key is missing, placeholder, or in dev without opt-in', async () => {

@@ -30,17 +30,27 @@ const NESTED_URL_KEYS = new Set(['href', 'url', 'name'])
 const HINT_HANDOFF_PATTERN = /handoff=|\/hint-handoff/i
 export const REDACTED_HINT_HANDOFF = '[REDACTED]'
 
+/** The one switch for session replay. Page views and clicks are counted either way. */
+const RECORD_SESSIONS = true
+/**
+ * Replay hides all text: the pages show the names of students and their projects, and teacher feedback.
+ * These attributes can hold the same names, a file's path or someone's picture, so replay stars them out
+ * and click events leave them out. e2e/analytics.spec.ts reads what is really sent.
+ */
+export const REPLAY_MASK_TEXT_SELECTOR = '*'
+const NAMING_ATTRIBUTES = ['aria-label', 'title', 'alt', 'placeholder', 'value', 'data-uri', 'src', 'srcset']
+/** A share link or an invitation opens for whoever has the code in its address. */
+const LINK_CODES = /\/(shares|invitations)\/[^/]+/
+
 /**
  * Shared privacy markers for containers that display learner run output, errors,
  * tracebacks, query results, or fallback code previews.
- * `ph-mask-output` is matched by `session_recording.maskTextSelector`;
- * `ph-no-capture` is PostHog's built-in class that excludes elements from autocapture
+ * `ph-mask-output` names them, and `ph-no-capture` is PostHog's built-in class that excludes elements from autocapture
  * (`$elements_chain`) and blocks them in session replay.
  */
 export const REPLAY_MASK_OUTPUT_CLASS = 'ph-mask-output'
 export const POSTHOG_NO_CAPTURE_CLASS = 'ph-no-capture'
 export const REPLAY_MASK_OUTPUT_CLASSES = `${REPLAY_MASK_OUTPUT_CLASS} ${POSTHOG_NO_CAPTURE_CLASS}`
-export const REPLAY_MASK_TEXT_SELECTOR = `.monaco-editor, .${REPLAY_MASK_OUTPUT_CLASS}`
 
 export function sanitizeAnalyticsUrl(rawUrl: string): string {
   try {
@@ -52,6 +62,7 @@ export function sanitizeAnalyticsUrl(rawUrl: string): string {
     }
     // Strip fragments because classroom invitation links carry #invite=TOKEN.
     parsed.hash = ''
+    parsed.pathname = parsed.pathname.replace(LINK_CODES, '/$1/[REDACTED]')
     return parsed.origin === 'https://app.invalid'
       ? `${parsed.pathname}${parsed.search}`
       : parsed.toString()
@@ -146,11 +157,14 @@ export function loadPostHog(): Promise<PostHogClient | null> {
           person_profiles: 'identified_only',
           capture_pageview: 'history_change',
           capture_pageleave: true,
-          autocapture: true,
-          disable_session_recording: false,
+          autocapture: { element_attribute_ignorelist: NAMING_ATTRIBUTES },
+          mask_all_text: true,
+          enable_recording_console_log: false,
+          disable_session_recording: !RECORD_SESSIONS,
           session_recording: {
             maskAllInputs: true,
             maskTextSelector: REPLAY_MASK_TEXT_SELECTOR,
+            maskAttributeFn: (name, value) => NAMING_ATTRIBUTES.includes(name) ? '*'.repeat(value.length) : value,
             recordHeaders: false,
             recordBody: false,
             maskCapturedNetworkRequestFn: maskReplayNetworkRequest,
