@@ -1229,6 +1229,27 @@ describe('App language guide practice projects', () => {
       expect(everywhere()).not.toContain('Private loops')
       expect(localStorage.getItem(`${STORAGE_KEY}:1`) ?? '').not.toContain('Lesson one')
     })
+
+    it('leaves nothing of a visitor with the student whose list showed, when a letter comes in the same moment as the answer', async () => {
+      const theirs = inCloud('11', 1, 'Private loops')
+      localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: fingerprint(theirs) } }))
+      rememberLastAccount({ id: 1, person: 'person_1' })
+      authHarness.value = { ...student(1), isSignedIn: false, isLoading: true, user: null, account: { id: 1, person: 'person_1' } }
+      window.history.replaceState(null, '', `/#project=${encodeProjectForShare(createProject('python', 'Lesson one'))}`)
+      const open = render(<App />)
+      await act(async () => {})
+      await act(async () => editorHarness.onChange?.('# visitor'))
+      act(() => {
+        editorHarness.onChange?.('# visitor a')
+        editorHarness.onChange?.('# visitor ab')
+        noteDeparture({ left: 1, signedIn: null, mistaken: true })
+        authHarness.value = { ...student(1), isSignedIn: false, user: null, account: null }
+        open.rerender(<App />)
+      })
+      await act(async () => {})
+      expect(localStorage.getItem(STORAGE_KEY)).toContain('# visitor')
+      expect(localStorage.getItem(`${STORAGE_KEY}:1`) ?? '').not.toContain('visitor')
+    })
   })
 
   it('does not claim an unconfirmed cloud save when local storage is unavailable', async () => {
