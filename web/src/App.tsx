@@ -2363,7 +2363,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
 
   const unchecked = Boolean(account) && !isSignedIn && !authLoading
   // Nothing while it is being checked: any line could turn out wrong.
-  const whereWorkIs = isSignedIn ? WORK_IN_ACCOUNT : account && authLoading ? '' : localBackupAvailable === false ? WORK_NOT_KEPT : unchecked ? WORK_WAITS_HERE : WORK_STAYS_HERE
+  const whereWorkIs = isSignedIn ? WORK_IN_ACCOUNT : authLoading ? '' : localBackupAvailable === false ? WORK_NOT_KEPT : unchecked ? WORK_WAITS_HERE : WORK_STAYS_HERE
   useEffect(() => {
     queueMicrotask(() => setNotice((current) => unchecked ? UNCHECKED_NOTICE : current === UNCHECKED_NOTICE ? '' : current))
   }, [unchecked])

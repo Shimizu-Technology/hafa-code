@@ -257,8 +257,11 @@ describe('a request that changes a project', () => {
     }
   })
 
-  it('does not call a checkpoint failed either, when its answer is lost', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new TypeError('Failed to fetch') })
+  it.each([
+    ...lost,
+    ['the reply has no checkpoint in it', async () => Response.json({})] as [string, () => Promise<Response>],
+  ])('does not call a checkpoint failed either, when %s', async (_name, reply) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(reply)
     expect(await api.createCheckpoint('7', 'Before lunch')).toMatchObject({ data: null, error: expect.stringContaining("can't tell"), code: 'no_answer' })
   })
 

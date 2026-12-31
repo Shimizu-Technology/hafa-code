@@ -1476,12 +1476,14 @@ describe('App language guide practice projects', () => {
 
     it.each([
       ['signed in', true, 'New work is saved to your account.'],
+      ['still being checked', undefined, ''],
       ['not checked yet', null, 'New work stays in this browser until you sign in again.'],
       ['signed out', false, 'Your work stays in this browser until you sign in or share it.'],
     ])('says on the front page where work is, for someone %s', async (_name, signedIn, line) => {
       window.history.replaceState(null, '', '/?about')
-      if (signedIn !== false) rememberLastAccount({ id: 1, person: 'person_1' })
-      authHarness.value = signedIn ? student(1) : { ...student(1), isSignedIn: false, user: null, account: signedIn === null ? { id: 1, person: 'person_1' } : null }
+      // While it is being checked, this browser may not know of an account yet.
+      if (signedIn || signedIn === null) rememberLastAccount({ id: 1, person: 'person_1' })
+      authHarness.value = signedIn ? student(1) : { ...student(1), isSignedIn: false, isLoading: signedIn === undefined, user: null, account: signedIn === null ? { id: 1, person: 'person_1' } : null }
       render(<App />)
       await act(async () => {})
       expect(document.querySelector('.door-footer p')?.textContent).toBe(line)

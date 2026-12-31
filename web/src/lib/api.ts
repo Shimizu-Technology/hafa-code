@@ -562,8 +562,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ title }),
     })
-    if (res.code === 'no_answer') return NO_ANSWER
-    return res.error ? { data: null, error: res.error } : { data: res.data ? apiCheckpointToProjectCheckpoint(res.data.checkpoint) : null, error: null }
+    if (res.code === 'no_answer' || !res.error && !res.data?.checkpoint) return NO_ANSWER
+    return res.data ? { data: apiCheckpointToProjectCheckpoint(res.data.checkpoint), error: null } : { data: null, error: res.error }
   },
   restoreCheckpoint: (projectId: string, checkpointId: string) => changeProject(`/api/v1/projects/${projectId}/checkpoints/${checkpointId}/restore`, { method: 'POST' }),
   createShare: async (project: SavedProject) => {
