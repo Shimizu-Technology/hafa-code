@@ -262,6 +262,11 @@ describe('CloudAuthProvider', () => {
       await waitFor(() => expect(account()).toBe('browser'))
       // It names nobody, and tells other tabs that student 7 was not signed in here to begin with.
       expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ mistaken: true })
+      // Asked again, the answer is the same, and so is the note.
+      say({ unsure: true })
+      say({})
+      await act(async () => {})
+      expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ mistaken: true })
     })
 
     it('notes nobody after a sign-out, also of a student who took the place of the one noted', async () => {
@@ -318,9 +323,10 @@ describe('CloudAuthProvider', () => {
     })
 
     it.each([
-      ['goes back to the visitor who made it, when nobody was signed in to begin with', false, ['Made here']],
-      ['stays with the student, when they signed out there', true, []],
-    ])('work made in a tab that is still asking, when another tab hears first that nobody is signed in: %s', async (_name, signedInThere, inBrowser) => {
+      ['goes back to the visitor who made it, when nobody was signed in to begin with', false, false, ['Made here']],
+      ['stays with the student, when they signed out there', true, false, []],
+      ['stays with the student, when this tab knew them before it lost its connection', false, true, []],
+    ])('work made in a tab that is still asking, when another tab hears first that nobody is signed in: %s', async (_name, signedInThere, signedInHere, inBrowser) => {
       const list = 'hafa-code-projects-v2'
       const { createProject } = await import('../lib/projectStorage')
       const [theirs, made] = [{ ...createProject('ruby', 'Theirs'), id: '11' }, createProject('ruby', 'Made here')]
@@ -340,6 +346,12 @@ describe('CloudAuthProvider', () => {
       localStorage.setItem('hafa-code-signed-in-hint-v1', '1')
       localStorage.setItem(LAST, JSON.stringify({ id: 7, person: 'user_1' }))
       await start()
+      if (signedInHere) {
+        say({ isSignedIn: true, userId: 'user_1' })
+        await waitFor(() => expect(state()).toContain('|in|'))
+        say({ unsure: true })
+        await act(async () => {})
+      }
       const { noteShown, openWorkspaceFor } = await import('../lib/workspaceOpening')
       openWorkspaceFor({ id: 7, person: 'user_1' })
       localStorage.setItem(`${list}:7`, JSON.stringify({ activeProjectId: made.id, projects: [made, theirs], confirmed: { 11: 'typed since' } }))
