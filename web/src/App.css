@@ -4945,7 +4945,7 @@ textarea {
   .mobile-home-resume-title { max-width: 100%; overflow: hidden; font-size: var(--text-lg); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
   .mobile-home-resume small { max-width: 100%; overflow: hidden; color: var(--text-on-code-muted); font-size: var(--text-sm); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
   /* A long line fades out instead of being cut through a letter. */
-  .mobile-home-resume code { display: block; width: 100%; margin: var(--space-4) 0; overflow: hidden; mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); font-size: var(--text-sm); font-weight: 400; font-variant-ligatures: none; line-height: 1.65; white-space: pre; }
+  .mobile-home-resume code { display: block; width: 100%; margin: var(--space-4) 0; overflow: hidden; mask-image: linear-gradient(to right, black calc(100% - 28px), transparent); font-size: var(--text-sm); font-weight: 400; font-variant-ligatures: none; line-height: 1.65; white-space: pre; }
   .mobile-home-resume code > span { display: block; }
   .mobile-home-resume i { display: inline-block; width: 2.5ch; color: var(--syntax-gutter); font-style: normal; }
   .mobile-home-resume strong { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-base); font-weight: 600; }

@@ -461,7 +461,7 @@
   .door-chart { position: absolute; inset: 0 max(0px, calc(50% - 700px)) 0 auto; display: grid; place-items: center end; padding: 0 12px 0 0; }
   .door-chart .guam-chart { width: 640px; margin: 0; }
   /* The picture's own edges melt into the water around it. */
-  .chart-paper { mask-image: linear-gradient(to right, transparent, #000 22% 88%, transparent); }
+  .chart-paper { mask-image: linear-gradient(to right, transparent, black 22% 88%, transparent); }
   .guam-chart { --chart-text: 0.74px; }
   .door-code-name { top: 24px; right: 24px; }
   .chart-place text { stroke-width: 0.14; }
