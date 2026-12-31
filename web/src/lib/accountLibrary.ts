@@ -123,16 +123,15 @@ export function createAccountLibrary(account: number) {
 
     /**
      * This tab goes away, or its account does. Its unsent text is marked as left behind. What another tab wrote
-     * over goes back, as a Conflict Copy. A project that moved to the browser's list is a visitor's. No copy of it
-     * stays here, whatever was typed since.
+     * over goes back, as a Conflict Copy. A project in `handedBack` has just gone back to the visitor who made it.
+     * No copy of it stays here, whatever was typed since.
      */
-    leave(library: ProjectLibrary) {
+    leave(library: ProjectLibrary, handedBack: ReadonlySet<string> = new Set()) {
       try {
         const now = read()
         const here = new Set(now?.projects.map(textOf))
-        const visitors = new Set(readList(null)?.projects.map(({ id }) => id).filter((id) => !isCloudProjectId(id)))
         const unsent = library.projects.filter((project) => isUnsent(project) && !isUnused(project, account))
-        const copies = unsent.filter((project) => !here.has(textOf(project)) && !visitors.has(project.id)).map((project) => createConflictCopy(project))
+        const copies = unsent.filter((project) => !here.has(textOf(project)) && !handedBack.has(project.id)).map((project) => createConflictCopy(project))
         const projects = [...copies, ...(now?.projects ?? [])]
         const left = projects.filter((project) => copies.includes(project) || unsent.some((mine) => mine.id === project.id && fingerprint(mine) === fingerprint(project)))
         if (left.length === 0) return
