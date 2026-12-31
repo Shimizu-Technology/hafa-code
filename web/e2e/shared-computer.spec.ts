@@ -265,6 +265,49 @@ test('work made without signing in goes into an account only after a yes, and on
   expect(await inAccount(page, SECOND, `Not mine ${stamp}`)).toEqual([])
 })
 
+
+test('a backup restored before signing in and again after it adds the account\'s projects, and nothing twice', async ({ context, page }) => {
+  const stamp = Date.now()
+  await serveClerk(context)
+  const student = await firstStudent(context, `In account ${stamp}`)
+  const [mine] = await student.evaluate((id) => JSON.parse(localStorage.getItem(`hafa-code-projects-v2:${id}`)!).projects.filter((project: { title: string }) => project.title.startsWith('In account')), FIRST)
+  await account(student, 'Sign out').click()
+  await expect(account(student, 'Sign in')).toBeVisible()
+  await student.close()
+
+  // Written by an older version of the site: the student's own work, a classmate's, and work without an account.
+  const local = { ...mine, id: crypto.randomUUID(), title: `Local ${stamp}`, owner: null, lockVersion: null }
+  const mate = { ...mine, id: '999999', title: `Classmate ${stamp}`, organizationId: '92001', visibility: 'organization', owner: { id: Number(SECOND), fullName: 'Someone' } }
+  const checkpoints = { [local.id]: [{ id: 'kept', title: 'Before lunch', createdAt: '2026-12-01T00:00:00.000Z', snapshot: { title: local.title, kind: local.kind, entryPath: local.entryPath, files: local.files } }] }
+  const buffer = Buffer.from(JSON.stringify({ format: 'hafa-code-workspace', version: 1, data: { library: { activeProjectId: mine.id, projects: [mine, mate, local] }, checkpoints, practiceProgress: { completedChallengeIds: ['ruby-loops'], projectChallenges: {} } } }))
+  const restore = async () => {
+    await page.getByRole('button', { name: 'More project actions' }).click()
+    await page.getByRole('button', { name: 'Workspace backup', exact: true }).click()
+    await page.getByRole('dialog', { name: 'Move or protect your work' }).locator('input[type=file]').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer })
+  }
+  await open(page)
+  await restore()
+  await expect(page.getByText('2 projects belong to an account. Sign in and restore this file again to add them.')).toBeVisible()
+  await expect(projects(page)).toContainText(`Local ${stamp}`)
+  await expect(projects(page)).not.toContainText(/In account|Classmate/)
+
+  await account(page, 'Sign in').click()
+  await question(page).getByRole('checkbox', { name: new RegExp(`^Local ${stamp}`) }).check()
+  await question(page).getByRole('button', { name: 'Add to my account' }).click()
+  await expect.poll(() => inAccount(page, FIRST, `Local ${stamp}`), { timeout: 15_000 }).toHaveLength(1)
+  await restore()
+  await expect(page.getByText('1 belonged to someone else and stayed out.')).toBeVisible()
+  await expect(projects(page)).toContainText(`In account ${stamp}`)
+  await expect(projects(page).getByRole('button', { name: new RegExp(`^Local ${stamp}`) })).toHaveCount(1, { timeout: 15_000 })
+  await page.waitForTimeout(3_000)
+  await expect(projects(page).getByRole('button', { name: new RegExp(`^Local ${stamp}`) })).toHaveCount(1)
+  await expect(projects(page)).not.toContainText('Classmate')
+  expect(await inAccount(page, FIRST, `Local ${stamp}`)).toHaveLength(1)
+  expect(await inAccount(page, FIRST, `In account ${stamp}`)).toHaveLength(1)
+  const kept = await anywhere(page)
+  expect(kept.split('"id":"kept"').length - 1).toBeGreaterThan(0)
+  expect(kept).toContain('ruby-loops')
+})
 for (const closes of [true, false]) {
   test(`a tab that is still checking sign-in keeps what is typed in another one, which ${closes ? 'closes at once' : 'stays open'}`, async ({ context, page: a }) => {
     await serveClerk(context)

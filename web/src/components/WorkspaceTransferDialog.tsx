@@ -46,11 +46,12 @@ export function WorkspaceTransferDialog({
             <ol>
               <li>Download your complete backup here.</li>
               <li>Open <a href={PUBLIC_SITE_URL}>{PUBLIC_SITE_URL.replace('https://', '')}</a>.</li>
+              <li>If you have an account, sign in there first.</li>
               <li>Choose Workspace backup there and restore this file.</li>
             </ol>
           </div>
         ) : (
-          <p className="transfer-callout">Coming from the old Netlify address? Download a backup there first, then restore it here.</p>
+          <p className="transfer-callout">Coming from the old Netlify address? Download a backup there first, then restore it here. If you have an account, sign in here before you restore.</p>
         )}
         <div className="workspace-transfer-actions">
           <button className="primary" type="button" onClick={onDownloadBackup}><Download size={17} /> Download complete backup</button>

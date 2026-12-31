@@ -736,6 +736,24 @@ describe('App language guide practice projects', () => {
     expect(await screen.findByText(/Workspace restored: 1 project/)).toBeTruthy()
   })
 
+  it('restores work without an account, and says how to get the rest', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    const inAccount = { ...createProject('python', 'Loops'), id: '11', owner: { id: 7, fullName: 'Demo Student' } }
+    const own = createProject('python', 'Lists')
+    const restore = async (projects: SavedProject[]) => {
+      const text = JSON.stringify({ format: 'hafa-code-workspace', version: 1, data: { library: { activeProjectId: '11', projects } } })
+      if (!document.querySelector('.workspace-transfer-sheet')) await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Workspace backup' }))
+      fireEvent.change(document.querySelector('.workspace-transfer-sheet input[type="file"]')!, { target: { files: [{ text: async () => text }] } })
+    }
+    await restore([inAccount])
+    expect(await screen.findByText('Sign in first, then restore this file.')).toBeTruthy()
+    await restore([inAccount, own])
+    expect(await screen.findByText('Workspace restored: 1 project and your learning progress were added. 1 project belongs to an account. Sign in and restore this file again to add it.')).toBeTruthy()
+    expect(storedLibrary().projects.map(({ title }) => title)).toContain('Lists')
+    expect(storedLibrary().projects.map(({ title }) => title)).not.toContain('Loops')
+  })
+
   it('restores a backed-up lesson project with its Back to your lesson link', async () => {
     const user = userEvent.setup()
     render(<App />)

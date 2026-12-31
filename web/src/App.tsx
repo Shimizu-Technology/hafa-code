@@ -2342,7 +2342,11 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       setShowArchived(isArchived(nextProject))
       changeMobileTab('code')
       setWorkspaceTransferOpen(false)
-      setNotice(`Workspace restored: ${backup.data.library.projects.length} project${backup.data.library.projects.length === 1 ? '' : 's'} and your learning progress were added.${backup.leftOut ? ` ${backup.leftOut} belonged to someone else and stayed out.` : ''}`)
+      const one = backup.leftOut === 1
+      const leftOut = !backup.leftOut ? '' : account
+        ? ` ${backup.leftOut} belonged to someone else and stayed out.`
+        : ` ${backup.leftOut} project${one ? ' belongs' : 's belong'} to an account. Sign in and restore this file again to add ${one ? 'it' : 'them'}.`
+      setNotice(`Workspace restored: ${backup.data.library.projects.length} project${backup.data.library.projects.length === 1 ? '' : 's'} and your learning progress were added.${leftOut}`)
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Workspace restore failed.')
     } finally {
