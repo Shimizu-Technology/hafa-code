@@ -73,7 +73,7 @@ const runButton = () => within(screen.getByRole('region', { name: 'Output' })).g
 afterEach(cleanup)
 
 beforeEach(() => {
-  // jsdom has no matchMedia: a desktop window under 1600px (the learning sidecar opens as a drawer).
+  // jsdom has no matchMedia: a window under 1180px (the learning sidecar opens as a drawer).
   window.matchMedia = ((query: string) => ({
     matches: false, media: query, onchange: null,
     addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,

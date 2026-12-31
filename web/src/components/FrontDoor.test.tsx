@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
@@ -41,6 +41,44 @@ describe('FrontDoor', () => {
     const project = onOpenProject.mock.calls[0][0]
     expect(project).toMatchObject({ kind: 'web', entryPath: 'index.html', openPath: 'route.js' })
     expect(project.files[0].content).toContain('sail("south", 15)')
+  })
+
+  it('says that JavaScript is still loading only until it has loaded, also when the first program never ends', async () => {
+    vi.useFakeTimers()
+    try {
+      open()
+      const says = () => document.querySelector('.door-report')!.textContent
+      const press = () => {
+        let start!: () => void
+        let end!: (result: ReturnType<typeof calls>) => void
+        run.mockImplementationOnce((_path, _code, onStart) => { start = onStart; return new Promise((resolve) => { end = resolve }) })
+        fireEvent.click(screen.getByRole('button', { name: 'Run' }))
+        return { start, end }
+      }
+      const wait = () => act(() => vi.advanceTimersByTimeAsync(1_000))
+
+      const first = press()
+      await wait()
+      expect(says()).toContain('Getting JavaScript ready…')
+      act(() => first.start())
+      expect(says()).toContain('Running your code…')
+      await act(async () => first.end(calls(['west', 2])))
+
+      const second = press()
+      await wait()
+      expect(says()).toContain('Running your code…')
+      expect(says()).not.toContain('first run')
+      await act(async () => second.end(calls(['west', 2])))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('counts one mile as one mile', () => {
+    open()
+    fireEvent.change(screen.getByLabelText(/^Your first program/), { target: { value: 'sail("north", 1)\nsail("east", 2)' } })
+    expect(screen.getByRole('button', { name: 'Change 1 mile north' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Change 2 miles east' })).toBeTruthy()
   })
 
   it.each([

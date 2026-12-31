@@ -3,7 +3,7 @@ import { useLayoutEffect } from 'react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
-import { LEARNING_SIDECAR_OVERLAY_QUERY } from './hooks/useOverlaySidecar'
+import { COACH_WAITS_QUERY, LEARNING_SIDECAR_OVERLAY_QUERY } from './hooks/useOverlaySidecar'
 import { RUNNER_STARTUP_TIMEOUT_MS, RUNNER_TIMEOUT_MS, type ProjectCheckpoint, type ProjectFile, type SavedProject } from './lib/codeRunner'
 import type { ErrorCoachContext } from './lib/errorCoach'
 import { languageGuideFor } from './lib/languageGuides'
@@ -1879,12 +1879,15 @@ describe('App language guide practice projects', () => {
     expect(screen.getByRole('heading', { name: 'Ruby cannot find that name' })).toBeTruthy()
   })
 
-  it('keeps compact error advice behind the non-disruptive Coach launcher', async () => {
+  it.each([
+    ['a drawer', 'dialog', [COACH_WAITS_QUERY, LEARNING_SIDECAR_OVERLAY_QUERY]],
+    ['a column that moves Output', 'complementary', [COACH_WAITS_QUERY]],
+  ])('keeps compact error advice behind the non-disruptive Coach launcher where the Coach is %s', async (_name, role, matching) => {
     const user = userEvent.setup()
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       value: vi.fn((query: string) => ({
-        matches: query === LEARNING_SIDECAR_OVERLAY_QUERY,
+        matches: matching.includes(query),
         media: query,
         onchange: null,
         addListener: vi.fn(),
@@ -1907,9 +1910,9 @@ describe('App language guide practice projects', () => {
       },
     }))
 
-    expect(screen.queryByRole('dialog', { name: 'Ruby learning' })).toBeNull()
+    expect(screen.queryByRole(role, { name: 'Ruby learning' })).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Fix this error' }))
-    expect(screen.getByRole('dialog', { name: 'Ruby learning' })).toBeTruthy()
+    expect(screen.getByRole(role, { name: 'Ruby learning' })).toBeTruthy()
     expect(screen.getByRole('tab', { name: /Coach/ }).getAttribute('aria-selected')).toBe('true')
   })
 

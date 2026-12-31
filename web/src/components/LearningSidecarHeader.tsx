@@ -1,5 +1,5 @@
 import { GraduationCap, X } from 'lucide-react'
-import { useFullScreenSidecar } from '../hooks/useOverlaySidecar'
+import { useFullScreenSidecar, useOverlaySidecar } from '../hooks/useOverlaySidecar'
 
 type LearningSidecarHeaderProps = {
   titleId: string
@@ -14,11 +14,12 @@ type LearningSidecarHeaderProps = {
 /** The top of the learning tools. On a phone they cover the code, so the button there says where it goes. */
 export function LearningSidecarHeader({ titleId, title, introduction, closeLabel, onClose, onBackToCode }: LearningSidecarHeaderProps) {
   const coversCode = useFullScreenSidecar()
+  const overCode = useOverlaySidecar()
   return (
     <header className="learning-sidecar-header">
       <div className="learning-sidecar-mark" aria-hidden="true"><GraduationCap size={21} /></div>
       <div>
-        {!coversCode && <p className="eyebrow">Stays beside your code</p>}
+        {!overCode && <p className="eyebrow">Stays beside your code</p>}
         <h2 id={titleId}>{title}</h2>
         {introduction && <p>{introduction}</p>}
       </div>

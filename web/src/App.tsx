@@ -56,7 +56,7 @@ import { hasClerkPublishableKey } from './lib/clerk'
 import { AuthControls, SignInButton, SignOutButton } from './components/AuthControls'
 import { ClassroomReviewPanel } from './components/ClassroomReviewPanel'
 import { ProjectFeedback } from './components/ProjectFeedback'
-import { LEARNING_SIDECAR_OVERLAY_QUERY } from './hooks/useOverlaySidecar'
+import { COACH_WAITS_QUERY } from './hooks/useOverlaySidecar'
 import type { LearningTab } from './lib/learningTabs'
 import { LazyLearningSidecar } from './components/LazyLearningSidecar'
 import { PracticeSessionPanel } from './components/PracticeSessionPanel'
@@ -371,7 +371,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   }, [])
   const handleErrorAdviceChange = useCallback((context: ErrorCoachContext) => {
     setLearningCoachContext(context)
-    if (context && typeof window.matchMedia === 'function' && !window.matchMedia(LEARNING_SIDECAR_OVERLAY_QUERY).matches) {
+    if (context && typeof window.matchMedia === 'function' && !window.matchMedia(COACH_WAITS_QUERY).matches) {
       setLearningTab('coach')
       setLearningSidecarOpen(true)
     }
@@ -2764,6 +2764,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       )}
 
       <MobileHome
+        account={cloudEnabled && !isSignedIn && cloudAuth.status !== 'checking' && cloudAuth.status !== 'off' ? <AuthControls cloudEnabled sessionLoading={authLoading} /> : null}
         active={mobileTab === 'home'}
         file={activeFile}
         project={project}
