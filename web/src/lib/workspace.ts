@@ -338,14 +338,17 @@ export function emptyEntryHint(path: string) {
 
 /** False when the browser refuses, and when it never answers: some do neither. */
 export async function writeClipboardText(text: string) {
+  let timer: number | undefined
   try {
     await Promise.race([
       navigator.clipboard.writeText(text),
-      new Promise((_, reject) => { window.setTimeout(reject, 3000) }),
+      new Promise((_, reject) => { timer = window.setTimeout(reject, 3000) }),
     ])
     return true
   } catch {
     return false
+  } finally {
+    window.clearTimeout(timer)
   }
 }
 

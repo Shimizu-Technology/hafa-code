@@ -10,7 +10,7 @@ describe('notice tones', () => {
     ['Cloud save failed: offline. Your local copy is safe; retry 1 of 3 is scheduled.', 'danger'],
     ["No answer came back, so we can't tell if this went through. Your local copy is safe; retry 1 of 3 is scheduled.", 'warning'],
     ['Could not duplicate project: Classroom service unavailable', 'danger'],
-    ['Clipboard blocked. Select the link to copy it.', 'warning'],
+    ['The link may not have been copied. Paste to check, or select it and copy it yourself.', 'warning'],
     ['Keep at least one active project in the library.', 'warning'],
     ['This classroom is archived and read-only.', 'warning'],
     ['Opened your Python project “Expenses”.', 'success'],

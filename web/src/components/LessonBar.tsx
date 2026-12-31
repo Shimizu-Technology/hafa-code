@@ -4,7 +4,7 @@ import type { LessonReturn } from '../lib/starterLinks'
 
 type LessonBarProps = {
   lesson: LessonReturn
-  /** Copies the project's code; resolves false when the clipboard is blocked. */
+  /** Copies the project's code; resolves false when that may not have worked. */
   onCopyForLearn: (opener: HTMLButtonElement) => Promise<boolean>
   /** Shown only when the lesson link allows the hint helper. Builds and opens the hand-off at the tap. */
   onGetHint?: () => void
