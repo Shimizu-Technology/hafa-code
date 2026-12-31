@@ -1289,6 +1289,108 @@ describe('App language guide practice projects', () => {
       expect(saves).toHaveBeenCalledTimes(1)
     }, 15_000)
 
+    describe('typing while the account is asked to do something with the project', () => {
+      type SaveResult = Awaited<ReturnType<typeof api.updateProject>>
+
+      /** An account whose server refuses a save made on an older version, as Rails does. Each answer waits for the test. */
+      async function openLoops(archived = false) {
+        const user = userEvent.setup()
+        let stored: SavedProject = { ...inCloud('11', 1, 'Loops'), archivedAt: archived ? '2026-12-01T00:00:00.000Z' : null }
+        getProjects.mockResolvedValue({ data: archived ? [inCloud('12', 1, 'Lists'), stored] : [stored, inCloud('12', 1, 'Lists')], error: null })
+        const waiting: Array<{ name: string; answer: () => void }> = []
+        const asked = (name: string, change: () => Partial<SavedProject> | null) => new Promise<SaveResult>((resolve) => {
+          waiting.push({ name, answer: () => {
+            const next = change()
+            if (next) stored = { ...stored, ...next, lockVersion: stored.lockVersion! + 1, updatedAt: new Date(Date.now() + 1_000).toISOString() }
+            resolve(next
+              ? { data: stored, error: null, status: 200, code: null, conflictProject: null }
+              : { data: null, error: 'Conflict', status: 409, code: 'project_conflict', conflictProject: stored })
+          } })
+        })
+        vi.mocked(api.updateProject).mockImplementation((sent) => asked('save', () => sent.lockVersion === stored.lockVersion ? { title: sent.title, files: sent.files } : null))
+        vi.spyOn(api, 'archiveProject').mockImplementation(() => asked('archive', () => ({ archivedAt: '2026-12-02T00:00:00.000Z' })))
+        vi.spyOn(api, 'unarchiveProject').mockImplementation(() => asked('restore', () => ({ archivedAt: null })))
+        vi.spyOn(api, 'createCheckpoint').mockResolvedValue({ data: null, error: 'Not in this test' } as Awaited<ReturnType<typeof api.createCheckpoint>>)
+        become(1)
+        render(<App />)
+        await screen.findAllByText('Lists')
+        if (archived) {
+          const list = document.querySelector<HTMLElement>('.sidebar-content')!
+          await user.click(within(list).getByRole('button', { name: /^Archived/ }))
+          await user.click(within(list).getByRole('button', { name: /Loops/ }))
+        }
+        await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Loops'))
+        return {
+          user,
+          type: (text: string) => act(async () => editorHarness.onChange!(text)),
+          /** Lets the server answer the next request, which has to be this one. */
+          answer: async (name: string) => {
+            await waitFor(() => expect(waiting[0]?.name).toBe(name), { timeout: 3_000 })
+            await act(async () => waiting.shift()!.answer())
+          },
+          expectKept: async (text: string) => {
+            const mine = () => readList(1)!.projects.filter(({ title }) => title.includes('Loops')).map(({ id, files }) => [id, files[0].content])
+            await waitFor(() => expect(mine()).toEqual([['11', text]]))
+            // Every save that is still to come gets its answer.
+            await waitFor(async () => {
+              const next = waiting.shift()
+              if (next) await act(async () => next.answer())
+              expect(stored.files[0].content).toBe(text)
+            }, { timeout: 4_000 })
+            await act(async () => {})
+            expect(mine()).toEqual([['11', text]])
+          },
+        }
+      }
+      const archive = async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Archive' }))
+        await user.click(screen.getByRole('button', { name: 'Archive project' }))
+      }
+      const restore = async (user: ReturnType<typeof userEvent.setup>) => user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Restore' }))
+
+      it('keeps what is typed while a checkpoint saves the project first', async () => {
+        const { user, type, answer, expectKept } = await openLoops()
+        await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+        await type('# typed meanwhile')
+        await answer('save')
+        await expectKept('# typed meanwhile')
+      }, 15_000)
+
+      it.each(['save', 'archive'])('keeps what is typed while an archive waits for its %s', async (moment) => {
+        const { user, type, answer, expectKept } = await openLoops()
+        await archive(user)
+        if (moment === 'archive') await answer('save')
+        await type('# typed meanwhile')
+        if (moment === 'save') await answer('save')
+        await answer('archive')
+        await screen.findByText('Loops archived.')
+        await expectKept('# typed meanwhile')
+      }, 15_000)
+
+      it.each(['before', 'during'])('keeps what is typed in an archived project just %s its restore', async (moment) => {
+        const { user, type, answer, expectKept } = await openLoops(true)
+        if (moment === 'before') await type('# typed meanwhile')
+        await restore(user)
+        if (moment === 'before') await answer('save')
+        else await type('# typed meanwhile')
+        await answer('restore')
+        await screen.findByText('Loops restored.')
+        await expectKept('# typed meanwhile')
+      }, 15_000)
+
+      it('waits for a save already on its way before it archives', async () => {
+        const { user, type, answer, expectKept } = await openLoops()
+        await type('# typed first')
+        await waitFor(() => expect(api.updateProject).toHaveBeenCalledTimes(1), { timeout: 3_000 })
+        await archive(user)
+        await answer('save')
+        await answer('save')
+        await answer('archive')
+        await screen.findByText('Loops archived.')
+        await expectKept('# typed first')
+      }, 15_000)
+    })
+
     it('hands a project that another tab made meanwhile to nobody, when it learns that someone else is here', async () => {
       const theirs = inCloud('11', 1, 'Private loops')
       localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: fingerprint(theirs) } }))
