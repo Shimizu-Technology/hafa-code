@@ -5,7 +5,7 @@ export const NOTICE_AUTO_DISMISS_MS = 4_000
 
 const DANGER = /\b(fail(ed|s)?|could not|couldn['’]t|error|unavailable|conflict)\b/i
 const WARNING = /\b(blocked|disabled|can['’]t check|can['’]t tell|only on this computer|read-only|archived and|keep at least|can include up to|can only be|ended before|enter (an?|at least)|restore this classroom)\b/i
-const SUCCESS = /\b(copied|downloaded|created|saved|restored|duplicated|deleted|renamed|archived|imported|exported|joined|updated|revoked|removed|queued|added|signed in|is now|loaded|opened)\b/i
+const SUCCESS = /\b(copied|downloaded|created|saved|restored|duplicated|deleted|renamed|archived|imported|exported|joined|updated|revoked|removed|queued|added|signed in|is now|loaded|opened|sent)\b/i
 
 /**
  * Chooses a toast tone from the notice text so every existing message gets a

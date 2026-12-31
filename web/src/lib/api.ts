@@ -37,9 +37,8 @@ export interface CloudOrgInvitation {
   email?: string
   role: 'student' | 'instructor'
   invitation_url?: string
-  email_sent?: boolean
-  email_queued?: boolean
-  delivery_status?: 'pending' | 'queued' | 'sent' | 'failed'
+  /** `unknown`: no clear answer came from the email service, so the email may or may not have gone out. */
+  delivery_status?: 'pending' | 'queued' | 'sent' | 'failed' | 'unknown'
   delivery_error?: string
   last_sent_at?: string
   send_attempts?: number
@@ -414,8 +413,8 @@ export const api = {
     return res.error ? { data: null, error: res.error } : { data: res.data?.members ?? [], error: null }
   },
   getOrgInvitations: async (organizationId: string) => {
-    const res = await fetchApi<{ invitations: CloudOrgInvitation[] }>(`/api/v1/organizations/${organizationId}/invitations`)
-    return res.error ? { data: null, error: res.error } : { data: res.data?.invitations ?? [], error: null }
+    const res = await fetchApi<{ email_available?: boolean; invitations: CloudOrgInvitation[] }>(`/api/v1/organizations/${organizationId}/invitations`)
+    return res.error ? { data: null, error: res.error } : { data: { emailAvailable: res.data?.email_available === true, invitations: res.data?.invitations ?? [] }, error: null }
   },
   createOrgInvitation: async (organizationId: string, email: string, role: CloudOrgInvitation['role']) => {
     const res = await fetchApi<{ invitation: CloudOrgInvitation }>(`/api/v1/organizations/${organizationId}/invite`, {

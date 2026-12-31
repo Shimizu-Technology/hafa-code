@@ -30,6 +30,7 @@ module Api
               metadata: { kind: share.kind }
             ) if organization
             render json: { share: share_json(share) }, status: :created
+            ExpiredData.clean_up_daily
           else
             render json: { errors: share.errors.full_messages }, status: :unprocessable_entity
           end

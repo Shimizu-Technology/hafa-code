@@ -3,42 +3,89 @@ require "cgi"
 class OrganizationInviteEmailService
   BRAND_NAME = "Hafa Code"
   DEFAULT_REPLY_TO_EMAIL = "support@shimizu-technology.com"
-  class ConfigurationError < StandardError; end
+  NOT_SENT = "The email wasn't sent. Copy the link and send it yourself."
+  NOT_SURE = "We can't tell if the email went out. Copy the link and send it yourself to be sure. Sending it again could send it twice."
+  # The service said no, or we never reached it. After any other error the email may have gone out.
+  REFUSED = [
+    Resend::Error::InvalidRequestError, Resend::Error::RateLimitExceededError,
+    Net::OpenTimeout, SocketError, Errno::ECONNREFUSED, Errno::EHOSTUNREACH, Errno::ENETUNREACH
+  ].freeze
 
   class << self
-    def send_invite!(invitation:, invitation_url:)
-      raise ConfigurationError, "Invitation email is not configured" unless configured?
-
-      response = Resend::Emails.send(
-        {
-          from: from_email,
-          reply_to: reply_to_email,
-          to: invitation.email,
-          subject: "#{invitation.invited_by.full_name} invited you to #{invitation.organization.name} on #{BRAND_NAME}",
-          html: invite_html(invitation: invitation, invitation_url: invitation_url),
-          text: invite_text(invitation: invitation, invitation_url: invitation_url)
-        }
-      )
-
-      Rails.logger.info("[OrgInviteEmail] sent invitation #{invitation.id}")
-      response
+    def configured?
+      ENV["RESEND_API_KEY"].present? && from_email.present?
     end
 
-    def configured?
-      if ENV["RESEND_API_KEY"].blank?
-        Rails.logger.warn("[OrgInviteEmail] RESEND_API_KEY not configured; skipping invite email")
-        return false
-      end
+    # Emails each invitation its link, in one request, and notes on each what became of it.
+    # Takes up to 100 invitations as { invitation => link }, and returns those that nobody revoked meanwhile.
+    def deliver(links)
+      invitations = links.keys
+      return invitations unless configured?
 
-      if from_email.blank?
-        Rails.logger.warn("[OrgInviteEmail] RESEND_FROM_EMAIL or MAILER_FROM_EMAIL not configured; skipping invite email")
-        return false
-      end
-
-      true
+      outcomes = send_all(invitations, links.map { |invitation, invitation_url| message(invitation, invitation_url) })
+      invitations.zip(outcomes).filter_map { |invitation, outcome| invitation if note(invitation, outcome) }
     end
 
     private
+
+    # For each invitation the ID of its email, :refused, or :unclear. An error is logged by its kind only: the message
+    # can quote someone's address.
+    def send_all(invitations, messages)
+      read_answer(Resend::Batch.send(messages, options: { batch_validation: "permissive", idempotency_key: idempotency_key(invitations) }), messages.size)
+    rescue StandardError => e
+      # The library has no class of its own for "forbidden", such as a sender's domain that isn't set up.
+      refused = REFUSED.any? { |kind| e.is_a?(kind) } || (e.is_a?(Resend::Error) && e.instance_variable_get(:@code) == 403)
+      Rails.logger.error("[OrgInviteEmail] #{refused ? "nothing sent" : "no clear answer"}: #{e.class}")
+      messages.map { refused ? :refused : :unclear }
+    end
+
+    # The answer holds an ID for each email that went out, in our order, and the places of the ones that were refused.
+    # When the two don't add up, we can't say which ID belongs to whom.
+    def read_answer(response, count)
+      refused = Array(response[:errors]).map { |error| error["index"] }
+      ids = Array(response[:data]).map { |email| email["id"].presence }
+      places = (0...count).to_a - refused
+      return [ :unclear ] * count unless ids.all? && ids.uniq.size == ids.size && ids.size == places.size && count - refused.size == places.size
+
+      Array.new(count) { |place| refused.include?(place) ? :refused : ids[places.index(place)] }
+    end
+
+    # The same until an answer is clear, so that a second try can't send a second email. A renewed link is a new email.
+    def idempotency_key(invitations)
+      Digest::SHA256.hexdigest(invitations.map { |invitation| [ invitation.id, invitation.token, invitation.send_attempts ] }.to_json)
+    end
+
+    # While we waited, someone may have renewed or revoked the invitation, or the student accepted it. Then this is
+    # about an old link and isn't saved. Returns whether the invitation is still there.
+    def note(invitation, outcome)
+      Rails.logger.info("[OrgInviteEmail] invitation #{invitation.id}: #{outcome.is_a?(Symbol) ? outcome : "sent"}")
+      result = case outcome
+      when :refused then { delivery_status: "failed", delivery_error: NOT_SENT, send_attempts: invitation.send_attempts + 1 }
+      when :unclear then { delivery_status: "unknown", delivery_error: NOT_SURE }
+      else { delivery_status: "sent", delivery_error: nil, last_sent_at: Time.current, send_attempts: invitation.send_attempts + 1, provider_message_id: outcome }
+      end
+      # The teacher hears it even if it can't be saved.
+      invitation.assign_attributes(result)
+      OrganizationInvitation.where(id: invitation.id, token: invitation.token, accepted_at: nil).update_all(result.merge(updated_at: Time.current))
+      invitation.reload
+      true
+    rescue ActiveRecord::RecordNotFound
+      false
+    rescue ActiveRecord::ActiveRecordError => e
+      Rails.logger.error("[OrgInviteEmail] could not save what became of invitation #{invitation.id}: #{e.class}")
+      true
+    end
+
+    def message(invitation, invitation_url)
+      {
+        from: from_email,
+        reply_to: reply_to_email,
+        to: invitation.email,
+        subject: "#{invitation.invited_by.full_name} invited you to #{invitation.organization.name} on #{BRAND_NAME}",
+        html: invite_html(invitation: invitation, invitation_url: invitation_url),
+        text: invite_text(invitation: invitation, invitation_url: invitation_url)
+      }
+    end
 
     def from_email
       ENV["RESEND_FROM_EMAIL"].presence || ENV["MAILER_FROM_EMAIL"].presence

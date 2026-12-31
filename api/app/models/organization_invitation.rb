@@ -15,7 +15,7 @@ class OrganizationInvitation < ApplicationRecord
     conditions: -> { where(accepted_at: nil) },
     message: "already has a pending invitation for this organization"
   }
-  validates :delivery_status, inclusion: { in: %w[pending queued sent failed] }
+  validates :delivery_status, inclusion: { in: %w[pending queued sent failed unknown] }
 
   before_validation :normalize_email
   before_validation :ensure_token

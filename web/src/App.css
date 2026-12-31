@@ -2860,6 +2860,7 @@ textarea {
 .pending-invite-list {
   border-bottom: 1px solid var(--border-subtle);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
 }
@@ -2874,6 +2875,10 @@ textarea {
 .section-row strong,
 .invite-row strong {
   font-family: var(--font-ui);
+}
+
+.invite-row strong {
+  overflow-wrap: anywhere;
 }
 
 .section-row small,
