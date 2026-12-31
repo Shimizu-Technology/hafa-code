@@ -1937,6 +1937,20 @@ describe('App language guide practice projects', () => {
       expect(everywhere()).not.toContain('Demo Maker')
     })
 
+    it("saves a classmate's exported class project as the student's own, outside the class", async () => {
+      const made = { ...createProject('python', 'From a classmate'), owner: { id: 2, fullName: 'Demo Maker' }, organizationId: '9', organization: { id: 9, name: 'Demo Class', slug: 'demo-class' }, visibility: 'organization' }
+      const create = vi.spyOn(api, 'createProject').mockResolvedValue({ data: null, error: 'Service unavailable' } as never)
+      authHarness.value = student(1)
+      render(<App />)
+      await act(async () => {})
+      const file = Object.assign(new File([], 'lab.json', { type: 'application/json' }), { text: () => Promise.resolve(JSON.stringify(made)) })
+      await userEvent.setup().upload(document.querySelector<HTMLInputElement>('input[accept="application/json,.json"]')!, file)
+      const sent = () => create.mock.calls.map(([project]) => project).find(({ title }) => title === 'From a classmate')
+      await waitFor(() => expect(sent()).toBeTruthy(), { timeout: 4000 })
+      expect(sent()).toMatchObject({ files: made.files, organizationId: null, visibility: 'private' })
+      expect(everywhere()).not.toContain('Demo Class')
+    })
+
     it('leaves nothing of a visitor with the student whose list showed, when a letter comes in the same moment as the answer', async () => {
       const theirs = inCloud('11', 1, 'Private loops')
       localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: fingerprint(theirs) } }))

@@ -427,21 +427,22 @@ export function exportProject(project: SavedProject) {
     downloadBlob(new Blob([project.files[0].content], { type: 'text/plain;charset=utf-8' }), format.fileName)
     return format
   }
-  downloadBlob(new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }), format.fileName)
+  downloadBlob(new Blob([JSON.stringify(projectSnapshot(project), null, 2)], { type: 'application/json' }), format.fileName)
   return format
 }
 
 export function parseImportedProject(raw: string): SavedProject {
   const parsed = JSON.parse(raw) as Partial<SavedProject>
   const now = new Date().toISOString()
+  // Only the project itself. Older links and files also name their maker and class, but the copy belongs to whoever opens it.
   const normalized = normalizeProject({
-    ...parsed,
+    title: parsed?.title,
+    kind: parsed?.kind,
+    entryPath: parsed?.entryPath,
+    files: parsed?.files,
     id: crypto.randomUUID(),
-    // The copy belongs to whoever opens it. Older links and exported files still name their maker.
-    owner: null,
     createdAt: now,
     updatedAt: now,
-    archivedAt: null,
   })
 
   if (!normalized) {
