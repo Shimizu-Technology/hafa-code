@@ -270,7 +270,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   const replacingCloudIdRef = useRef(false)
   /** Local IDs that a first cloud save replaced, for edits made before the page has caught up. */
   const replacedProjectIdsRef = useRef(new Map<string, string>())
-  /** The key of each copy that was asked for and never confirmed. */
+  /** The key of each copy that was asked for and is not here yet. */
   const copyKeysRef = useRef(new Map<string, string>())
   /** Project versions the server refused, and the conflict copy that took over their text. */
   const refusedVersionsRef = useRef(new Map<string, string>())
@@ -661,7 +661,8 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
             lockVersion: savedProject.lockVersion,
           }
       const projectNeedingAnotherSave = latestProject && changedWhileSaving ? withSavedDetails(latestProject) : null
-      const applySave = (current: ProjectLibrary): ProjectLibrary => ({
+      // Deleted here meanwhile, there is nothing to replace, and the account's copy stays.
+      const applySave = (current: ProjectLibrary): ProjectLibrary => !current.projects.some(({ id }) => id === projectId) ? current : ({
         activeProjectId: current.activeProjectId === projectId ? savedProject.id : current.activeProjectId,
         // After a reload, the list can have the account's copy of a new project beside it.
         projects: current.projects.filter(({ id }) => id !== savedProject.id || id === projectId).map((candidate) => candidate.id === projectId ? withSavedDetails(candidate) : candidate),
@@ -1664,10 +1665,12 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       const saved = await api.updateProject(newest)
       // An earlier save whose answer never arrived. If it had an earlier text, this one goes over it.
       const { conflictProject } = saved
-      if (conflictProject && sameText(conflictProject, newest)) return { ...saved, data: conflictProject, error: null }
-      return conflictProject && wasSent(newest.id, conflictProject) ? api.updateProject({ ...newest, lockVersion: conflictProject.lockVersion }) : saved
+      const answer = conflictProject && sameText(conflictProject, newest) ? { ...saved, data: conflictProject, error: null }
+        : conflictProject && wasSent(newest.id, conflictProject) ? await api.updateProject({ ...newest, lockVersion: conflictProject.lockVersion })
+        : saved
+      if (showsAccountText(answer)) forgetSent(newest.id)
+      return answer
     })
-    if (showsAccountText(res)) forgetSent(projectToFlush.id)
     if (res.error || !res.data) {
       updateCloudSaveStatus(projectToFlush.id, res.code === 'project_conflict' ? 'conflict' : 'pending')
       say(res.code === 'project_conflict'
@@ -1792,15 +1795,15 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       if (copy) {
         accountLibrary?.confirm(copy)
       } else if (isSignedIn && isCloudProjectId(sourceProject.id)) {
-        // Asked again after no answer, this is the same copy. After an answer, or a change, it is a new one.
+        // Asked again before it is here, this is the same copy. After that, or after a change, it is a new one.
         const wanted = copyOf(sourceProject)
         const key = copyKeysRef.current.get(wanted) ?? crypto.randomUUID()
         copyKeysRef.current.set(wanted, key)
         const response = await api.duplicateProject(sourceProject.id, copyDestinationId, key)
-        if (response.code !== 'no_answer') copyKeysRef.current.delete(wanted)
         const isGone = response.status === 403 || response.status === 404
         copy = response.data ?? (askedBefore && isGone ? await findCopy() : undefined)
         if (!copy) {
+          if (isGone) copyKeysRef.current.delete(wanted)
           setNotice(`${problem('Could not duplicate project', response)}.`)
           return
         }
@@ -1815,6 +1818,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
         noteCopy(copy, sourceProject)
       }
 
+      copyKeysRef.current.delete(copyOf(sourceProject))
       clearPendingPracticeCheck()
       if (copyDestinationId !== activeOrganizationId) suppressNextCloudLoadNoticeRef.current = true
       setActiveOrganizationId(copyDestinationId)

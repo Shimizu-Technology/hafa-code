@@ -47,3 +47,12 @@ export function forgetSent(projectId: string) {
   const { [projectId]: known, ...others } = read()
   if (known) write(others)
 }
+
+/** The account leaves this tab. */
+export function forgetAllSent() {
+  try {
+    sessionStorage.removeItem(SENT_STORAGE_KEY)
+  } catch {
+    // Nothing is kept.
+  }
+}

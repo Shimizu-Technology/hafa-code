@@ -1435,6 +1435,31 @@ describe('App language guide practice projects', () => {
         expect(screen.getByLabelText<HTMLTextAreaElement>('Code editor').value).toBe('# line 2')
       })
 
+      it.each([['the only project', false], ['one of two', true]])('stays in the list when its unsent double is deleted while that is being sent again: %s', async (_name, hasOther) => {
+        const { open, made, keys } = await openEmpty([5 * 60_000, 30_000])
+        await send()
+        if (hasOther) made.set('other', inCloud('12', 1, 'Lists', '# lists'))
+        act(() => { window.dispatchEvent(new Event('pagehide')) })
+        open.unmount()
+        setOpenWorkspace(null)
+        resetArrivalForTests()
+        render(<App />)
+        for (let second = 0; second < 3; second += 1) await later(1_000)
+        expect(keys).toHaveLength(2)
+        const ids = () => readList(1)!.projects.map(({ id }) => id).sort()
+        expect(ids()).toHaveLength(hasOther ? 3 : 2)
+        const press = (name: string) => act(async () => screen.getByRole('button', { name }).click())
+        await press('More project actions')
+        await press('Delete')
+        await press('Delete project')
+        await later(500)
+        const left = hasOther ? ['12', '50'] : ['50']
+        expect(ids()).toEqual(left)
+        await later(60_000)
+        expect(ids()).toEqual(left)
+        expect(screen.getByLabelText('Project name')).toBeTruthy()
+      })
+
       it('becomes a project of its own when someone went on with the one it made', async () => {
         const { made, inAccount } = await openEmpty([5 * 60_000])
         await send()
@@ -1451,10 +1476,12 @@ describe('App language guide practice projects', () => {
         const { open } = await openEmpty([5 * 60_000])
         await send()
         await type('# line 2')
+        expect(sessionStorage.getItem('hafa-code-sent-v1')).toMatch(/\d/)
         become(null)
         open.rerender(<App />)
         await later(0)
         expect(everywhere()).not.toContain('line 2')
+        expect(sessionStorage.getItem('hafa-code-sent-v1')).toBeNull()
         expect(screen.getByText(/1 project has changes that are only on this computer/)).toBeTruthy()
         await later(5 * 60_000)
         expect(kept()).toEqual(['# line 2'])
@@ -1664,10 +1691,26 @@ describe('App language guide practice projects', () => {
         expect(readList(1)!.projects.filter(({ title }) => title.includes('Conflict'))).toEqual([])
       }, 15_000)
 
+      it('keeps the text of a second Save in mind when the first one is answered', async () => {
+        const { user, type, answer, server } = await openLoops()
+        const save = () => user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+        await save()
+        await type('# typed first')
+        await save()
+        await answer('save')
+        await answer('save', false)
+        await type('# typed since')
+        await answer('save')
+        await answer('save')
+        await waitFor(() => expect(server().files[0].content).toBe('# typed since'))
+        await screen.findByText('Saved to cloud + local backup')
+        expect(readList(1)!.projects.filter(({ title }) => title.includes('Conflict'))).toEqual([])
+      }, 15_000)
+
       it('asks for the same copy again when nobody knows if it was made, and for a new one after that', async () => {
         const { user, answer } = await openLoops()
         const lost = { data: null, error: "No answer came back, so we can't tell if this went through", status: 0, code: 'no_answer', conflictProject: null }
-        const copy = vi.spyOn(api, 'duplicateProject').mockResolvedValueOnce(lost).mockResolvedValue({ data: inCloud('13', 1, 'Loops Copy'), error: null, status: 200, code: null, conflictProject: null })
+        const copy = vi.spyOn(api, 'duplicateProject').mockResolvedValueOnce(lost).mockResolvedValueOnce({ ...lost, error: 'Not now', status: 500, code: null }).mockResolvedValue({ data: inCloud('13', 1, 'Loops Copy'), error: null, status: 200, code: null, conflictProject: null })
         const duplicate = async () => {
           await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Duplicate' }))
           await user.click(screen.getByRole('button', { name: 'Duplicate here' }))
@@ -1676,14 +1719,17 @@ describe('App language guide practice projects', () => {
         await duplicate()
         await screen.findByText(/^No answer came back/)
         const keys = () => copy.mock.calls.map(([, , key]) => key)
-        await user.click(screen.getByRole('button', { name: 'Duplicate here' }))
-        await answer('save')
-        await screen.findByText(/^Project duplicated/)
-        expect(keys()[1]).toBe(keys()[0])
+        // A server in trouble does not say if it was made.
+        for (const says of [/^Could not duplicate project: Not now/, /^Project duplicated/]) {
+          await user.click(screen.getByRole('button', { name: 'Duplicate here' }))
+          await answer('save')
+          await screen.findByText(says)
+        }
+        expect(new Set(keys()).size).toBe(1)
         await user.click(within(document.querySelector<HTMLElement>('.sidebar-content')!).getByRole('button', { name: /^Loops(?! Copy)/ }))
         await duplicate()
-        await waitFor(() => expect(keys()).toHaveLength(3))
-        expect(keys()[2]).not.toBe(keys()[0])
+        await waitFor(() => expect(keys()).toHaveLength(4))
+        expect(keys()[3]).not.toBe(keys()[0])
       }, 15_000)
 
       it.each([

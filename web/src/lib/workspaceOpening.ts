@@ -3,6 +3,7 @@ import { clearSentWork, moveProjects, projectsToOffer, readList, sortBrowserList
 import { resetLessonLinksCache } from './lessonLinks'
 import { resetPracticeProgressCache } from './practiceProgress'
 import type { SavedProject } from './projectTypes'
+import { forgetAllSent } from './sentTexts'
 import { requestedStarterKind } from './workspace'
 import { setOpenWorkspace, type WorkspaceAccount } from './workspaceAccount'
 
@@ -53,6 +54,7 @@ export function passOnTyped() {
 }
 
 export function noteDeparture(next: Departure) {
+  forgetAllSent()
   departure = next
 }
 
