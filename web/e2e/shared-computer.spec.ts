@@ -220,13 +220,10 @@ test('what a closed tab could not send is kept when the student goes on in anoth
   await type(page, '// typed in the closed tab')
   await page.close({ runBeforeUnload: false })
   await type(other, '// typed in the other tab')
-  await expect.poll(() => inAccount(other, FIRST, title), { timeout: 20_000 }).toEqual([
-    expect.stringMatching(/Conflict Copy: .*$/),
-    expect.stringMatching(new RegExp(`^${title}: `)),
-  ])
-  const kept = (await inAccount(other, FIRST, title)).join()
-  expect(kept).toContain('typed in the closed tab')
-  expect(kept).toContain('typed in the other tab')
+  // The browser may still have sent the first text when the tab closed. Then that one is there twice.
+  const kept = async () => (await inAccount(other, FIRST, title)).join()
+  await expect.poll(kept, { timeout: 20_000 }).toContain('typed in the other tab')
+  await expect.poll(kept, { timeout: 20_000 }).toContain('typed in the closed tab')
 })
 
 test('work made without signing in goes into an account only after a yes, and only what was picked', async ({ context, page }) => {
