@@ -1148,8 +1148,12 @@ textarea {
 }
 
 .editor-expanded {
-  --workspace-pane-height: clamp(480px, calc(100dvh - 160px), 900px);
+  /* The bars above the editor and its own header. The rest of the window is for the code. */
+  --around-code: 180px;
+  --workspace-pane-height: clamp(320px, calc(100dvh - var(--around-code) - var(--lesson-bar-room, 0px)), 900px);
 }
+
+.editor-expanded:has(.lesson-bar) { --lesson-bar-room: 64px; }
 
 .editor-expanded .workspace { grid-template-columns: minmax(0, 1.65fr) minmax(320px, 0.55fr); }
 
@@ -1403,6 +1407,10 @@ textarea {
   box-shadow: inset 0 -2px 0 var(--accent-gold);
 }
 
+/* A name longer than the list ends in "…". */
+.file-tab-list button { max-width: 100%; }
+.file-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
 .entry-dot {
   margin-left: var(--space-1);
   padding: 1px var(--space-1);
@@ -1518,7 +1526,8 @@ textarea {
 .file-browser-list {
   display: grid;
   gap: var(--space-1);
-  max-height: 150px;
+  /* Three files fit, as in a new web project. */
+  max-height: 174px;
   overflow: auto;
   padding: var(--space-1) var(--space-3) var(--space-2);
   scrollbar-width: thin;
@@ -2304,8 +2313,14 @@ textarea {
 /* On laptops the learning column takes Output's place, the code stays where it is, and Output moves under it. */
 @media (min-width: 1180px) and (max-width: 1599px) {
   .app-shell:not(.editor-expanded):has(> .coding-stage.learning-open) { --editor-height: clamp(280px, 46dvh, 620px); }
+  /* Expanded, the code stops above Output's bar, so Run stays in view. */
+  .editor-expanded:has(> .coding-stage.learning-open) { --around-code: 252px; }
   .coding-stage.learning-open { grid-template-columns: minmax(0, 1fr) clamp(380px, 33vw, 460px); }
   .coding-stage.learning-open .workspace { grid-template-columns: minmax(0, 1fr); }
+  /* The lesson's own buttons fit beside the learning column. */
+  .learning-open :is(.lesson-hint, .school-badge),
+  .learning-open .has-hint .lesson-label-long { display: none; }
+  .learning-open .has-hint .lesson-label-short { display: inline; }
 }
 
 /* Side-by-side learning help keeps the editor at 480px and the runner at 380px or more. */
@@ -2363,7 +2378,7 @@ textarea {
   overflow-wrap: anywhere;
 }
 .toast-action { flex: 0 0 auto; margin: -4px 0; }
-.toast-dismiss { width: var(--control-sm); min-height: var(--control-sm); margin: -4px 0; color: var(--text-muted); }
+.toast .toast-dismiss { flex: 0 0 auto; width: var(--control-lg); min-height: var(--control-lg); margin: -10px -6px -10px 0; color: var(--text-muted); }
 
 [data-color-mode="colorblind"] .toast[data-tone="danger"] .toast-message,
 [data-color-mode="colorblind"] .form-error,
@@ -2518,6 +2533,7 @@ textarea {
 /* Output sits below the code here: Run stays above the code, and the editor leaves Output in view. */
 @media (min-width: 641px) and (max-width: 1179px) and (min-height: 501px) {
   .app-shell:not(.editor-expanded) { --editor-height: clamp(280px, 42dvh, 620px); }
+  .editor-expanded { --around-code: 246px; }
   .mobile-code-runbar:not([data-kind="web"]) { display: flex; padding: var(--space-2); border-bottom: 1px solid var(--border-code); background: var(--surface-code); }
   .mobile-code-runbar button { min-height: var(--control-lg); border-color: var(--border-code); background: var(--surface-code-raised); color: var(--text-on-code); }
   /* Practice is in the bar at the top. The Rust Lab's only button here can be its download. */
@@ -2534,6 +2550,8 @@ textarea {
 
   .layout-grid,
   .sidebar-collapsed .layout-grid { grid-template-columns: minmax(0, 1fr); }
+  /* The project list is above the code here. */
+  .editor-expanded { --around-code: 390px; }
   .project-sidebar { position: static; }
   .sidebar-collapsed .project-sidebar { padding: var(--space-4); }
   .sidebar-collapsed .sidebar-header { display: flex; }
@@ -4225,6 +4243,8 @@ textarea {
   padding: var(--space-3) var(--space-4);
 }
 
+.workspace-transfer-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-4) 0; }
+
 .domain-move-instructions ol {
   margin: var(--space-2) 0 0;
   padding-left: var(--space-5);
@@ -5292,8 +5312,12 @@ textarea {
   }
 }
 
-@media (max-width: 360px) {
+/* One tab fills the row here, and its name matters more. Files shows which one is the entry. */
+@media (max-width: 400px) {
   .file-tab-list .entry-dot { display: none; }
+}
+
+@media (max-width: 360px) {
   .wordmark { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .app-bar-project { padding-left: 0; border-left: 0; }
   .mobile-home-create > div,
