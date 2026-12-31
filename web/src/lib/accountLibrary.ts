@@ -8,12 +8,15 @@ const textOf = ({ files }: SavedProject) => JSON.stringify(files.map(({ path, co
 
 /** How long another open tab gets to send its own letters before this one takes care of them. */
 const OTHER_TAB_SENDS_MS = 10_000
+/** In place of a confirmed text: this one is unsent, and the tab that typed it is gone. */
+const LEFT_BEHIND = 'left behind'
 
 /** This tab's side of one account's list, which other tabs of that account write too. */
 export function createAccountLibrary(account: number) {
   const key = storageKey(PROJECT_LIBRARY_STORAGE_KEY, account)
   const start = readList(account)
-  let confirmed: Record<string, string> = { ...start?.confirmed }
+  // What a closed tab left behind is this tab's to send now.
+  let confirmed: Record<string, string> = Object.fromEntries(Object.entries(start?.confirmed ?? {}).map(([id, text]) => [id, text === LEFT_BEHIND ? '' : text]))
   /** The text of each project that this tab last read from storage or wrote there. */
   const seen = new Map(start?.projects.map((project) => [project.id, fingerprint(project)]))
   /** Text from an older version of the site that nobody can say was sent, as this tab found it. */
@@ -56,13 +59,18 @@ export function createAccountLibrary(account: number) {
       confirmed = { ...confirmed, [project.id]: fingerprint(project) }
     },
 
+    /** A save of this project is on its way. Until its answer is in, nobody can say which text the account has. */
+    sending({ id }: SavedProject) {
+      confirmed = { ...confirmed, [id]: '' }
+    },
+
     isUnsent,
 
     /**
      * Saves this tab's list with its unsent marks, in one step. What another tab saved since stays: its
      * new projects, its text of a project that this tab did not change, and, as a Conflict Copy, unsent text
      * of one that both changed. `sending` means this browser is online and signed in, so an open tab sends its
-     * own a moment after they are typed, and a copy would double them.
+     * own a moment after they are typed, and a copy would double them. A closed tab sends nothing.
      */
     save(library: ProjectLibrary, sending: boolean): { saved: boolean; copies: SavedProject[] } {
       const copies: SavedProject[] = []
@@ -90,7 +98,7 @@ export function createAccountLibrary(account: number) {
               return [other]
             }
             const unsent = now!.confirmed[mine.id] !== otherText
-            if (unsent && !(sending && Date.now() - Date.parse(other.updatedAt) < OTHER_TAB_SENDS_MS)) copies.push(createConflictCopy(other))
+            if (unsent && !(sending && now!.confirmed[mine.id] !== LEFT_BEHIND && Date.now() - Date.parse(other.updatedAt) < OTHER_TAB_SENDS_MS)) copies.push(createConflictCopy(other))
           }
           sentText(mine)
           mark(mine.id, otherText === text && now!.confirmed[mine.id] === text ? now!.confirmed : confirmed)
@@ -114,17 +122,19 @@ export function createAccountLibrary(account: number) {
     },
 
     /**
-     * This tab goes away, or its account does. Unsent text of its own that another tab wrote over goes back,
-     * as a Conflict Copy. Text that moved to the browser's list is not lost.
+     * This tab goes away, or its account does. Its unsent text is marked as left behind. What another tab wrote
+     * over goes back, as a Conflict Copy. Text that moved to the browser's list is not lost.
      */
     leave(library: ProjectLibrary) {
       try {
         const now = read()
         const here = new Set([now, readList(null)].flatMap((list) => list?.projects.map(textOf) ?? []))
-        const lost = library.projects.filter((project) => isUnsent(project) && !here.has(textOf(project)) && !isUnused(project, account))
-        if (lost.length === 0) return
-        const copies = lost.map((project) => createConflictCopy(project))
-        localStorage.setItem(key, JSON.stringify({ activeProjectId: copies[0].id, confirmed: {}, ...now, projects: [...copies, ...(now?.projects ?? [])] }))
+        const unsent = library.projects.filter((project) => isUnsent(project) && !isUnused(project, account))
+        const copies = unsent.filter((project) => !here.has(textOf(project))).map((project) => createConflictCopy(project))
+        const projects = [...copies, ...(now?.projects ?? [])]
+        const left = projects.filter((project) => copies.includes(project) || unsent.some((mine) => mine.id === project.id && fingerprint(mine) === fingerprint(project)))
+        if (left.length === 0) return
+        localStorage.setItem(key, JSON.stringify({ activeProjectId: projects[0].id, ...now, projects, confirmed: { ...now?.confirmed, ...Object.fromEntries(left.map(({ id }) => [id, LEFT_BEHIND])) } }))
       } catch {
         // The browser refuses, and nothing more can be done from here.
       }

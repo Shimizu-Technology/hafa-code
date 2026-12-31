@@ -12,14 +12,16 @@ type BrowserProjectsDialogProps = {
 
 /** Asked once after signing in: whose are the projects that were made here with nobody signed in? */
 export function BrowserProjectsDialog({ projects, onAdd, onLeave }: BrowserProjectsDialogProps) {
-  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(projects.map(({ id }) => id)))
+  const one = projects.length === 1
+  const all = () => new Set(projects.map(({ id }) => id))
+  // Several may be the work of several students, so the quick answer takes none of them along.
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => one ? all() : new Set())
   const dialogRef = useModalFocus<HTMLElement>(true, onLeave)
   const toggle = (id: string) => setChosen((current) => {
     const next = new Set(current)
     if (!next.delete(id)) next.add(id)
     return next
   })
-  const one = projects.length === 1
   const them = one ? 'it' : 'them'
 
   return (
@@ -30,8 +32,9 @@ export function BrowserProjectsDialog({ projects, onAdd, onLeave }: BrowserProje
           <button className="ghost icon-button" type="button" aria-label="Close" onClick={onLeave}><X size={18} /></button>
         </div>
         <p id="browser-projects-help" className="helper-text">{one ? 'It was' : 'They were'} made here without signing in. Add only your own work. {one ? 'If you leave it, it' : 'The rest'} stays on this computer.</p>
+        {!one && <div className="copy-destination-head"><span aria-hidden="true">Projects</span><button className="ghost" type="button" onClick={() => setChosen(all())}>Choose all</button></div>}
         <fieldset className="copy-destination-list">
-          <legend>{one ? 'Project' : 'Projects'}</legend>
+          <legend className={one ? undefined : 'sr-only'}>{one ? 'Project' : 'Projects'}</legend>
           {projects.map((project) => (
             <label key={project.id} className={chosen.has(project.id) ? 'copy-destination active' : 'copy-destination'}>
               <input type="checkbox" checked={chosen.has(project.id)} onChange={() => toggle(project.id)} />

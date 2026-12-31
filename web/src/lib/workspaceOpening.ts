@@ -1,8 +1,9 @@
 import { isCloudProjectId } from './cloudProjectId'
-import { clearSentWork, moveProjects, readList, sortBrowserList } from './accountLists'
+import { clearSentWork, moveProjects, projectsToOffer, readList, sortBrowserList } from './accountLists'
 import { resetLessonLinksCache } from './lessonLinks'
 import { resetPracticeProgressCache } from './practiceProgress'
 import type { SavedProject } from './projectTypes'
+import { requestedStarterKind } from './workspace'
 import { setOpenWorkspace, type WorkspaceAccount } from './workspaceAccount'
 
 /** The account whose workspace this page has just closed, and why. */
@@ -44,10 +45,13 @@ export function noteDeparture(next: Departure) {
 /** Before a workspace reads any of its lists: sorts what is stored, and settles the workspace that closed. */
 export function openWorkspaceFor(account: WorkspaceAccount | null) {
   setOpenWorkspace(account)
+  if (departure && !departure.mistaken) languageLink = ''
+  const first = languageLink === null
   const { href } = window.location
   languageLink ??= /[?#&]lang=/.test(href) && !href.includes('project=') ? href : ''
-  if (account) {
+  if (account && (first || projectsToOffer(account.id).length === 0)) {
     // The page may have followed it for nobody before it learned who is here. The first account uses it up.
+    // With work to ask about, it waits for the answer: that work may be what the link was opened for.
     if (languageLink) window.history.replaceState(null, '', languageLink)
     languageLink = ''
   }
@@ -66,6 +70,13 @@ export function openWorkspaceFor(account: WorkspaceAccount | null) {
   } catch {
     // The message is only a courtesy.
   }
+}
+
+/** The language that a link asked for and the question held back. */
+export function takeLanguageLink() {
+  const kind = languageLink ? requestedStarterKind(new URL(languageLink)) : null
+  languageLink = ''
+  return kind
 }
 
 /** What this visitor opened by a link, or made, in the few seconds that the page showed someone else's list. */

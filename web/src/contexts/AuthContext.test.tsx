@@ -278,6 +278,32 @@ describe('CloudAuthProvider', () => {
       expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ id: 8, person: 'user_2' })
     })
 
+    it('closes when another tab signs out and this one cannot ask, but not while its own sign-in works', async () => {
+      const elsewhere = (value: string | null) => act(async () => {
+        if (value) localStorage.setItem(LAST, value)
+        else localStorage.removeItem(LAST)
+        window.dispatchEvent(new StorageEvent('storage', { key: LAST }))
+      })
+      await start()
+      say({ unsure: true })
+      await act(async () => {})
+      await elsewhere(JSON.stringify({ id: 7, person: 'user_1' }))
+      expect(account()).toBe('7')
+      await elsewhere(JSON.stringify({ id: 8, person: 'user_2' }))
+      expect(account()).toBe('browser')
+      // The next student is signed in there, and stays so.
+      expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ id: 8, person: 'user_2' })
+
+      cleanup()
+      localStorage.setItem(LAST, JSON.stringify({ id: 7, person: 'user_1' }))
+      await start()
+      say({ isSignedIn: true, userId: 'user_1' })
+      await waitFor(() => expect(state()).toContain('|in|'))
+      // A tab that hears late can clear the note of a student who has just signed in here.
+      await elsewhere(null)
+      expect(account()).toBe('7')
+    })
+
     it('gives no token when someone else is signed in than the open workspace belongs to', async () => {
       await start()
       say({ isSignedIn: true, userId: 'user_1' })

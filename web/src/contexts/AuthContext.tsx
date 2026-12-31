@@ -10,7 +10,7 @@ import {
 import { createLazyModule } from '../lib/lazyModule'
 import { holdOptionalDownloadsUntil, runAfterEditor } from '../lib/startupScheduler'
 import { accountOfOlderList } from '../lib/accountLists'
-import { openWorkspace, readLastAccount, rememberLastAccount, type WorkspaceAccount } from '../lib/workspaceAccount'
+import { accountLeft, openWorkspace, readLastAccount, rememberLastAccount, type WorkspaceAccount } from '../lib/workspaceAccount'
 import { noteDeparture } from '../lib/workspaceOpening'
 import type { ClerkSnapshot } from './ClerkBridge'
 
@@ -110,11 +110,12 @@ const SESSION_RETRY_MS = 5_000
 function useShownAccount(first: () => WorkspaceAccount | null) {
   const [account, setAccount] = useState(first)
   const shownRef = useRef(account)
-  const show = useCallback((next: WorkspaceAccount | null, mistaken = false) => {
+  /** `noted` keeps what another tab has noted about who is signed in. */
+  const show = useCallback((next: WorkspaceAccount | null, mistaken = false, noted = false) => {
     const left = shownRef.current
-    rememberLastAccount(next)
+    if (!noted) rememberLastAccount(next)
     if (left?.id === next?.id && left?.person === next?.person) return
-    if (left && left.id !== next?.id) noteDeparture({ left: left.id, signedIn: next?.id ?? null, mistaken })
+    if (left && left.id !== next?.id) noteDeparture({ left: left.id, signedIn: (noted ? readLastAccount() : next)?.id ?? null, mistaken })
     shownRef.current = next
     setAccount(next)
   }, [])
@@ -200,6 +201,16 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
       return current.userId === open.person ? current.getToken() : undefined
     })
   }, [])
+
+  // While this tab can't ask Clerk, another tab's word that the account has left is enough. App asks once more before a save.
+  useEffect(() => {
+    const heard = () => {
+      const current = snapshotRef.current
+      if ((!current?.isLoaded || current.unsure) && accountLeft()) show(null, false, true)
+    }
+    window.addEventListener('storage', heard)
+    return () => window.removeEventListener('storage', heard)
+  }, [show])
 
   useEffect(() => {
     if (startup !== 'after-editor') return

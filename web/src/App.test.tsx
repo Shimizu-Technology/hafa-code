@@ -14,7 +14,7 @@ import type { RunnerOutcome } from './lib/runnerOutcome'
 import { api } from './lib/api'
 import { createAccountLibrary } from './lib/accountLibrary'
 import { fingerprint } from './lib/accountLists'
-import { setOpenWorkspace } from './lib/workspaceAccount'
+import { rememberLastAccount, setOpenWorkspace } from './lib/workspaceAccount'
 import { noteDeparture, resetArrivalForTests } from './lib/workspaceOpening'
 import type { useAuthContext } from './contexts/AuthContext'
 import { createWorkspaceBackup, serializeWorkspaceBackup } from './lib/workspaceBackup'
@@ -848,12 +848,30 @@ describe('App language guide practice projects', () => {
     it('says whose work it shows while nobody can say who is signed in, and works on', async () => {
       const own = inCloud('11', 1, 'Loops')
       localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [own], confirmed: { 11: fingerprint(own) } }))
+      rememberLastAccount({ id: 1, person: 'person_1' })
       authHarness.value = { ...student(1), isSignedIn: false, user: null, account: { id: 1, person: 'person_1' }, cloudAuth: { ...TEST_CLOUD_AUTH, status: 'unavailable', retryReloadsPage: true } }
       render(<App />)
       expect(await screen.findByText("We can't check who's signed in. This is the work of the last person signed in here.")).toBeTruthy()
       act(() => editorHarness.onChange?.('# typed while cut off'))
       expect(createAccountLibrary(1).isUnsent(storedLibrary().projects[0])).toBe(true)
       expect(api.getProjects).not.toHaveBeenCalled()
+    })
+
+    it('puts nothing more into the list of a student who signed out in another tab', async () => {
+      const own = inCloud('11', 1, 'Loops')
+      localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [own], confirmed: { 11: fingerprint(own) } }))
+      rememberLastAccount({ id: 1, person: 'person_1' })
+      authHarness.value = { ...student(1), isSignedIn: false, user: null, account: { id: 1, person: 'person_1' } }
+      render(<App />)
+      await act(async () => {})
+      const heard = vi.fn()
+      window.addEventListener('storage', heard)
+      rememberLastAccount({ id: 2, person: 'person_2' })
+      act(() => editorHarness.onChange?.('# by the next student'))
+      window.removeEventListener('storage', heard)
+      expect(localStorage.getItem(`${STORAGE_KEY}:1`)).not.toContain('by the next student')
+      // The sign-in provider hears this, and closes the workspace.
+      expect(heard).toHaveBeenCalled()
     })
 
     it('gives a project’s checkpoints its number when it gets one', async () => {
@@ -888,7 +906,10 @@ describe('App language guide practice projects', () => {
         expect(question()).toBeTruthy()
         expect(sidebar()).not.toContain('Loops')
         expect(api.createProject).not.toHaveBeenCalled()
-        await user.click(screen.getByRole('checkbox', { name: /My page/ }))
+        // On a class computer the quick answer must not take other students' work along.
+        expect(screen.getAllByRole<HTMLInputElement>('checkbox').map(({ checked }) => checked)).toEqual([false, false])
+        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Add to my account' }).disabled).toBe(true)
+        await user.click(screen.getByRole('checkbox', { name: /Loops/ }))
         await user.click(screen.getByRole('button', { name: 'Add to my account' }))
         expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Loops')
         expect(guestList()).toEqual(['My page'])
@@ -922,6 +943,7 @@ describe('App language guide practice projects', () => {
           if (key === `${STORAGE_KEY}:1`) throw new DOMException('Full', 'QuotaExceededError')
           setItem.call(this, key, value)
         })
+        await userEvent.setup().click(screen.getByRole('button', { name: 'Choose all' }))
         await userEvent.setup().click(screen.getByRole('button', { name: 'Add to my account' }))
         full.mockRestore()
         expect(screen.getByText(/storage is full, so your projects could not be added. They are still here/)).toBeTruthy()
@@ -954,6 +976,79 @@ describe('App language guide practice projects', () => {
       getProjects.mockResolvedValue({ data: [inCloud('21', 2, 'Page')], error: null })
       open.rerender(<App />)
       await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Page'))
+    })
+
+    describe('a language link with work done before signing in', () => {
+      const names = () => storedLibrary().projects.map(({ title }) => title)
+      const start = async (address = '/?lang=python') => {
+        window.history.replaceState(null, '', address)
+        become(null)
+        const open = render(<App />)
+        await act(async () => {})
+        act(() => editorHarness.onChange?.('# my work'))
+        become(1)
+        open.rerender(<App />)
+        await act(async () => {})
+        return open
+      }
+
+      it('makes no second, empty project when that work is added', async () => {
+        await start()
+        // The only one is ticked: it is almost always the student's own.
+        expect(screen.getByRole<HTMLInputElement>('checkbox').checked).toBe(true)
+        expect(screen.queryByRole('button', { name: 'Choose all' })).toBeNull()
+        // Nothing goes out before the answer, not even an untouched starter.
+        await act(() => new Promise((resolve) => { setTimeout(resolve, 1_200) }))
+        expect(api.createProject).not.toHaveBeenCalled()
+        await userEvent.setup().click(screen.getByRole('button', { name: 'Add to my account' }))
+        expect(names()).toEqual(['Python Playground'])
+        await waitFor(() => expect(api.createProject).toHaveBeenCalledTimes(1), { timeout: 3_000 })
+        expect(vi.mocked(api.createProject).mock.calls[0][0].files[0].content).toBe('# my work')
+      })
+
+      it('opens the language in the account when that work is left', async () => {
+        await start()
+        await userEvent.setup().click(screen.getByRole('button', { name: 'Leave it here' }))
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Python Playground')
+        expect(storedLibrary().projects[0].files[0].content).not.toBe('# my work')
+        await waitFor(() => expect(api.createProject).toHaveBeenCalled(), { timeout: 3_000 })
+      })
+
+      it('is no link for the next student, when the first one never answered', async () => {
+        const open = await start('/?lang=ruby')
+        getProjects.mockResolvedValue({ data: [inCloud('21', 2, 'Page')], error: null })
+        become(2)
+        open.rerender(<App />)
+        await act(async () => {})
+        await userEvent.setup().click(screen.getByRole('button', { name: 'Leave it here' }))
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Page')
+      })
+
+      it('sends the starter that waited for the answer when there was no link', async () => {
+        const open = await start('/')
+        await act(() => new Promise((resolve) => { setTimeout(resolve, 1_200) }))
+        expect(api.createProject).not.toHaveBeenCalled()
+        await userEvent.setup().click(screen.getByRole('button', { name: 'Leave it here' }))
+        await waitFor(() => expect(api.createProject).toHaveBeenCalledTimes(1), { timeout: 3_000 })
+        open.unmount()
+      })
+    })
+
+    it('keeps text that was taken back while a save was on its way, when the student signs out before the answer', async () => {
+      const own = inCloud('11', 1, 'Loops', '# as before')
+      localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [own], confirmed: { 11: fingerprint(own) } }))
+      getProjects.mockResolvedValue({ data: [own], error: null })
+      become(1)
+      const open = render(<App />)
+      await act(async () => {})
+      act(() => editorHarness.onChange?.('# sent'))
+      await waitFor(() => expect(api.updateProject).toHaveBeenCalledTimes(1), { timeout: 3_000 })
+      act(() => editorHarness.onChange?.('# as before'))
+      become(null)
+      open.rerender(<App />)
+      await act(async () => {})
+      const kept = JSON.parse(localStorage.getItem(`${STORAGE_KEY}:1`) ?? 'null') as ProjectLibrary | null
+      expect(kept?.projects.map(({ files }) => files[0].content)).toEqual(['# as before'])
     })
 
     it('keeps an invitation for the student who signs in to answer it', async () => {
@@ -1022,6 +1117,7 @@ describe('App language guide practice projects', () => {
     it('hands a project that another tab made meanwhile to nobody, when it learns that someone else is here', async () => {
       const theirs = inCloud('11', 1, 'Private loops')
       localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: fingerprint(theirs) } }))
+      rememberLastAccount({ id: 1, person: 'person_1' })
       authHarness.value = { ...student(1), isSignedIn: false, isLoading: true, user: null, account: { id: 1, person: 'person_1' } }
       const open = render(<App />)
       await act(async () => {})
@@ -1038,6 +1134,7 @@ describe('App language guide practice projects', () => {
       const theirs = inCloud('11', 1, 'Private loops')
       localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: fingerprint(theirs) } }))
       window.history.replaceState(null, '', `/#project=${encodeProjectForShare({ ...createProject('python', 'Lesson one'), files: [{ path: 'main.py', language: 'python', content: '# lesson' }] })}`)
+      rememberLastAccount({ id: 1, person: 'person_1' })
       authHarness.value = { ...student(1), isSignedIn: false, isLoading: true, user: null, account: { id: 1, person: 'person_1' } }
       const open = render(<App />)
       await act(async () => {})

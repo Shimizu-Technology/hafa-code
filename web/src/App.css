@@ -4132,6 +4132,27 @@ textarea {
   font-weight: 700;
 }
 
+/* The list's label with a button beside it. The button's own height is the space around the row. */
+.copy-destination-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: 700;
+}
+
+.copy-destination-head button {
+  min-height: 44px;
+  padding: 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+
+.copy-destination-head + .copy-destination-list {
+  margin-top: 0;
+}
+
 .copy-destination {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

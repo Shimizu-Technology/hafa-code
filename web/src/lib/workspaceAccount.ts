@@ -37,6 +37,9 @@ export function readLastAccount(): WorkspaceAccount | null {
   }
 }
 
+/** Another tab has noted that nobody, or someone else, is signed in. */
+export const accountLeft = () => open.account !== null && readLastAccount()?.id !== open.account.id
+
 export function rememberLastAccount(account: WorkspaceAccount | null) {
   try {
     if (account) localStorage.setItem(LAST_ACCOUNT_STORAGE_KEY, JSON.stringify(account))

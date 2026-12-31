@@ -3,6 +3,7 @@ import { PROJECT_LIBRARY_STORAGE_KEY as KEY, createProject, loadProjectLibrary, 
 import type { SavedProject } from './projectTypes'
 import { REMOVED_PROJECTS_STORAGE_KEY, forgetRemoval, readRemovals, rememberRemoval, removalOf } from './removedProjects'
 import { createTabLibrary, withTypedSince } from './tabLibrary'
+import { moveProjects } from './accountLists'
 import { mergeWorkspaceLibraries } from './workspaceBackup'
 
 // Edits and removals share this clock, which only the tests move, so the real date never matters.
@@ -182,6 +183,18 @@ describe('two signed-out tabs', () => {
     a.hear()
     expect(texts(a.library)).toEqual(['stays', 'typed after'])
     expect(readRemovals()).toEqual({})
+  })
+
+  test('let go of the only project when it went into an account, and do not bring it back', () => {
+    store(list(project('mine')))
+    const other = openTab('b')
+    moveProjects(null, 91, new Set(['mine']))
+    expect(localStorage.getItem(KEY)).toBeNull()
+    other.hear()
+    expect(other.removed).toEqual(['mine'])
+    other.set(edit(other.library, other.library.activeProjectId, 'typed on'))
+    expect(texts(stored())).toEqual(['typed on'])
+    expect(stored().projects.some(({ id }) => id === 'mine')).toBe(false)
   })
 
   test('give a tab a starter when its only project was deleted elsewhere and nothing else may be shown', () => {

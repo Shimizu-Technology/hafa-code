@@ -235,7 +235,7 @@ function cleanLaunchParams() {
   window.history.replaceState(null, '', `${window.location.pathname}${search ? `?${search}` : ''}${nextHash ? `#${nextHash}` : ''}`)
 }
 
-function openRequestedKind(library: ProjectLibrary, kind: ProjectKind): { library: ProjectLibrary; notice: string } {
+export function openRequestedKind(library: ProjectLibrary, kind: ProjectKind): { library: ProjectLibrary; notice: string } {
   const active = library.projects.find((candidate) => candidate.id === library.activeProjectId)
   if (active?.kind === kind && !active.archivedAt && !active.organizationId) return { library, notice: '' }
   const label = projectKindDefinition(kind).label

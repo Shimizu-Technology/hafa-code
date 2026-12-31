@@ -192,6 +192,43 @@ for (const late of ['GET', 'PATCH']) test(`${late === 'GET' ? 'a list' : 'a save
   await expect.poll(() => page.evaluate(() => JSON.stringify(localStorage))).not.toContain('private to the first student')
 })
 
+test('a tab that cannot reach sign-in closes the work of a student who signs out in another', async ({ context }) => {
+  const title = `First student ${Date.now()}`
+  const setOutage = await serveClerk(context)
+  const page = await firstStudent(context, title)
+  await setOutage(page, 'script')
+  const cutOff = await context.newPage()
+  await open(cutOff, '/')
+  await openProject(cutOff, title)
+  await expect(editor(cutOff)).toContainText('private to the first student')
+  await account(page, 'Sign out').click()
+  await expectNoTrace(cutOff, title)
+  await type(cutOff, '# by the next one here')
+  await expect.poll(() => stored(cutOff)).toContain('by the next one here')
+  expect(await cutOff.evaluate(() => Object.entries(localStorage).filter(([key]) => /:\d+$/.test(key)).join())).not.toContain('by the next one here')
+})
+
+test('what a closed tab could not send is kept when the student goes on in another', async ({ context }) => {
+  const title = `First student ${Date.now()}`
+  await serveClerk(context)
+  const page = await firstStudent(context, title)
+  const other = await context.newPage()
+  await open(other, '/')
+  await openProject(other, title)
+  await expect(other.getByText('Saved to cloud + local backup')).toBeVisible({ timeout: 15_000 })
+  await page.route(/\/api\/v1\/projects/, (route) => route.request().method() === 'GET' ? route.continue() : route.abort())
+  await type(page, '// typed in the closed tab')
+  await page.close({ runBeforeUnload: false })
+  await type(other, '// typed in the other tab')
+  await expect.poll(() => inAccount(other, FIRST, title), { timeout: 20_000 }).toEqual([
+    expect.stringMatching(/Conflict Copy: .*$/),
+    expect.stringMatching(new RegExp(`^${title}: `)),
+  ])
+  const kept = (await inAccount(other, FIRST, title)).join()
+  expect(kept).toContain('typed in the closed tab')
+  expect(kept).toContain('typed in the other tab')
+})
+
 test('work made without signing in goes into an account only after a yes, and only what was picked', async ({ context, page }) => {
   const stamp = Date.now()
   await serveClerk(context)
@@ -203,7 +240,8 @@ test('work made without signing in goes into an account only after a yes, and on
   }
   await account(page, 'Sign in').click()
   await expect(question(page)).toBeVisible()
-  await question(page).getByRole('checkbox', { name: new RegExp(`Not mine ${stamp}`) }).uncheck()
+  await expect(question(page).getByRole('button', { name: 'Add to my account' })).toBeDisabled()
+  await question(page).getByRole('checkbox', { name: new RegExp(`^Mine ${stamp}`) }).check()
   await question(page).getByRole('button', { name: 'Add to my account' }).click()
   await expect(page.getByLabel('Project name')).toHaveValue(`Mine ${stamp}`)
   await expect.poll(() => inAccount(page, FIRST, `Mine ${stamp}`), { timeout: 15_000 }).toEqual([`Mine ${stamp}: # Mine`])

@@ -99,8 +99,8 @@ import { copyPreviewNote, notePreviewStarted } from './lib/unfinishedPreviews'
 import { createTabLibrary, withTypedSince, type SyncResult } from './lib/tabLibrary'
 import { createAccountLibrary } from './lib/accountLibrary'
 import { fingerprint, moveProjects, projectsToOffer, readList, rememberOffer } from './lib/accountLists'
-import { openWorkspace, setOpenWorkspace, storageKey, type WorkspaceAccount } from './lib/workspaceAccount'
-import { noteShown, openWorkspaceFor, signOutNotice } from './lib/workspaceOpening'
+import { accountLeft, openWorkspace, setOpenWorkspace, storageKey, type WorkspaceAccount } from './lib/workspaceAccount'
+import { noteShown, openWorkspaceFor, signOutNotice, takeLanguageLink } from './lib/workspaceOpening'
 import { BrowserProjectsDialog } from './components/BrowserProjectsDialog'
 import {
   COLOR_MODE_STORAGE_KEY,
@@ -126,6 +126,7 @@ import {
   isArchived,
   isCloudProjectId,
   loadInitialLibraryWithSharedProject,
+  openRequestedKind,
   mergeCloudAndLocalProjects,
   nextAvailableCopyPath,
   normalizeWorkspacePath,
@@ -529,6 +530,8 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
 
     const projectToSave = libraryRef.current.projects.find((candidate) => candidate.id === projectId)
     if (!projectToSave || (projectToSave.owner && projectToSave.owner.id !== account?.id)) return
+    // This page made it only because the list was empty. The answer may put work of the learner's own there.
+    if (offered.length > 0 && projectToSave === initial.spare) return
     // The cloud has this version already. Letters typed during a refused save queue another one, and
     // sending the other tab's version back would get that tab refused in turn.
     if (!accountLibrary.isUnsent(projectToSave)) {
@@ -538,6 +541,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
 
     updateCloudSaveStatus(projectId, 'saving')
 
+    accountLibrary.sending(projectToSave)
     const request = isCloudProjectId(projectId)
       ? api.updateProject(projectToSave)
       : api.createProject(projectToSave)
@@ -659,7 +663,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     } else {
       updateCloudSaveStatus(savedProject.id, 'saved')
     }
-  }, [account?.id, accountLibrary, clearPendingPracticeCheck, hasLoadedCloudProjects, isSignedIn, scheduleCloudSave, updateCloudSaveStatus, updateLessonLinks])
+  }, [account?.id, accountLibrary, clearPendingPracticeCheck, hasLoadedCloudProjects, initial.spare, isSignedIn, offered.length, scheduleCloudSave, updateCloudSaveStatus, updateLessonLinks])
   useEffect(() => {
     syncCloudProjectRef.current = syncCloudProject
   }, [syncCloudProject])
@@ -730,6 +734,11 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   const saveLibrary = useCallback((current: ProjectLibrary) => {
     // An account's list: the cloud settles what its tabs do, and the list keeps what the cloud does not have.
     if (accountLibrary) {
+      // Its owner signed out in another tab, and this workspace is about to close. Nothing more goes into it.
+      if (!isSignedIn && accountLeft()) {
+        window.dispatchEvent(new Event('storage'))
+        return false
+      }
       const { saved, copies } = accountLibrary.save(current, isSignedIn && navigator.onLine)
       if (saved) savedLibraryRef.current = current
       queueMicrotask(() => setLocalBackupAvailable(saved))
@@ -1030,7 +1039,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
             setActivePath(orgProject.files[0].path)
           }
         } else {
-          showCloudLoadNotice('Signed in. Your projects save to your account as you edit.')
+          showCloudLoadNotice('Signed in. New work is saved to your account.')
         }
       }
       setHasLoadedCloudProjects(true)
@@ -1557,6 +1566,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       syncTimersRef.current.delete(projectToFlush.id)
     }
 
+    accountLibrary?.sending(projectToFlush)
     const res = await api.updateProject(projectToFlush)
     if (res.error || !res.data) {
       updateCloudSaveStatus(projectToFlush.id, res.code === 'project_conflict' ? 'conflict' : 'failed')
@@ -2222,11 +2232,21 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       return
     }
     rememberOffer(account.id, offered)
-    if (moved.length === 0) return
+    const kind = takeLanguageLink()
+    const others = (current: ProjectLibrary) => current.projects.filter((project) => project !== initial.spare && !moved.some(({ id }) => id === project.id))
+    if (moved.length === 0) {
+      if (kind) {
+        const { library: next } = openRequestedKind({ ...libraryRef.current, projects: others(libraryRef.current) }, kind)
+        setLibrary(next)
+        setActivePath(next.projects.find(({ id }) => id === next.activeProjectId)!.files[0].path)
+        changeMobileTab('code')
+      } else if (initial.spare) scheduleCloudSave(initial.spare.id)
+      return
+    }
     const next = moved.find(({ id }) => id === openThere) ?? moved[0]
     clearPendingPracticeCheck()
     setReviewProject(null)
-    setLibrary((current) => ({ activeProjectId: next.id, projects: [...moved, ...current.projects.filter(({ id }) => !moved.some((project) => project.id === id))] }))
+    setLibrary((current) => ({ activeProjectId: next.id, projects: [...moved, ...others(current)] }))
     setActivePath(next.entryPath)
     setShowArchived(isArchived(next))
     setLessonLinks(loadLessonLinks())

@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { clearSentWork, fingerprint, moveProjects, projectsToOffer, readList, rememberOffer, settleLateSave, sortBrowserList } from './accountLists'
 import { markProjectPendingCloudSync } from './cloudSyncStorage'
-import { CHECKPOINT_STORAGE_KEY, PROJECT_LIBRARY_STORAGE_KEY, createLocalCheckpoint, createProject } from './projectStorage'
+import { CHECKPOINT_STORAGE_KEY, PROJECT_LIBRARY_STORAGE_KEY, createLocalCheckpoint, createProject, loadProjectLibrary } from './projectStorage'
+import { createTabLibrary } from './tabLibrary'
 import type { SavedProject } from './projectTypes'
 
 const FIRST = 91
@@ -123,6 +124,31 @@ describe('the one list of older versions of the site', () => {
     sortBrowserList()
     full.mockRestore()
     expect(everything()).toEqual(before)
+  })
+
+  test('shows nobody what could not be moved for want of room, and keeps it', () => {
+    store(null, [cloud('7', FIRST), local('Nobody’s')])
+    const full = fullFor((key) => key.endsWith(`:${FIRST}`))
+    sortBrowserList()
+    expect(loadProjectLibrary().projects.map(({ title }) => title)).toEqual(['Nobody’s'])
+    const tab = createTabLibrary('a')
+    const library = loadProjectLibrary()
+    tab.sync({ ...library, projects: [withText(library.projects[0], 'typed', 5)] }, true)
+    expect(texts(null)).toEqual(['text of 7', 'typed'])
+    full.mockRestore()
+    sortBrowserList()
+    expect([texts(FIRST), texts(null)]).toEqual([['text of 7'], ['typed']])
+  })
+
+  test('keeps it also when it is all there is', () => {
+    store(null, [cloud('7', FIRST)])
+    const full = fullFor((key) => key.endsWith(`:${FIRST}`))
+    sortBrowserList()
+    const library = loadProjectLibrary()
+    expect(library.projects.map(({ title }) => title)).toEqual(['Ruby Playground'])
+    createTabLibrary('a').sync(library, true)
+    expect(texts(null)).toContain('text of 7')
+    full.mockRestore()
   })
 
   describe('saved again by a tab that still runs one', () => {

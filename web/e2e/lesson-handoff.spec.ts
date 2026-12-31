@@ -93,7 +93,8 @@ test('a signed-in learner keeps the lesson bar after the project syncs and reloa
   page.on('console', message => { if (message.text().includes('same key')) keyWarnings.push(message.text()) })
   await page.setViewportSize({ width: 1280, height: 800 })
   const session = page.waitForResponse((response) => response.url().endsWith('/api/v1/sessions') && response.request().method() === 'POST')
-  await openLesson(page, '&e2e_user=student')
+  // Not openLesson: with a fast sign-in the lesson's title shows only after the question.
+  await page.goto(lessonPath('&e2e_user=student'))
   expect((await session).status()).toBe(200)
   await expect(page.getByText('Classroom test session')).toBeVisible()
   // The lesson was opened before this browser knew any account, so it asks whose it is.
@@ -102,8 +103,9 @@ test('a signed-in learner keeps the lesson bar after the project syncs and reloa
   expect(await page.evaluate(() => window.__HAFA_E2E_EDITOR__?.setValue('print("synced work")\n'))).toBe(true)
   await expect(page.getByText('Saved to cloud + local backup')).toBeVisible({ timeout: 15_000 })
   await expect.poll(async () => (JSON.parse(await storedHere(page)) as { activeProjectId: string }).activeProjectId).toMatch(/^\d+$/)
+  const { activeProjectId } = JSON.parse(await storedHere(page)) as { activeProjectId: string }
   const links = JSON.parse(await storedHere(page, 'hafa-code-lesson-links-v1')) as { projects: Record<string, unknown> }
-  expect(Object.keys(links.projects).every((id) => /^\d+$/.test(id))).toBe(true)
+  expect(Object.keys(links.projects)).toEqual([activeProjectId])
 
   await page.goto('/?e2e_user=student')
   await expect(page.getByLabel('Project name')).toHaveValue('Expense summary project')

@@ -138,10 +138,14 @@ export function loadProjectLibrary(starterKind: ProjectKind = DEFAULT_STARTER_KI
   return loadProjectLibraryWithStatus(starterKind).library
 }
 
+/** Projects of an account that are still in the browser's own list, because storage had no room to move them. Kept there, never shown. */
+export const strandedIds = new Set<string>()
+export const isStranded = ({ id }: SavedProject) => strandedIds.has(id) && !openWorkspace().account
+
 /** A tab on an older version of the site can write a deleted project back. */
 function withoutRemoved(library: ProjectLibrary | null): ProjectLibrary | null {
   const removals = readRemovals()
-  const projects = library?.projects.filter((project) => !isRemoved(project, removals))
+  const projects = library?.projects.filter((project) => !isRemoved(project, removals) && !isStranded(project))
   return library && projects?.length !== library.projects.length ? normalizeProjectLibrary({ ...library, projects: projects ?? [] }) : library
 }
 
@@ -156,8 +160,11 @@ export function loadProjectLibraryWithStatus(starterKind: ProjectKind = DEFAULT_
   const currentRead = safeStorageValue(storageKey(PROJECT_LIBRARY_STORAGE_KEY))
   if (!currentRead.ok) return { library: starterProjectLibrary(starterKind), isNew: true }
 
-  const current = withoutRemoved(normalizeProjectLibrary(safeParse<ProjectLibrary>(currentRead.value)))
+  const all = normalizeProjectLibrary(safeParse<ProjectLibrary>(currentRead.value))
+  const current = withoutRemoved(all)
   if (current) return { library: current, isNew: false }
+  // The first save keeps them.
+  if (all?.projects.some(isStranded)) return { library: starterProjectLibrary(starterKind), isNew: true }
 
   // The oldest key is from before accounts, so what it holds is the browser's.
   const legacyRead = openWorkspace().account ? { ok: true as const, value: null } : safeStorageValue(LEGACY_STORAGE_KEY)

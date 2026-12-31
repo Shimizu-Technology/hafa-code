@@ -10,6 +10,7 @@ import {
   mayHaveCheckpoints,
   normalizeCheckpointLibrary,
   normalizeProjectLibrary,
+  strandedIds,
   type ProjectLibrary,
 } from './projectStorage'
 import type { SavedProject } from './projectTypes'
@@ -206,7 +207,8 @@ export function sortBrowserList() {
     const whose = owner?.id ?? (typeof account === 'number' ? account : null)
     if (whose !== null) byOwner.set(whose, (byOwner.get(whose) ?? new Set()).add(id))
   })
-  byOwner.forEach((ids, owner) => moveProjects(null, owner, ids, unsent))
+  strandedIds.clear()
+  byOwner.forEach((ids, owner) => { if (!moveProjects(null, owner, ids, unsent)) ids.forEach((id) => strandedIds.add(id)) })
   // A move that was cut short left two equal copies.
   accountsHere().forEach((owner) => {
     const there = new Map(readList(owner)?.projects.map((project) => [project.id, fingerprint(project)]))

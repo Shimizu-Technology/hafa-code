@@ -100,8 +100,6 @@ describe('two tabs of one account, online', () => {
     const [a, b] = [createAccountLibrary(FIRST), createAccountLibrary(FIRST)]
     const typed = list(type(one, 'typed in a'))
     a.save(typed, true)
-    a.leave(typed)
-    expect(texts(readList(FIRST))).toEqual(['typed in a'])
     b.save(list(type(one, 'typed in b')), true)
     b.confirm(readList(FIRST)!.projects[0])
     b.save(list(type(one, 'typed in b')), true)
@@ -112,6 +110,48 @@ describe('two tabs of one account, online', () => {
     a.leave(typed)
     expect(texts(readList(FIRST))).toEqual(['typed in a'])
   })
+})
+
+describe('two tabs of one account, one of them gone', () => {
+  const one = cloud('1', 'one')
+  beforeEach(() => store(one))
+
+  test('text that a closed tab could not send gets its copy at once: nobody sends it any more', () => {
+    const [a, b] = [createAccountLibrary(FIRST), createAccountLibrary(FIRST)]
+    const typed = list(type(one, 'typed in a'))
+    a.save(typed, true)
+    a.leave(typed)
+    expect(b.save(list(type(one, 'typed in b')), true).copies.map(({ files }) => files[0].content)).toEqual(['typed in a'])
+    expect(texts(readList(FIRST))).toEqual(['typed in a', 'typed in b'])
+  })
+
+  test('a tab that opens on that text sends it like its own', () => {
+    const a = createAccountLibrary(FIRST)
+    const typed = list(type(one, 'typed in a'))
+    a.save(typed, true)
+    a.leave(typed)
+    const [next, other] = [createAccountLibrary(FIRST), createAccountLibrary(FIRST)]
+    expect(next.isUnsent(readList(FIRST)!.projects[0])).toBe(true)
+    next.save(list(type(one, 'typed on')), true)
+    expect(other.save(list(type(one, 'typed on there')), true).copies).toEqual([])
+  })
+})
+
+test('text taken back while a save is on its way is unsent until the answer is in, also after a sign-out', () => {
+  const [before, sent] = [cloud('1', 'as before'), type(cloud('1', ''), 'sent')]
+  store(before)
+  const tab = createAccountLibrary(FIRST)
+  tab.save(list(sent), true)
+  tab.sending(sent)
+  const back = type(before, 'as before')
+  tab.save(list(back), true)
+  expect(tab.isUnsent(back)).toBe(true)
+  clearSentWork(null, FIRST)
+  expect(texts(readList(FIRST))).toEqual(['as before'])
+  settleLateSave(FIRST, sent, { ...sent, lockVersion: 4 }, null)
+  expect(texts(readList(FIRST))).toEqual(['as before'])
+  expect(createAccountLibrary(FIRST).isUnsent(readList(FIRST)!.projects[0])).toBe(true)
+  expect(readList(FIRST)!.projects[0].lockVersion).toBe(4)
 })
 
 describe('two tabs of one account, offline', () => {
@@ -171,6 +211,8 @@ describe('random games on a shared computer', () => {
     vi.setSystemTime(now)
 
     const typed = new Map<string, Text>()
+    /** Texts that nobody has to keep: something was typed over them. */
+    const replaced = new Set<string>()
     const server = new Map<number, Map<string, SavedProject>>([[FIRST, new Map()], [SECOND, new Map()]])
     const log: string[] = []
     let online = true
@@ -244,6 +286,7 @@ describe('random games on a shared computer', () => {
         saved = { ...sent, lockVersion: there.lockVersion! + 1, updatedAt: new Date().toISOString() }
         projects.set(sent.id, saved)
       }
+      tab.mine!.sending(sent)
       // The network goes away before the answer arrives.
       if (chance(10)) return
       tab.sending.add(sent.id)
@@ -277,13 +320,14 @@ describe('random games on a shared computer', () => {
       vi.setSystemTime(now)
       const index = random(tabs.length)
       const tab = tabs[index]
-      const what = random(12)
+      const what = random(14)
       if (what <= 3) {
         // Whoever sits here types in what the tab shows. A tab that has not heard yet still belongs to the one before.
         const project = tab.library.projects[random(tab.library.projects.length)]
         const text = `t${nextText += 1}`
         log.push(`${who(tab.person)} types ${text} over ${project.files[0].content.slice(0, 6)}`)
         typed.set(text, { by: tab.person, over: project.files[0].content })
+        replaced.add(project.files[0].content)
         tab.library = { ...tab.library, projects: tab.library.projects.map((candidate) => candidate === project ? type(project, text) : candidate) }
         save(tab)
       } else if (what === 4) {
@@ -314,6 +358,23 @@ describe('random games on a shared computer', () => {
         log.push(`${who(tab.person)} adds ${moved.length}`)
         if (!tabs.length) throw new Error('no tab')
       }
+      else if (what === 12 && tabs.length > 1) {
+        log.push(`${who(tab.person)} closes a tab`)
+        tabs.splice(index, 1)
+        tab.mine?.leave(tab.library)
+      } else if (what === 13) {
+        const project = tab.library.projects[random(tab.library.projects.length)]
+        const text = project.files[0].content
+        const over = typed.get(text)?.over
+        if (over && typed.get(over)?.by === tab.person && typed.get(text)!.by === tab.person) {
+          log.push(`${who(tab.person)} goes back from ${text} to ${over}`)
+          replaced.add(text)
+          // Back to what the account has right now is no edit, and a later one elsewhere may replace it.
+          if (tab.person === null || server.get(tab.person)!.get(project.id)?.files[0].content !== over) replaced.delete(over)
+          tab.library = { ...tab.library, projects: tab.library.projects.map((candidate) => candidate === project ? type(project, over) : candidate) }
+          save(tab)
+        }
+      }
       checkScreens()
     }
 
@@ -337,7 +398,6 @@ describe('random games on a shared computer', () => {
 
     const inAccount = (person: number) => [...server.get(person)!.values()].map(({ files }) => files[0].content)
     const kept = new Map<number | null, string[]>([[null, texts(readList(null))], [FIRST, inAccount(FIRST)], [SECOND, inAccount(SECOND)]])
-    const replaced = new Set([...typed.values()].map(({ over }) => over))
     const story = () => `game ${seed}: ${log.join('; ')}`
     typed.forEach(({ by }, text) => {
       if (!replaced.has(text) && !kept.get(by)!.includes(text)) throw new Error(`${text} of ${who(by)} is lost. ${story()}`)
