@@ -145,7 +145,8 @@ test('Go stays usable without horizontal overflow on a phone viewport', async ({
   for (const viewport of [{ width: 768, height: 1024 }, { width: 1280, height: 720 }, { width: 1920, height: 1080 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport)
     if (viewport.width < 768) await page.getByRole('navigation', { name: 'Workspace sections' }).getByRole('button', { name: 'Output' }).click()
-    const run = page.getByRole('button', { name: 'Run again' })
+    // A tablet has one Run, above the code. It keeps its name.
+    const run = page.getByRole('button', { name: viewport.width === 768 ? 'Run Go' : 'Run again' })
     await expect(run).toBeVisible()
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), { message: `No horizontal overflow at ${viewport.width}×${viewport.height}` }).toBe(true)
   }

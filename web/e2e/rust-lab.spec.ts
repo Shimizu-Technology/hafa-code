@@ -48,23 +48,26 @@ async function setSource(page: Page, source: string) {
   await expect.poll(() => page.evaluate(() => window.__HAFA_RUST_LAB__?.editor()?.getText())).toBe(source)
 }
 
-/** "Fix this error" opens the Coach in the learning drawer (below 1600px), as in the workspace. */
+/** The learning tools: a column beside the code on a laptop (1440px here), a drawer below 1180px. */
+const learningTools = (page: Page) => page.getByRole('complementary', { name: 'Rust learning' })
+
 async function openCoach(page: Page, title: RegExp) {
   await page.getByRole('button', { name: 'Fix this error' }).click()
-  const coach = page.getByRole('dialog', { name: 'Rust learning' }).getByRole('region', { name: title })
+  const coach = learningTools(page).getByRole('region', { name: title })
   await expect(coach).toBeVisible()
   return coach
 }
 
 async function closeLearning(page: Page) {
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('dialog', { name: 'Rust learning' })).toBeHidden()
+  await learningTools(page).getByRole('button', { name: 'Close Rust learning' }).click()
+  await expect(learningTools(page)).toBeHidden()
 }
 
 async function startChallenge(page: Page, title: string) {
   await page.getByRole('navigation', { name: 'Learning tools' }).getByRole('button', { name: 'Practice' }).click()
-  await page.getByRole('dialog', { name: 'Rust learning' }).getByRole('article', { name: title }).getByRole('button', { name: /Start challenge|Continue challenge/ }).click()
-  await expect(page.getByRole('dialog', { name: 'Rust learning' })).toBeHidden()
+  await learningTools(page).getByRole('article', { name: title }).getByRole('button', { name: /Start challenge|Continue challenge/ }).click()
+  // The list stays beside the code; close it, so an error offers the Coach.
+  await closeLearning(page)
 }
 
 async function runAndWait(page: Page, pattern: RegExp, timeout = 60_000) {
@@ -473,10 +476,9 @@ test.describe('with the real compiler @rust-toolchain', () => {
 
     for (const title of ['println! and variables', 'Ownership and moves', 'Borrowing and references', 'Structs, enums, and match', 'Result and the ? operator']) {
       await page.getByRole('navigation', { name: 'Learning tools' }).getByRole('button', { name: 'Rust guide' }).click()
-      const learning = page.getByRole('dialog', { name: 'Rust learning' })
+      const learning = learningTools(page)
       await learning.getByRole('navigation', { name: 'Rust guide topics' }).getByRole('button', { name: title }).click()
       await learning.getByRole('button', { name: 'Try example' }).click()
-      await expect(learning).toBeHidden()
       await runAndWait(page, /Finished/)
       await expect(page.locator('.lab-run-summary')).not.toContainText('warning')
     }
