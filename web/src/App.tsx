@@ -596,7 +596,8 @@ export default function App() {
     const savedProject = res.data
     if (savedProject.id !== projectId) {
       replacedProjectIdsRef.current.set(projectId, savedProject.id)
-      rememberRemoval(projectToSave, savedProject.id)
+      // Letters typed since it was sent are in the account's project too.
+      rememberRemoval(libraryRef.current.projects.find(({ id }) => id === projectId) ?? projectToSave, savedProject.id)
       copyPreviewNote(projectId, savedProject.id)
       setPromptProject((current) => current?.id === projectId ? { ...current, id: savedProject.id } : current)
       setRunnerInstanceKeys((current) => remapRunnerInstanceKey(current, projectId, savedProject.id))
@@ -706,7 +707,9 @@ export default function App() {
     window.clearTimeout(putBackTimerRef.current)
     putBackTimerRef.current = 0
     const before = libraryRef.current
-    takeSyncResult(before, tabLibrary.putBack(before))
+    const result = tabLibrary.putBack(before)
+    takeSyncResult(before, result)
+    if (result.saved || result.failed) setLocalBackupAvailable(result.saved)
   }, [tabLibrary, takeSyncResult])
 
   /** Brings in what other tabs have saved, before the caller changes the list. */

@@ -13,8 +13,9 @@ export const REMOVED_PROJECTS_STORAGE_KEY = 'hafa-code-removed-projects-v1'
 const KEEP_MS = 30 * 24 * 60 * 60_000
 
 interface Removal {
+  /** When it was removed. Says only when the note can go. */
   at: string
-  /** The version that was removed. */
+  /** The version that was removed. A newer one, saved in another tab meanwhile, stays. */
   version: string
   /** The ID it has in the account now. */
   movedTo?: string
@@ -32,29 +33,26 @@ export function removalOf(project: SavedProject, removals: Removals): Removal | 
 export function readRemovals(): Removals {
   try {
     const parsed = JSON.parse(localStorage.getItem(REMOVED_PROJECTS_STORAGE_KEY) ?? '{}') as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    return Object.fromEntries(Object.entries(parsed as Removals).filter(([, removal]) => typeof removal?.at === 'string' && typeof removal.version === 'string'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return Object.create(null) as Removals
+    const oldest = Date.now() - KEEP_MS
+    // Without a prototype, so that a project called "constructor" does not look deleted.
+    return Object.assign(Object.create(null), Object.fromEntries(Object.entries(parsed as Removals).filter(([, removal]) => Date.parse(removal?.at) > oldest && typeof removal.version === 'string'))) as Removals
   } catch {
-    return {}
+    return Object.create(null) as Removals
   }
 }
 
 function writeRemovals(removals: Removals) {
-  const oldest = Date.now() - KEEP_MS
-  const recent = Object.entries(removals).filter(([, { at }]) => Date.parse(at) > oldest)
   try {
-    if (recent.length === 0) localStorage.removeItem(REMOVED_PROJECTS_STORAGE_KEY)
-    else localStorage.setItem(REMOVED_PROJECTS_STORAGE_KEY, JSON.stringify(Object.fromEntries(recent)))
+    if (Object.keys(removals).length === 0) localStorage.removeItem(REMOVED_PROJECTS_STORAGE_KEY)
+    else localStorage.setItem(REMOVED_PROJECTS_STORAGE_KEY, JSON.stringify(removals))
   } catch {
     // Without the note another tab may bring the project back, which loses nothing.
   }
 }
 
 export function rememberRemoval(project: SavedProject, movedTo?: string) {
-  const { updatedAt } = project
-  // The computer's clock may have been set back since the last edit.
-  const at = new Date(Math.max(Date.now(), Date.parse(updatedAt) || 0)).toISOString()
-  writeRemovals({ ...readRemovals(), [noteFor(project)]: { at, version: updatedAt, ...(movedTo ? { movedTo } : {}) } })
+  writeRemovals({ ...readRemovals(), [noteFor(project)]: { at: new Date().toISOString(), version: project.updatedAt, ...(movedTo ? { movedTo } : {}) } })
 }
 
 /** The project is wanted again: someone edited or restored it. */
@@ -68,5 +66,5 @@ export function forgetRemoval(...projects: SavedProject[]) {
 /** Whether a stored copy is one that was removed, not one edited since. */
 export function isRemoved({ id, updatedAt }: SavedProject, removals: Removals) {
   const removal = removals[id]
-  return Boolean(removal) && updatedAt !== undefined && !(Date.parse(updatedAt) > Date.parse(removal.at))
+  return Boolean(removal) && updatedAt !== undefined && !(Date.parse(updatedAt) > Date.parse(removal.version))
 }

@@ -94,6 +94,46 @@ test('a deleted project stays deleted when the other tab saves, and after a relo
   await expect(sidebar(a)).not.toContainText('Goes away')
 })
 
+test('text typed in one tab stays when the other deletes the project before hearing of it', async ({ page: a, context }) => {
+  // As in a tab that was asleep: the news of the other tab's save has not come yet.
+  await a.addInitScript(() => window.addEventListener('storage', (event) => {
+    if ((window as unknown as { asleep?: boolean }).asleep) event.stopImmediatePropagation()
+  }, true))
+  await open(a)
+  await add(a, 'JS', 'Shared', '// first')
+  const b = await context.newPage()
+  await open(b, '/')
+  await expect(b.getByLabel('Project name')).toHaveValue('Shared')
+  await a.evaluate(() => { (window as unknown as { asleep: boolean }).asleep = true })
+  await replaceText(b, '// typed later')
+  await expect.poll(() => contents(b)).toContain('// typed later')
+  await a.bringToFront()
+  await expect.poll(() => text(a)).toBe('// first')
+  await a.getByRole('button', { name: 'More project actions' }).click()
+  await a.getByRole('button', { name: 'Delete' }).click()
+  await a.getByRole('alertdialog').getByRole('button', { name: 'Delete project' }).click()
+  await a.evaluate(() => { (window as unknown as { asleep: boolean }).asleep = false })
+  // Longer than either tab waits before it answers the other.
+  await a.waitForTimeout(2_000)
+  expect(await contents(a)).toContain('// typed later')
+  expect(await text(b)).toBe('// typed later')
+  await b.close()
+  await a.reload()
+  await editor(a).waitFor()
+  await expect(sidebar(a)).toContainText('Shared')
+  expect(await contents(a)).toContain('// typed later')
+
+  // Deleted by someone who has seen that text, it goes.
+  await sidebar(a).getByRole('button', { name: /Shared/ }).first().click()
+  await expect.poll(() => text(a)).toBe('// typed later')
+  await a.getByRole('button', { name: 'More project actions' }).click()
+  await a.getByRole('button', { name: 'Delete' }).click()
+  await a.getByRole('alertdialog').getByRole('button', { name: 'Delete project' }).click()
+  await expect.poll(() => titles(a)).toEqual(['Python Playground'])
+  await a.reload()
+  await expect(sidebar(a)).not.toContainText('Shared')
+})
+
 test('a clash in one project ends in one Conflict Copy, the same in both tabs, and then nothing more is saved', async ({ page: a, context }) => {
   // The first tab cannot save for a while, so neither tab hears of the other's text in time.
   await a.addInitScript(() => {

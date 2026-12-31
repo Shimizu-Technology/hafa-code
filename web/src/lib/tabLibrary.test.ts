@@ -5,8 +5,13 @@ import { REMOVED_PROJECTS_STORAGE_KEY, forgetRemoval, readRemovals, rememberRemo
 import { createTabLibrary, withTypedSince } from './tabLibrary'
 import { mergeWorkspaceLibraries } from './workspaceBackup'
 
-let clock = Date.parse('2027-01-04T00:00:00Z')
-const now = () => new Date(clock += 1_000).toISOString()
+// Edits and removals share this clock, which only the tests move, so the real date never matters.
+vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2027-01-04T00:00:00Z') })
+const pass = (ms: number) => vi.setSystemTime(Date.now() + ms)
+const now = () => {
+  pass(1_000)
+  return new Date().toISOString()
+}
 const project = (id: string, content = id): SavedProject => {
   const made = createProject('python', id)
   const at = now()
@@ -66,12 +71,14 @@ function openTab(name: string, account?: number, checking = false) {
     add(...added: SavedProject[]) { tab.set({ activeProjectId: added[0].id, projects: [...added, ...library.projects] }) },
     remove(id: string) {
       const target = library.projects.find((item) => item.id === id)!
+      pass(1_000)
       rememberRemoval(target)
       const projects = library.projects.filter((item) => item !== target)
       tab.set({ activeProjectId: projects[0].id, projects })
     },
     /** Brings a backup back, as the page does: written in one go first, then saved as this tab's own. */
     restore(backup: ProjectLibrary) {
+      pass(1_000)
       tab.take({ ...own.merge(library), saved: false, failed: false })
       library = mergeWorkspaceLibraries(library, backup, readRemovals(), readStoredLibrary())
       store(library)
@@ -92,6 +99,7 @@ function openTab(name: string, account?: number, checking = false) {
     },
     moveToAccount(id: string, cloudId: string) {
       const target = library.projects.find((item) => item.id === id)!
+      pass(1_000)
       rememberRemoval(target, cloudId)
       tab.set({ activeProjectId: cloudId, projects: library.projects.map((item) => item === target ? { ...item, id: cloudId, owner: { id: account!, fullName: 'Test Student' } } : item) })
     },
@@ -213,12 +221,27 @@ describe('two signed-out tabs', () => {
   test('take a change made after the clock was set back', () => {
     store(list(project('p')))
     const [a, b] = [openTab('a'), openTab('b')]
-    const ahead = clock
-    clock -= 3_600_000
+    pass(-3_600_000)
     b.type('p', 'an hour earlier')
     a.hear()
-    clock = ahead + 10_000
+    pass(3_600_000)
     expect(texts(a.library)).toEqual(['an hour earlier'])
+  })
+
+  test.each([['stays open', true], ['is closed', false]])('keep text typed in a project that the other deletes before hearing of it, when the tab with the text %s', (_name, open) => {
+    store(list(project('p'), project('q')))
+    const [a, b] = [openTab('a'), openTab('b')]
+    b.type('p', 'typed in b')
+    a.remove('p')
+    a.hear()
+    a.type('q', 'typed in a')
+    if (open) b.hear()
+    for (const texted of [stored(), a.library, openTab('later').library, ...open ? [b.library] : []]) expect(texts(texted)).toEqual(['typed in a', 'typed in b'])
+    // Once it has been seen, deleting it is meant.
+    a.remove('p')
+    if (open) b.hear()
+    expect(texts(stored())).toEqual(['typed in a'])
+    expect(texts(b.library)).toEqual(open ? ['typed in a'] : ['q', 'typed in b'])
   })
 
   test('leave cleared browser data cleared until there is something new to save', () => {
@@ -768,6 +791,23 @@ describe('removed projects', () => {
     expect(Object.keys(readRemovals())).toEqual(['later'])
     forgetRemoval(later)
     expect(localStorage.getItem(REMOVED_PROJECTS_STORAGE_KEY)).toBeNull()
+  })
+
+  test('are remembered for 30 days, also when nothing else is deleted afterwards', () => {
+    const goes = project('goes')
+    rememberRemoval(goes)
+    pass(29 * 86_400_000)
+    expect(Object.keys(readRemovals())).toEqual(['goes'])
+    pass(2 * 86_400_000)
+    expect(Object.keys(readRemovals())).toEqual([])
+    localStorage.setItem(REMOVED_PROJECTS_STORAGE_KEY, JSON.stringify({ goes: { at: 'no date', version: goes.updatedAt } }))
+    expect(Object.keys(readRemovals())).toEqual([])
+  })
+
+  test.each(['constructor', 'toString', '__proto__'])('do not include a project called %s that nobody deleted', (id) => {
+    store(list(project(id), project('p')))
+    expect(texts(readStoredLibrary())).toEqual([id, 'p'].sort())
+    expect(removalOf(project(id), readRemovals())).toBeUndefined()
   })
 
   test('hide no version of a cloud project from its owner, only name the one that was deleted', () => {

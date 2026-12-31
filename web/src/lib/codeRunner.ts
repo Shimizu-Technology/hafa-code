@@ -225,7 +225,8 @@ function injectConsoleBridge(html: string, hasDocumentShell: boolean, files: Pro
   return html.replace(/<html([^>]*)>/i, `<html$1>\n  <head>\n    ${bridge}\n  </head>`)
 }
 
-const PREVIEW_RUN = 'this-run-of-the-preview'
+/** Stands where the run's name goes. Made anew with every visit, so that no project can hold the same text. */
+const PREVIEW_RUN = crypto.randomUUID()
 
 /** The preview page with its run's name in it, which it sends back once it has loaded. */
 export function previewForRun(html: string, run: string) {

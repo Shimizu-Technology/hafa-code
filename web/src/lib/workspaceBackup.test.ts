@@ -119,7 +119,7 @@ describe('workspace backups', () => {
     const current = { activeProjectId: same.id, projects: [{ ...same, updatedAt: '2099-01-01T00:00:00.000Z' }, { ...differs, title: 'Renamed since', updatedAt: '2099-01-01T00:00:00.000Z' }] }
     const deleted = { ...library().projects[0], id: 'deleted' }
     const elsewhere = { ...library().projects[0], id: 'from another browser' }
-    const merged = mergeWorkspaceLibraries(current, { activeProjectId: same.id, projects: [same, differs, deleted, elsewhere] }, { deleted: { at: '2099-01-01T00:00:00.000Z', version: deleted.updatedAt } })
+    const merged = mergeWorkspaceLibraries(current, { activeProjectId: same.id, projects: [same, differs, deleted, elsewhere] }, { deleted: { at: new Date().toISOString(), version: '2099-01-01T00:00:00.000Z' } })
     const [first, second, third, fourth] = merged.projects
     expect(first).toBe(current.projects[0])
     expect(second.title).toBe(differs.title)

@@ -8,7 +8,7 @@ import type { ErrorCoachContext } from './lib/errorCoach'
 import { languageGuideFor } from './lib/languageGuides'
 import { practiceChallengeById, practiceChallengesFor } from './lib/practiceLab'
 import { completePracticeChallenge, completedPracticeChallengeIds, practiceChallengeIdForProject, preservePracticeConflictLinks } from './lib/practiceProgress'
-import { createConflictCopy, createLocalCheckpoint, createProject, encodeProjectForShare } from './lib/projectStorage'
+import { createConflictCopy, createLocalCheckpoint, createProject, encodeProjectForShare, readStoredLibrary } from './lib/projectStorage'
 import type { ProjectLibrary } from './lib/projectStorage'
 import type { RunnerOutcome } from './lib/runnerOutcome'
 import { api } from './lib/api'
@@ -286,6 +286,17 @@ describe('App language guide practice projects', () => {
       await user.click(about)
       expect(about.target).toBe('')
       window.removeEventListener('click', stay)
+    })
+
+    it('stops saying that the backup is unavailable once a save tried again gets through', async () => {
+      window.history.replaceState(null, '', '/?lang=python')
+      render(<App />)
+      const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+      act(() => editorHarness.onChange?.('# typed while it was full'))
+      expect(screen.getByText(/Local backup is unavailable/)).toBeTruthy()
+      full.mockRestore()
+      await waitFor(() => expect(screen.queryByText(/Local backup is unavailable/)).toBeNull(), { timeout: 2_000 })
+      expect(storedLibrary().projects[0].files[0].content).toBe('# typed while it was full')
     })
 
     describe('when browser Back brings the page back from memory', () => {
@@ -840,6 +851,17 @@ describe('App language guide practice projects', () => {
       await act(async () => save.answer())
       await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
       expect(editor().dataset.document).toBe(before)
+    })
+
+    it('leaves no second project when an older tab writes back what was typed meanwhile', async () => {
+      const save = await renderUntilFirstSave()
+      act(() => editorHarness.onChange?.('typed while it was being saved'))
+      const local = storedLibrary()
+      expect(local.projects[0].files[0].content).toBe('typed while it was being saved')
+      await act(async () => save.answer())
+      await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...local, projects: [...storedLibrary().projects, ...local.projects] }))
+      expect(readStoredLibrary().projects.map(({ id }) => id)).toEqual(['42'])
     })
 
     it('keeps a prompt open, for the same project, when it gets its cloud id', async () => {

@@ -211,6 +211,15 @@ describe('a page that did not finish loading last time', () => {
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeTruthy()
   })
 
+  it('names its run without touching the text of the project', () => {
+    const script = "const note = { run: 'this-run-of-the-preview' }"
+    render(<WebPreview projectId="p" entryPath="index.html" files={[{ ...files[0], content: '<html><head></head><body></body></html>' }, { path: 'app.js', language: 'javascript', content: script }]} />)
+    const { posted, loaded } = connect()
+    expect(posted[0].html).toContain(JSON.stringify(script))
+    loaded()
+    expect(previewIsUnfinished('p')).toBe(false)
+  })
+
   it('is noted before the page is sent, and again on Refresh', () => {
     render(<WebPreview projectId="p" entryPath="index.html" files={files} />)
     expect(previewIsUnfinished('p')).toBe(false)
