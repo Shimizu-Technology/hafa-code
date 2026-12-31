@@ -237,6 +237,7 @@ describe('CloudAuthProvider', () => {
     beforeEach(() => {
       localStorage.setItem('hafa-code-signed-in-hint-v1', '1')
       localStorage.setItem(LAST, JSON.stringify({ id: 7, person: 'user_1' }))
+      localStorage.setItem(`${LEFT}:7`, 'on arrival')
     })
 
     it('is the last student’s while sign-in is checked and when it can’t be reached, and theirs again after a recovery', async () => {
@@ -262,22 +263,23 @@ describe('CloudAuthProvider', () => {
       say({})
       await waitFor(() => expect(account()).toBe('browser'))
       // It names nobody, and nothing says that student 7 signed out: they were not here to begin with.
-      expect([localStorage.getItem(LAST), localStorage.getItem(`${LEFT}:7`)]).toEqual(['null', null])
+      expect([localStorage.getItem(LAST), localStorage.getItem(`${LEFT}:7`)]).toEqual(['{"mistaken":true}', 'on arrival'])
       // Asked again, the answer is the same, and so is the note.
       say({ unsure: true })
       say({})
       await act(async () => {})
-      expect([localStorage.getItem(LAST), localStorage.getItem(`${LEFT}:7`)]).toEqual(['null', null])
+      expect([localStorage.getItem(LAST), localStorage.getItem(`${LEFT}:7`)]).toEqual(['{"mistaken":true}', 'on arrival'])
     })
 
     it('notes nobody after a sign-out, also of a student who took the place of the one noted', async () => {
       // From an older version of the site: whose sign-in it was is not known.
       localStorage.setItem(LAST, JSON.stringify({ id: 6, person: null }))
+      localStorage.setItem(`${LEFT}:6`, 'on arrival')
       await start()
       say({ isSignedIn: true, userId: 'user_1' })
       await waitFor(() => expect(state()).toContain('|in|'))
-      expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ id: 7, person: 'user_1' })
-      expect(localStorage.getItem(`${LEFT}:6`)).toBeNull()
+      expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ id: 7, person: 'user_1', mistaken: true })
+      expect(localStorage.getItem(`${LEFT}:6`)).toBe('on arrival')
       say({})
       await waitFor(() => expect(account()).toBe('browser'))
       expect(localStorage.getItem(LAST)).toBeNull()
@@ -344,8 +346,43 @@ describe('CloudAuthProvider', () => {
     const NOBODY = {}
     const STUDENT = { isSignedIn: true, userId: 'user_1' }
     const NEXT = { isSignedIn: true, userId: 'user_2' }
+    it('has a mark to compare with from its first sign-in on, and keeps it until a sign-out', async () => {
+      localStorage.clear()
+      localStorage.setItem('hafa-code-signed-in-hint-v1', '1')
+      const marks: Array<string | null> = []
+      for (const answer of [STUDENT, { unsure: true }, STUDENT, NOBODY, STUDENT]) {
+        if (marks.length === 0) await start()
+        say(answer)
+        await waitFor(() => expect(state()).toContain(answer === STUDENT ? '|in|' : '|out|'))
+        marks.push(localStorage.getItem(`${LEFT}:7`))
+      }
+      expect(marks[0]).toMatch(/^[0-9a-f-]{36}$/)
+      expect(marks.slice(1, 3)).toEqual([marks[0], marks[0]])
+      // Another one of the same length, which a full storage has room for.
+      expect(marks[3]).toMatch(/^[0-9a-f-]{36}$/)
+      expect(marks[3]).not.toBe(marks[0])
+      expect(marks[4]).toBe(marks[3])
+    })
+
+    it('is nobody’s, not a guess from an older list, once it was noted that nobody is signed in', async () => {
+      const { createProject } = await import('../lib/projectStorage')
+      const theirs = { ...createProject('ruby', 'Private'), id: '11', owner: { id: 7, fullName: 'Student One' } }
+      localStorage.setItem('hafa-code-projects-v2', JSON.stringify({ activeProjectId: '11', projects: [theirs] }))
+      for (const noted of ['{"mistaken":true}', 'null']) {
+        for (const hint of [null, '1']) {
+          localStorage.setItem(LAST, noted)
+          if (hint) localStorage.setItem('hafa-code-signed-in-hint-v1', hint)
+          else localStorage.removeItem('hafa-code-signed-in-hint-v1')
+          vi.resetModules()
+          await renderProvider()
+          expect(account(), `${noted} ${hint}`).toBe('browser')
+          cleanup()
+        }
+      }
+    })
+
     // What the other tab hears from Clerk, or what one that still runs the site's version of December 2026 stores.
-    it.each<[string, Array<Partial<ClerkSnapshot>> | string | null, boolean, string[]]>([
+    it.each<[string, Array<Partial<ClerkSnapshot>> | string | null, boolean, string[], (string | null)?, boolean?]>([
       ['goes back to the visitor who made it, when nobody was signed in to begin with', [NOBODY], false, ['Made here']],
       ['goes back to the visitor, when the other tab says so only after the next student is signed in there', [NEXT], false, ['Made here']],
       ['stays with the student, when they signed out there', [STUDENT, NOBODY], false, []],
@@ -353,10 +390,13 @@ describe('CloudAuthProvider', () => {
       ['stays with the student, when this tab knew them before it lost its connection', [NOBODY], true, []],
       ['goes back to the visitor, when an older tab says that nobody was signed in to begin with', '{"mistaken":true}', false, ['Made here']],
       ['stays with the student, when they signed out in an older tab', null, false, []],
-    ])('work made in a tab that is still asking, when another tab hears first who is signed in: %s', async (_name, there, signedInHere, inBrowser) => {
+      ['stays with the student, when an older version noted them and left no mark to compare with', [NOBODY], false, [], null],
+      ['stays with the student, when the mark can’t be read', [NOBODY], false, [], 'on arrival', false],
+    ])('work made in a tab that is still asking, when another tab hears first who is signed in: %s', async (_name, there, signedInHere, inBrowser, arrived = 'on arrival', readable = true) => {
       const list = 'hafa-code-projects-v2'
       const { createProject } = await import('../lib/projectStorage')
       const [theirs, made] = [{ ...createProject('ruby', 'Theirs'), id: '11' }, createProject('ruby', 'Made here')]
+      if (arrived === null) localStorage.removeItem(`${LEFT}:7`)
       const before = { ...localStorage }
       // The other tab, with its own copy of the site's code.
       if (Array.isArray(there)) {
@@ -379,6 +419,11 @@ describe('CloudAuthProvider', () => {
         Object.entries(before).forEach(([key, value]) => localStorage.setItem(key, value))
         localStorage.setItem(`${list}:7`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: 'typed since' } }))
         api.createSession.mockResolvedValue({ data: { user: { id: 7, email: 'learner@example.com' }, organizations: [] } })
+        const getItem = Storage.prototype.getItem
+        if (!readable) vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key) {
+          if (key === `${LEFT}:7`) throw new DOMException('refused', 'SecurityError')
+          return getItem.call(this, key)
+        })
         await start()
         expect(account()).toBe('7')
         if (signedInHere) {
@@ -396,6 +441,7 @@ describe('CloudAuthProvider', () => {
         if (own) say(NOBODY)
         else await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: LAST })) })
         await waitFor(() => expect(account()).toBe('browser'))
+        if (!readable) vi.mocked(Storage.prototype.getItem).mockRestore()
         openWorkspaceFor(null)
         const titles = (key: string) => (JSON.parse(localStorage.getItem(key) ?? '{"projects":[]}') as { projects: Array<{ title: string }> }).projects.map(({ title }) => title)
         expect(titles(list), heard).toEqual(inBrowser)

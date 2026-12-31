@@ -10,7 +10,7 @@ import {
 import { createLazyModule } from '../lib/lazyModule'
 import { holdOptionalDownloadsUntil, runAfterEditor } from '../lib/startupScheduler'
 import { accountOfOlderList } from '../lib/accountLists'
-import { accountLeft, openWorkspace, readLastAccount, rememberLastAccount, signOutMark, type WorkspaceAccount } from '../lib/workspaceAccount'
+import { accountLeft, nobodyNoted, noteSignOut, openWorkspace, readLastAccount, rememberLastAccount, signOutMark, type WorkspaceAccount } from '../lib/workspaceAccount'
 import { noteDeparture } from '../lib/workspaceOpening'
 import type { ClerkSnapshot } from './ClerkBridge'
 
@@ -115,8 +115,11 @@ function useShownAccount(initial: () => WorkspaceAccount | null) {
   const show = useCallback((next: WorkspaceAccount | null, first = false, noted = false) => {
     const before = shownRef.current
     const left = before?.id === next?.id ? undefined : before?.id
-    const mistaken = first && left !== undefined && signOutMark(left) === markOnArrival
-    if (!noted) rememberLastAccount(next, mistaken ? undefined : left)
+    const mistaken = first && left !== undefined && markOnArrival !== null && signOutMark(left) === markOnArrival
+    if (!noted) {
+      if (left !== undefined && !mistaken) noteSignOut(left)
+      rememberLastAccount(next, mistaken)
+    }
     if (left === undefined && before?.person === next?.person) return
     if (left !== undefined) noteDeparture({ left, signedIn: (noted ? readLastAccount() : next)?.id ?? null, mistaken })
     shownRef.current = next
@@ -136,7 +139,7 @@ function useShownAccount(initial: () => WorkspaceAccount | null) {
 /** A browser that used an older version of the site has not noted whose list it holds. */
 function lastAccountHere(expectingSession: boolean) {
   const last = readLastAccount()
-  if (last || !expectingSession) return last
+  if (last || !expectingSession || nobodyNoted()) return last
   const id = accountOfOlderList()
   if (id === null) return null
   const account = { id, person: null }
