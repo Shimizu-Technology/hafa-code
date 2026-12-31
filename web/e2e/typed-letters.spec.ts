@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
 import { buildStarterLink } from '../src/lib/starterLinks'
+import { openWorkspaceFromFrontPage } from './workspace'
 
 /**
  * Many learners are on slow laptops. There the page can fall behind the keyboard, and the editor
@@ -93,7 +94,7 @@ async function signIn(page: Page) {
 
 for (const rate of [4, 6]) {
   test(`fast typing keeps every letter, and Run uses the last one, at 1/${rate} speed`, async ({ page }) => {
-    await page.goto('/')
+    await openWorkspaceFromFrontPage(page)
     await newProject(page)
     await emptyEditor(page)
     await slowDown(page, rate)
@@ -106,7 +107,7 @@ for (const rate of [4, 6]) {
 }
 
 test('the Run button uses the last letter on a slow computer', async ({ page }) => {
-  await page.goto('/')
+  await openWorkspaceFromFrontPage(page)
   await newProject(page)
   await emptyEditor(page)
   const run = page.getByRole('button', { name: 'Run JS' })
@@ -149,7 +150,7 @@ test('fast typing keeps every letter while a slow cloud save goes out and comes 
 })
 
 test('undo, redo, held delete, paste and automatic brackets keep up on a slow computer', async ({ page }) => {
-  await page.goto('/')
+  await openWorkspaceFromFrontPage(page)
   await newProject(page)
   await emptyEditor(page)
   await slowDown(page, 6)
@@ -186,7 +187,7 @@ test('undo, redo, held delete, paste and automatic brackets keep up on a slow co
 
 test('Japanese, Korean and accented letters arrive whole on a slow computer', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'Only Chromium can drive an input method from a test.')
-  await page.goto('/')
+  await openWorkspaceFromFrontPage(page)
   await newProject(page)
   await emptyEditor(page)
   await slowDown(page, 6)
@@ -210,7 +211,7 @@ test('Japanese, Korean and accented letters arrive whole on a slow computer', as
 })
 
 test('every language keeps every letter on a slow computer', async ({ page }) => {
-  await page.goto('/')
+  await openWorkspaceFromFrontPage(page)
   await slowDown(page, 6)
   const files: Array<[label: string, file: string | null]> = [
     ['Ruby', null], ['JS', null], ['TS', null], ['Python', null], ['Java', null], ['Go', null], ['SQL', null],
@@ -314,7 +315,7 @@ test('text from elsewhere still shows at once, also while the learner is typing'
 })
 
 test('every way of opening other text shows it in the editor', async ({ page }) => {
-  await page.goto('/')
+  await openWorkspaceFromFrontPage(page)
   const expectShown = async (part: string) => {
     await expect.poll(() => editorText(page)).toContain(part)
     await expectText(page, (await editorText(page))!)
@@ -394,7 +395,7 @@ test('every way of opening other text shows it in the editor', async ({ page }) 
 test('the last edit is there again after closing, going back or reloading straight away', async ({ page: first, context }) => {
   let page = first
   await page.goto('/labs/rust/')
-  await page.goto('/')
+  await openWorkspaceFromFrontPage(page)
   await newProject(page)
   const leave = {
     back: async () => { await page.goBack(); await page.goto('/') },

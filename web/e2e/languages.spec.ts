@@ -38,7 +38,7 @@ test('TypeScript runs a typed multi-file project and explains compiler errors', 
   await expect(page.locator('.terminal')).toContainText('main.ts:4:7')
   // Below 1600px the Coach waits behind "Fix this error" so the editor keeps its width.
   await page.getByRole('button', { name: 'Fix this error' }).click()
-  await expect(page.getByText('This value does not match the TypeScript type')).toBeVisible()
+  await expect(page.locator('.learning-sidecar').getByText('This value does not match the TypeScript type')).toBeVisible()
 })
 
 test('TypeScript stays usable without horizontal overflow on a phone viewport', async ({ page }) => {
@@ -124,7 +124,7 @@ test('Python runtime download failure explains startup recovery and can retry', 
   // startup watchdog without spending 90 wall-clock seconds on the fault.
   await page.clock.fastForward(90_001)
   await page.getByRole('button', { name: 'Fix this error' }).click({ timeout: 20_000 })
-  await expect(page.getByText('The browser runtime could not start')).toBeVisible({ timeout: 20_000 })
+  await expect(page.locator('.learning-sidecar').getByText('The browser runtime could not start')).toBeVisible({ timeout: 20_000 })
   await expect(page.getByText('Check your connection, then try running once more.')).toBeVisible()
   await expect(page.getByText('The program kept running too long')).not.toBeVisible()
   for (const viewport of [
@@ -132,7 +132,7 @@ test('Python runtime download failure explains startup recovery and can retry', 
     { width: 1280, height: 720 }, { width: 1920, height: 1080 },
   ]) {
     await page.setViewportSize(viewport)
-    await expect(page.getByText('The browser runtime could not start')).toBeVisible()
+    await expect(page.locator('.learning-sidecar').getByText('The browser runtime could not start')).toBeVisible()
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), { message: `No horizontal overflow at ${viewport.width}×${viewport.height}` }).toBe(true)
     const review = page.getByRole('button', { name: 'Review Output and comments' })
     // Crossing the overlay breakpoint remounts the sidecar. Wait for the
@@ -248,7 +248,7 @@ test('SQL runs seeded queries, preserves deliberate changes, resets, and explain
   await page.getByRole('button', { name: 'Run SQL' }).click()
   await expect(page.locator('.sql-message.error')).toContainText('no such table')
   await page.getByRole('button', { name: 'Fix this error' }).click()
-  await expect(page.getByText('SQLite cannot find that table')).toBeVisible()
+  await expect(page.locator('.learning-sidecar').getByText('SQLite cannot find that table')).toBeVisible()
 })
 
 test('SQL results remain usable without page overflow on a phone viewport', async ({ page }) => {
@@ -278,8 +278,8 @@ test('Python input accepts an answer or explains the Safari alternative', async 
   if (!supportsInput) {
     await expect(page.locator('.output-panel')).toHaveAttribute('data-run-status', 'error', { timeout: 90_000 })
     await page.getByRole('button', { name: 'Fix this error' }).click()
-    await expect(page.getByText('This browser cannot ask for input', { exact: true })).toBeVisible()
-    await expect(page.getByText(/This browser can still run Python programs/)).toBeVisible()
+    await expect(page.locator('.learning-sidecar').getByText('This browser cannot ask for input', { exact: true })).toBeVisible()
+    await expect(page.locator('.learning-sidecar').getByText(/This browser can still run Python programs/)).toBeVisible()
     await expect(page.getByText(/replace input\(\) with a sample value/)).toBeVisible()
   } else {
     const answer = page.getByRole('textbox', { name: 'Program input' })
@@ -306,6 +306,6 @@ test('a browser without JSPI explains how to continue the Python lesson', async 
   await expect(page.locator('.output-panel')).toHaveAttribute('data-run-status', 'error', { timeout: 90_000 })
   expect(legacyWorker).toBe(true)
   await page.getByRole('button', { name: 'Fix this error' }).click()
-  await expect(page.getByText('This browser cannot ask for input', { exact: true })).toBeVisible()
+  await expect(page.locator('.learning-sidecar').getByText('This browser cannot ask for input', { exact: true })).toBeVisible()
   await expect(page.getByText(/replace input\(\) with a sample value/)).toBeVisible()
 })

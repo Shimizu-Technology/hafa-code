@@ -16,6 +16,7 @@ const baseProps = {
   open: true,
   onActiveTabChange: vi.fn(),
   onClose: vi.fn(),
+  onBackToCode: vi.fn(),
   onOpenGuideTopic: vi.fn(),
   onStartChallenge: vi.fn(),
   onTryExample: vi.fn(),
@@ -129,7 +130,7 @@ describe('LearningSidecar', () => {
     }
     Object.defineProperty(window, 'matchMedia', { value: vi.fn(() => mediaQuery), configurable: true })
 
-    render(<LearningSidecar {...baseProps} onClose={onClose} />)
+    render(<LearningSidecar {...baseProps} onClose={onClose} onBackToCode={vi.fn()} />)
 
     expect(screen.getByRole('dialog', { name: 'Java learning' })).toBeTruthy()
     await user.keyboard('{Escape}')

@@ -1,5 +1,5 @@
 /**
- * Warm Monaco themes for Hafa Code's code surface. Both themes sit on the dark
+ * Monaco themes for Hafa Code's code surface. Both themes sit on the dark
  * `--surface-code` color (the editor stays dark in light mode, like the terminal),
  * so the caret and selection use the on-dark focus color for contrast.
  * Values mirror the CSS tokens in App.css; Monaco cannot read CSS variables.
@@ -15,25 +15,33 @@ type ThemeData = {
 export type HafaEditorTheme = 'hafa-light' | 'hafa-dark'
 
 const syntax: ThemeRule[] = [
-  { token: '', foreground: 'f3eadc' },
-  { token: 'comment', foreground: 'a89a8c', fontStyle: 'italic' },
-  { token: 'keyword', foreground: 'ff9b85' },
-  { token: 'keyword.control', foreground: 'ff9b85' },
-  { token: 'string', foreground: 'f8c77a' },
-  { token: 'string.escape', foreground: 'ffd9a0' },
-  { token: 'number', foreground: '9fe0d4' },
-  { token: 'regexp', foreground: 'f8c77a' },
-  { token: 'type', foreground: '9fe0d4' },
-  { token: 'type.identifier', foreground: '9fe0d4' },
-  { token: 'identifier', foreground: 'f3eadc' },
-  { token: 'delimiter', foreground: 'c9bcae' },
-  { token: 'operator', foreground: 'c9bcae' },
-  { token: 'tag', foreground: 'ff9b85' },
-  { token: 'attribute.name', foreground: 'f8c77a' },
-  { token: 'attribute.value', foreground: '9fe0d4' },
-  { token: 'predefined', foreground: 'ffd38a' },
-  { token: 'variable', foreground: 'f3eadc' },
-  { token: 'constant', foreground: '9fe0d4' },
+  { token: '', foreground: 'e6ebf7' },
+  { token: 'comment', foreground: '909bb8', fontStyle: 'italic' },
+  { token: 'keyword', foreground: 'ff9a80' },
+  { token: 'keyword.control', foreground: 'ff9a80' },
+  { token: 'string', foreground: 'ffd166' },
+  { token: 'string.escape', foreground: 'ffab6b' },
+  { token: 'string.key.json', foreground: '7cc4ff' },
+  { token: 'number', foreground: 'c9a7ff' },
+  { token: 'regexp', foreground: 'ffab6b' },
+  { token: 'type', foreground: '6fe0c5' },
+  { token: 'type.identifier', foreground: '6fe0c5' },
+  { token: 'identifier', foreground: 'e6ebf7' },
+  { token: 'function', foreground: '7cc4ff' },
+  { token: 'namespace', foreground: '6fe0c5' },
+  { token: 'annotation', foreground: 'c9a7ff' },
+  { token: 'delimiter', foreground: 'b3bdd6' },
+  { token: 'operator', foreground: 'b3bdd6' },
+  { token: 'operator.sql', foreground: 'ff9a80' },
+  { token: 'tag', foreground: 'ff9a80' },
+  { token: 'metatag', foreground: '909bb8' },
+  { token: 'attribute.name', foreground: '7cc4ff' },
+  { token: 'attribute.value', foreground: 'ffd166' },
+  { token: 'attribute.value.number', foreground: 'c9a7ff' },
+  { token: 'attribute.value.unit', foreground: 'c9a7ff' },
+  { token: 'predefined', foreground: '7cc4ff' },
+  { token: 'variable', foreground: 'e6ebf7' },
+  { token: 'constant', foreground: 'c9a7ff' },
 ]
 
 function themeFor(surface: string, raised: string): ThemeData {
@@ -43,34 +51,37 @@ function themeFor(surface: string, raised: string): ThemeData {
     rules: syntax,
     colors: {
       'editor.background': surface,
-      'editor.foreground': '#f3eadc',
-      'editorLineNumber.foreground': '#8a7d70',
-      'editorLineNumber.activeForeground': '#e5d8cb',
-      'editorCursor.foreground': '#7dd3c7',
-      'editor.selectionBackground': '#7dd3c740',
-      'editor.inactiveSelectionBackground': '#7dd3c722',
+      'editor.foreground': '#e6ebf7',
+      'editorLineNumber.foreground': '#8894b5',
+      'editorLineNumber.activeForeground': '#e6ebf7',
+      'editorCursor.foreground': '#ffd166',
+      'editor.selectionBackground': '#7cc4ff40',
+      'editor.inactiveSelectionBackground': '#7cc4ff22',
       'editor.lineHighlightBackground': raised,
       'editor.lineHighlightBorder': '#00000000',
-      'editorIndentGuide.background1': '#ffffff12',
-      'editorIndentGuide.activeBackground1': '#ffffff2e',
+      'editorIndentGuide.background1': '#ffffff14',
+      'editorIndentGuide.activeBackground1': '#ffffff33',
+      'editorBracketHighlight.foreground1': '#ffd166',
+      'editorBracketHighlight.foreground2': '#ff9ed0',
+      'editorBracketHighlight.foreground3': '#7cc4ff',
       'editorBracketMatch.background': '#7dd3c726',
       'editorBracketMatch.border': '#7dd3c780',
       'editorWidget.background': raised,
-      'editorWidget.border': '#3a332d',
+      'editorWidget.border': '#262f4b',
       'editorSuggestWidget.background': raised,
-      'editorSuggestWidget.selectedBackground': '#2e2721',
+      'editorSuggestWidget.selectedBackground': '#2a3452',
       'focusBorder': '#7dd3c7',
-      'scrollbarSlider.background': '#f3eadc1f',
-      'scrollbarSlider.hoverBackground': '#f3eadc33',
-      'editorError.foreground': '#ff9b85',
-      'editorWarning.foreground': '#ffd38a',
+      'scrollbarSlider.background': '#e6ebf71f',
+      'scrollbarSlider.hoverBackground': '#e6ebf733',
+      'editorError.foreground': '#ff9a80',
+      'editorWarning.foreground': '#ffd166',
     },
   }
 }
 
 export const HAFA_EDITOR_THEMES: Record<HafaEditorTheme, ThemeData> = {
-  'hafa-light': themeFor('#17130f', '#211c17'),
-  'hafa-dark': themeFor('#0f0d0b', '#1a1612'),
+  'hafa-light': themeFor('#0b1122', '#121a30'),
+  'hafa-dark': themeFor('#0b1122', '#121a30'),
 }
 
 type MonacoLike = { editor: { defineTheme: (name: string, data: ThemeData) => void } }

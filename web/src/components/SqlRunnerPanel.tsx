@@ -211,9 +211,9 @@ export function SqlRunnerPanel({ project, entryFile, onOpenFile, onRunCancel, on
     if (cancelled) onRunCancelRef.current?.()
   }, [destroyWorker])
 
-  const advice = useMemo(() => error
+  const advice = useMemo(() => error && status !== 'stopped'
     ? coachRunnerError('sql', entryFile.path, { status: 'error', stdout: '', stderr: error, durationMs: durationMs ?? 0, failurePhase })
-    : null, [durationMs, entryFile.path, error, failurePhase])
+    : null, [durationMs, entryFile.path, error, failurePhase, status])
 
   useEffect(() => {
     onErrorAdviceChange?.(advice ? { advice, kind: 'sql' } : null)
@@ -266,10 +266,10 @@ export function SqlRunnerPanel({ project, entryFile, onOpenFile, onRunCancel, on
         {busy && (
           <div className="runner-progress" role="status">
             <Loader2 className="spin" size={18} />
-            <div><strong>{status === 'loading' ? 'Preparing SQLite…' : action === 'reset' ? 'Resetting database…' : `Running ${entryFile.path}…`}</strong><span>The first run may take a few seconds. Later queries stay warm.</span></div>
+            <div><strong>{status === 'loading' ? 'Preparing SQLite…' : action === 'reset' ? 'Resetting database…' : `Running ${entryFile.path}…`}</strong><span>The first run downloads SQLite. Later queries start faster.</span></div>
           </div>
         )}
-        {!busy && error && <div className="sql-message error" role="alert"><strong>SQLite could not run this SQL.</strong><pre>{error}</pre></div>}
+        {!busy && error && <div className="sql-message error" role="alert"><strong>SQLite could not run this SQL.</strong><pre>{error}</pre>{advice && <p><b>{advice.title}.</b> {advice.explanation}</p>}</div>}
         {!busy && resetNotice && <p className="sql-message success">{resetNotice}</p>}
         {!busy && result && result.columns.length > 0 && (
           <div className="sql-table-region" role="region" aria-label={`Query result, ${rowLabel}`} tabIndex={0}>

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
 import { buildStarterLink } from '../src/lib/starterLinks'
+import { openWorkspaceFromFrontPage } from './workspace'
 
 // All source and shares in this suite are throwaway QA fixtures.
 const source = '# Own readiness fixture: Lina — å\nitems = [12, 8, 15]\nprint("Total:", sum(items))\n'
@@ -54,8 +55,8 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
       await page.getByRole('button', { name: /Run Python|Run again/ }).first().click()
       await expect(page.locator('.terminal')).toContainText('NameError')
       await page.getByRole('button', { name: 'Fix this error' }).click()
-      await expect(page.getByText('Python does not know that name')).toBeVisible()
-      const closeCoach = page.getByRole('button', { name: 'Close learning sidecar' })
+      await expect(page.locator('.learning-sidecar').getByText('Python does not know that name')).toBeVisible()
+      const closeCoach = page.getByRole('button', { name: /^(Close learning sidecar|Back to code)$/ })
       if (await closeCoach.isVisible()) await closeCoach.click()
       await showCode(page)
       await editor.focus()
@@ -86,7 +87,7 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
       try {
         await restored.addInitScript(() => Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async () => { throw new Error('QA denial') } }))
         const next = await restored.newPage()
-        await next.goto('/')
+        await openWorkspaceFromFrontPage(next)
         await next.getByRole('button', { name: 'More project actions' }).click()
         await next.getByRole('button', { name: 'Workspace backup', exact: true }).click()
         await next.getByRole('dialog', { name: 'Move or protect your work' }).locator('input[type=file]').setInputFiles(file)

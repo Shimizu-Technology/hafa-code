@@ -176,8 +176,10 @@ export interface InitialWorkspace {
   notice: string
   /** True when the visitor arrived for a specific project or language and should land on the code. */
   openCode: boolean
-  /** True for a visitor with no saved projects who did not follow a project or language link. */
+  /** True for a visitor with no saved projects who did not follow a link into the workspace. */
   firstVisit: boolean
+  /** A project, share, invitation, language, or lesson link brought them, whether or not it worked. */
+  arrivedByLink: boolean
   /** Set when a lesson link reopened a copy the learner had already changed, so they can start over. */
   lessonReopen?: { projectId: string; starter: SavedProject } | null
 }
@@ -188,6 +190,9 @@ export interface LessonLaunch {
   /** `helper=1`: CSG Learn allows Get a hint for this lesson block. Only kept with a return target. */
   hintHelper: boolean
 }
+
+/** Everything a link into the workspace can carry, in its query or its hash. */
+const LINK_PARAMS = ['project', 'share', 'invite', 'lang', 'return', 'returnLabel', 'starter', 'helper']
 
 function launchParam(location: Pick<Location, 'search' | 'hash'>, name: string) {
   return new URLSearchParams(location.hash.replace(/^#/, '')).get(name)
@@ -250,9 +255,10 @@ export function loadInitialLibraryWithSharedProject(): InitialWorkspace {
   const requestedKind = requestedStarterKind()
   const launch = readLessonLaunch()
   const { library, isNew } = loadProjectLibraryWithStatus(requestedKind ?? undefined)
-  // Only a brand-new visitor without a project, share, or language link sees the welcome header.
-  const arrivedWithShare = params.has('share')
-  const withVisit = (workspace: Omit<InitialWorkspace, 'firstVisit'>): InitialWorkspace => ({ ...workspace, firstVisit: isNew && !workspace.openCode && !arrivedWithShare })
+  // Only a brand-new visitor at the bare address sees the front page. Every kind of link, even a broken one, opens the workspace.
+  const query = new URLSearchParams(window.location.search)
+  const arrivedByLink = LINK_PARAMS.some((name) => params.has(name) || query.has(name))
+  const withVisit = (workspace: Omit<InitialWorkspace, 'firstVisit' | 'arrivedByLink'>): InitialWorkspace => ({ ...workspace, arrivedByLink, firstVisit: isNew && !workspace.openCode && !arrivedByLink })
   const rememberLesson = (projectId: string) => {
     if (launch.returnTarget || launch.starterKey) saveLessonLinks(recordLessonLink(loadLessonLinks(), projectId, launch))
   }

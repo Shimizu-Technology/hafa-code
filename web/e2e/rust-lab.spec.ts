@@ -1,5 +1,6 @@
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test as base, type Page } from '@playwright/test'
+import { openWorkspaceFromFrontPage } from './workspace'
 
 // WebKit's ephemeral contexts intentionally discard Cache Storage on reload.
 // Exercise this file in fresh, disposable normal profiles, one browser at a
@@ -148,7 +149,7 @@ test.describe('on a phone', () => {
 
   test('opens the lab from the workspace, reads and writes Rust, never downloads the compiler, and goes back', async ({ page }) => {
     const toolchainRequests = trackToolchainRequests(page)
-    await page.goto('/')
+    await openWorkspaceFromFrontPage(page)
     await page.getByRole('navigation', { name: 'Workspace sections' }).getByRole('button', { name: 'Home' }).click()
     await page.locator('.mobile-home-create').getByRole('link', { name: 'Rust Lab (experimental, opens a separate page)' }).click()
     await expect(page).toHaveURL(/\/labs\/rust\/$/)
@@ -278,7 +279,7 @@ test('the experiment note is one line that stays hidden once dismissed, and the 
 
 test('is listed with the languages on the desktop workspace and links back', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 1280, height: 720 })
-  await page.goto('/')
+  await openWorkspaceFromFrontPage(page)
   const sidebar = page.locator('.project-sidebar .sidebar-content')
   const languages = sidebar.locator('.new-project-grid > *')
   await expect(languages.last()).toHaveAccessibleName('Rust Lab (experimental, opens a separate page)')
@@ -305,7 +306,7 @@ test('is listed with the languages on the desktop workspace and links back', asy
 
 test('follows the workspace theme and color-safe choice, and carries a change back', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 })
-  await page.goto('/')
+  await openWorkspaceFromFrontPage(page)
   await page.getByRole('button', { name: 'Workspace and display settings' }).click()
   await page.getByRole('button', { name: 'Dark', exact: true }).click()
   await page.getByRole('button', { name: 'Color-safe' }).click()
@@ -339,6 +340,8 @@ for (const viewport of [
     await expect(page.locator('.monaco-editor')).toBeVisible()
     await expectNoHorizontalOverflow(page)
     await page.goto('/')
+    await expectNoHorizontalOverflow(page)
+    await openWorkspaceFromFrontPage(page)
     await expect(page.locator('.app-bar')).toBeVisible()
     await expectNoHorizontalOverflow(page)
   })
@@ -377,7 +380,12 @@ test.describe('with the real compiler @rust-toolchain', () => {
     const coach = await openCoach(page, /A value was used after it moved/)
     await expect(coach).toContainText('E0382')
     await expect(coach).toContainText('line 4')
-    await closeLearning(page)
+    // On a phone the coach covers the code, and its button goes to the line it is about.
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.getByRole('button', { name: 'Back to code' }).click()
+    await expect(page.locator('.monaco-editor .active-line-number')).toHaveText('4')
+    await expect.poll(() => page.evaluate(() => Boolean(document.activeElement?.closest('.monaco-editor')))).toBe(true)
+    await page.setViewportSize({ width: 1440, height: 900 })
 
     // Input is provided before the run.
     await setSource(page, 'use std::io;\nfn main() {\n    let mut name = String::new();\n    io::stdin().read_line(&mut name).unwrap();\n    println!("Hafa adai, {}!", name.trim());\n}\n')

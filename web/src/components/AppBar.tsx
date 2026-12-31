@@ -49,7 +49,7 @@ export function AppBar({
 }: AppBarProps) {
   return (
     <header className="app-bar">
-      <h1 className="wordmark"><span aria-hidden="true" className="wordmark-mark" />Hafa Code</h1>
+      <h1 className="wordmark"><span aria-hidden="true" className="wordmark-mark" /><span className="wordmark-name">Hafa Code</span></h1>
       <div className="app-bar-project">
         <label className="sr-only" htmlFor="project-title">Project name</label>
         <input

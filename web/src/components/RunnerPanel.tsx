@@ -184,10 +184,6 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunStart, onRun
   }, [runner])
 
   useEffect(() => {
-    terminalScrollRef.current?.scrollTo({ top: terminalScrollRef.current.scrollHeight })
-  }, [terminal, awaitingInput])
-
-  useEffect(() => {
     if (awaitingInput) terminalInputRef.current?.focus()
   }, [awaitingInput])
 
@@ -434,6 +430,11 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunStart, onRun
       : null
   ), [entryFile.path, project.kind, runState])
 
+  // Follow the newest line, except that an error starts with its explanation, at the top.
+  useEffect(() => {
+    terminalScrollRef.current?.scrollTo({ top: errorAdvice ? 0 : terminalScrollRef.current.scrollHeight })
+  }, [terminal, awaitingInput, errorAdvice])
+
   const headline = runState.status !== 'error' || runState.failurePhase === 'startup'
     ? null
     : runState.outputLimited
@@ -598,6 +599,7 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunStart, onRun
             </div>
           </div>
         )}
+        {errorAdvice && <p className="run-error-help"><b>{errorAdvice.title}.</b> {errorAdvice.explanation}</p>}
         {runState.status === 'running' && terminal.lines.length <= 1 && !awaitingInput && (
           <div className="runner-progress">
             <Loader2 className="spin" size={16} />
@@ -618,7 +620,7 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunStart, onRun
         {runState.status !== 'running' && outputIsEmpty && terminal.lines.length === 0 && (
           <div className="empty-output">
             <p><strong>Press Run</strong> to see what your program prints.</p>
-            <p>It runs privately in your browser. The first run loads the runtime; repeat runs stay warm.</p>
+            <p>It runs privately in your browser. The first run downloads {projectKindDefinition(project.kind).label}. Later runs start faster.</p>
           </div>
         )}
         {terminal.hiddenLineCount > 0 && (

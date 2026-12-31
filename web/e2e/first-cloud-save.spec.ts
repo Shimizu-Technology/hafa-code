@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
+import { openWorkspaceFromFrontPage } from './workspace'
 
 /**
  * A new project gets its cloud ID when it first saves. The learner is usually typing at that
@@ -215,7 +216,7 @@ test('a first save that fails and is retried does not move the cursor', async ({
 
 test('a project made signed out keeps its place when it is first saved after signing in', async ({ page }) => {
   const save = await holdFirstSave(page)
-  await page.goto('/')
+  await openWorkspaceFromFrontPage(page)
   await newProject(page)
   const starter = (await activeProject(page)).files['main.js']
   await startNewLastLine(page)

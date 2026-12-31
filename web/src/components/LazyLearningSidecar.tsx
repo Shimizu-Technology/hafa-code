@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { BookOpen, Bug, Dumbbell, GraduationCap, Loader2, RotateCcw, X } from 'lucide-react'
+import { BookOpen, Bug, Dumbbell, Loader2, RotateCcw } from 'lucide-react'
 import { useModalFocus } from '../hooks/useModalFocus'
 import { useOverlaySidecar } from '../hooks/useOverlaySidecar'
 import { projectKindDefinition } from '../lib/codeRunner'
 import { createLazyModule } from '../lib/lazyModule'
+import { LearningSidecarHeader } from './LearningSidecarHeader'
 import type { LearningSidecarProps } from './LearningSidecar'
 
 /**
@@ -26,7 +27,7 @@ export function LazyLearningSidecar(props: LearningSidecarProps) {
   // When the content replaces the skeleton, the panel is already on screen: skip its entrance.
   if (module) return <module.LearningSidecar {...props} entered={Boolean(skeleton)} returnFocusTo={skeleton?.opener} />
   if (!props.open) return null
-  return <LearningSidecarSkeleton failed={state === 'failed'} kind={props.kind} activeTab={props.activeTab} opener={skeleton?.opener ?? null} onClose={props.onClose} onRetry={retry} />
+  return <LearningSidecarSkeleton failed={state === 'failed'} kind={props.kind} activeTab={props.activeTab} opener={skeleton?.opener ?? null} onClose={props.onClose} onBackToCode={props.onBackToCode} onRetry={retry} />
 }
 
 const SKELETON_TABS = [
@@ -46,8 +47,9 @@ function LearningSidecarSkeleton({
   kind,
   opener,
   onClose,
+  onBackToCode,
   onRetry,
-}: Pick<LearningSidecarProps, 'activeTab' | 'kind' | 'onClose'> & { failed: boolean; opener: HTMLElement | null; onRetry: () => void }) {
+}: Pick<LearningSidecarProps, 'activeTab' | 'kind' | 'onClose' | 'onBackToCode'> & { failed: boolean; opener: HTMLElement | null; onRetry: () => void }) {
   const overlay = useOverlaySidecar()
   const dialogRef = useModalFocus<HTMLElement>(overlay, onClose, opener)
   const label = projectKindDefinition(kind).shortLabel
@@ -71,17 +73,14 @@ function LearningSidecarSkeleton({
       tabIndex={overlay ? -1 : undefined}
       onClick={(event) => event.stopPropagation()}
     >
-      <header className="learning-sidecar-header">
-        <div className="learning-sidecar-mark" aria-hidden="true"><GraduationCap size={21} /></div>
-        <div>
-          <p className="eyebrow">Stays beside your code</p>
-          <h2 id="learning-sidecar-title">{label} learning</h2>
-          <p>Guides, practice challenges, and error help for your project.</p>
-        </div>
-        <button className="ghost icon-button" type="button" onClick={onClose} aria-label="Close learning sidecar" data-modal-initial-focus>
-          <X size={19} />
-        </button>
-      </header>
+      <LearningSidecarHeader
+        titleId="learning-sidecar-title"
+        title={`${label} learning`}
+        introduction="Guides, practice challenges, and error help for your project."
+        closeLabel="Close learning sidecar"
+        onClose={onClose}
+        onBackToCode={onBackToCode}
+      />
 
       <div className="learning-sidecar-tabs" aria-hidden="true">
         {SKELETON_TABS.map(({ id, label: tabLabel, Icon }) => (

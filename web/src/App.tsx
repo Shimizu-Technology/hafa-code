@@ -1,17 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { flushSync } from 'react-dom'
 import {
-  BookOpen,
   Bug,
-  Code2,
   Copy,
   DatabaseBackup,
   Download,
-  Dumbbell,
-  Globe,
   Loader2,
-  Play,
-  Plus,
   Search,
   Send,
   ShieldCheck,
@@ -20,7 +14,6 @@ import {
 } from 'lucide-react'
 import './App.css'
 import {
-  PROJECT_KINDS,
   RUNNER_STARTUP_TIMEOUT_MS,
   RUNNER_TIMEOUT_MS,
   defaultEntryPath,
@@ -48,8 +41,10 @@ import {
   loadLocalCheckpoints,
   loadCheckpointLibrary,
   parseImportedProject,
+  readStoredLibrary,
   saveProjectLibrary,
   snapshotToProject,
+  withStoredProjects,
   type ProjectLibrary,
 } from './lib/projectStorage'
 import { useAuthContext } from './contexts/AuthContext'
@@ -67,14 +62,14 @@ import { MobileWorkspaceNav } from './components/MobileWorkspaceNav'
 import { FloatingDock } from './components/FloatingDock'
 import { ManualCodeCopyDialog } from './components/ManualCodeCopyDialog'
 import { LessonBar } from './components/LessonBar'
-import { LabDestinationLinks } from './components/LabDestinationLinks'
 import { ProjectSidebar } from './components/ProjectSidebar'
 import { AppBar } from './components/AppBar'
 import { CheckpointMenu, CheckpointPage } from './components/CheckpointMenu'
 import { ProjectMenu } from './components/ProjectMenu'
 import { ProjectStatusBanner } from './components/ProjectStatusBanner'
+import { MobileHome } from './components/MobileHome'
 import { Toast } from './components/Toast'
-import { WelcomeHero } from './components/WelcomeHero'
+import { FrontDoor, type DoorProject } from './components/FrontDoor'
 import { WorkspaceSettings } from './components/WorkspaceSettings'
 import { editorThemeFor } from './lib/monacoThemes'
 import { WorkspaceDialogs, type ProjectCopyDestination, type ShareDialogState } from './components/WorkspaceDialogs'
@@ -96,7 +91,7 @@ import {
 } from './lib/practiceProgress'
 import type { RunnerOutcome } from './lib/runnerOutcome'
 import { projectInstanceKey, remapRunnerInstanceKey } from './lib/runnerIdentity'
-import type { ErrorCoachContext } from './lib/errorCoach'
+import { errorPlace, type ErrorCoachContext, type ErrorPlace } from './lib/errorCoach'
 import {
   clearProjectPendingCloudSync,
   markProjectPendingCloudSync,
@@ -105,6 +100,7 @@ import {
 } from './lib/cloudSyncStorage'
 import {
   COLOR_MODE_STORAGE_KEY,
+  FRONT_PAGE_THEME_COLOR,
   THEME_COLORS,
   THEME_STORAGE_KEY,
   loadColorModePreference,
@@ -142,6 +138,7 @@ import {
   type FileDialogState,
   type MobileTab,
 } from './lib/workspace'
+import { aboutOnArrival, clearAboutAddress, forgetFrontPage, frontPageOnArrival, isUnclaimedStarter } from './lib/frontPage'
 import { isLegacySiteHost, PUBLIC_SITE_URL } from './lib/siteConfig'
 import { LESSON_LINKS_STORAGE_KEY, allowDevReturnOrigins, lessonAllowsHint, lessonReturnForProject, loadLessonLinks, mergeLessonLinks, recordLessonLink, replaceLessonProjectId, saveLessonLinks, type LessonLinks } from './lib/lessonLinks'
 import { projectKindCanRun } from './lib/languageRegistry'
@@ -172,7 +169,9 @@ export default function App() {
   const [lessonLinks, setLessonLinks] = useState<LessonLinks>(() => loadLessonLinks())
   // "Start over" belongs to the welcome-back notice only; any other notice hides it.
   const [lessonReopen, setLessonReopen] = useState(initial.lessonReopen ?? null)
-  const [welcomeVisible, setWelcomeVisible] = useState(initial.firstVisit)
+  const [welcomeVisible, setWelcomeVisible] = useState(() => frontPageOnArrival(initial))
+  // The front page can also be opened on purpose, from its link or the footer.
+  const [aboutOpen, setAboutOpen] = useState(() => aboutOnArrival(initial))
   const [localBackupAvailable, setLocalBackupAvailable] = useState<boolean | null>(null)
   const [showArchived, setShowArchived] = useState(isArchived(initialProject))
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -219,6 +218,7 @@ export default function App() {
   const [languageGuideTopicId, setLanguageGuideTopicId] = useState<string | null>(null)
   const [guideNavigationRevision, setGuideNavigationRevision] = useState(0)
   const [learningCoachContext, setLearningCoachContext] = useState<ErrorCoachContext>(null)
+  const [shownPlace, setShownPlace] = useState<ErrorPlace | null>(null)
   const [practiceResult, setPracticeResult] = useState<PracticeCheckResult | null>(null)
   const [practiceChecking, setPracticeChecking] = useState(false)
   const [completedPracticeIds, setCompletedPracticeIds] = useState(() => completedPracticeChallengeIds())
@@ -246,6 +246,9 @@ export default function App() {
   const suppressNextCloudLoadNoticeRef = useRef(false)
   const acceptingInvitationTokenRef = useRef<string | null>(null)
   const libraryRef = useRef(library)
+  const [storedOnArrival] = useState(readStoredLibrary)
+  // The library as this tab last read it from storage or wrote it there.
+  const savedLibraryRef = useRef(storedOnArrival)
   // The last cloud restore, and how many of them the page shows. Letters typed before it was shown are not kept.
   const restoreRef = useRef({ projectId: '', count: 0 })
   const [textRevision, setTextRevision] = useState(0)
@@ -362,6 +365,15 @@ export default function App() {
   const changeMobileTab = (nextTab: MobileTab) => {
     setMobileTab(nextTab)
     setCheckpointMenuOpen(nextTab === 'history')
+  }
+  /** On a phone, from the learning tools: to the code, at the line that failed when they were about that. */
+  const backToCode = () => {
+    const place = learningTab === 'coach' || mobileTab !== 'code' ? errorPlace(learningCoachContext?.advice.location) : null
+    setLearningSidecarOpen(false)
+    changeMobileTab('code')
+    if (!place || learningCoachContext?.kind !== project.kind || !project.files.some(({ path }) => path === place.path)) return
+    setActivePath(place.path)
+    setShownPlace(place)
   }
   const openSqlFile = (path: string) => {
     setActivePath(path)
@@ -640,8 +652,32 @@ export default function App() {
       skipRestorePersistenceRef.current.library = false
       return
     }
-    setLocalBackupAvailable(saveProjectLibrary(library))
+    const saved = saveProjectLibrary(library)
+    if (saved) savedLibraryRef.current = library
+    setLocalBackupAvailable(saved)
   }, [library])
+
+  /** Brings in what other tabs have saved since this one last looked. For signed-out work; the cloud settles the rest. */
+  const takeStoredProjects = useCallback(() => {
+    const { library: next, copies } = withStoredProjects(libraryRef.current, savedLibraryRef.current)
+    if (next === libraryRef.current) return
+    if (copies.has(libraryRef.current.activeProjectId)) clearPendingPracticeCheck()
+    libraryRef.current = next
+    setLibrary(next)
+    if (copies.size === 0) return
+    copies.forEach((copyId, projectId) => { preservePracticeConflictLinks(projectId, copyId, projectId) })
+    // The copy takes over the open editor and its running program.
+    setRunnerInstanceKeys((current) => [...copies].reduce((keys, [projectId, copyId]) => remapRunnerInstanceKey(keys, projectId, copyId), current))
+    setNotice('Another tab changed the same project. Your version is safe in a new Conflict Copy.')
+  }, [clearPendingPracticeCheck])
+
+  // Browser Back can bring this page back from memory exactly as it was, with a library that is out of date.
+  useEffect(() => {
+    if (isSignedIn) return undefined
+    const refresh = (event: PageTransitionEvent) => { if (event.persisted) takeStoredProjects() }
+    window.addEventListener('pageshow', refresh)
+    return () => window.removeEventListener('pageshow', refresh)
+  }, [isSignedIn, takeStoredProjects])
 
   useEffect(() => () => {
     clearPracticeCheckWatchdog()
@@ -964,6 +1000,46 @@ export default function App() {
     setActivePath(next.files[0].path)
     setShowArchived(false)
     setWelcomeVisible(false)
+    changeMobileTab('code')
+    setNotice(`${next.title} created.`)
+  }
+
+  /** A new visitor leaves by opening a project, which the caller adds next, so the untouched starter behind the page goes. */
+  const leaveFrontDoor = () => {
+    // The page may have been open for a while.
+    if (!isSignedIn) takeStoredProjects()
+    if (welcomeVisible && !workspaceArchived) {
+      const { activeProjectId, projects } = libraryRef.current
+      libraryRef.current = { activeProjectId, projects: projects.filter((candidate) => !isUnclaimedStarter(candidate, initial.library)) }
+      setLibrary(libraryRef.current)
+    }
+    forgetFrontPage()
+    setWelcomeVisible(false)
+    setAboutOpen(false)
+    clearAboutAddress()
+    window.scrollTo(0, 0)
+  }
+
+  /** Loading another page here would drop work that storage could not take, so its link opens a new tab then. */
+  const keepUnsavedWork = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.currentTarget.target = savedLibraryRef.current === libraryRef.current ? '' : '_blank'
+  }
+
+  /** Opens a program from the front page as the learner's own project, like a guide example. */
+  const openDoorProject = ({ title, kind, files, entryPath, openPath }: DoorProject) => {
+    leaveFrontDoor()
+    const next: SavedProject = {
+      ...createProject(kind, uniqueProjectTitle(title, libraryRef.current.projects)),
+      visibility: 'private',
+      entryPath,
+      files,
+    }
+    clearPendingPracticeCheck()
+    setReviewProject(null)
+    setActiveOrganizationId(null)
+    setLibrary((current) => ({ activeProjectId: next.id, projects: [next, ...current.projects] }))
+    setActivePath(openPath)
+    setShowArchived(false)
     changeMobileTab('code')
     setNotice(`${next.title} created.`)
   }
@@ -1971,6 +2047,7 @@ export default function App() {
         theme: backup.data.preferences.theme,
         colorMode: backup.data.preferences.colorMode,
       })
+      if (localRestoreAvailable) savedLibraryRef.current = nextLibrary
       setLocalBackupAvailable(localRestoreAvailable)
       skipRestorePersistenceRef.current.library = true
       skipRestorePersistenceRef.current.theme = themePreference !== backup.data.preferences.theme
@@ -1994,12 +2071,46 @@ export default function App() {
     }
   }
 
+  // Signing in opens the learner's own work, and that browser goes straight there from then on.
+  useEffect(() => {
+    if (!isSignedIn) return
+    forgetFrontPage()
+    queueMicrotask(() => setWelcomeVisible(false))
+  }, [isSignedIn])
+
+  // A returning signed-in learner sees neither the front page nor sign-in prompts while their session is checked.
+  const frontDoorOpen = (aboutOpen || (welcomeVisible && !isSignedIn && !workspaceIsSettling)) && !inviteRequiresAuth
+  useEffect(() => {
+    if (!frontDoorOpen) return
+    const metas = [...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')]
+    metas.forEach((meta) => meta.setAttribute('content', FRONT_PAGE_THEME_COLOR))
+    return () => metas.forEach((meta) => meta.setAttribute('content', THEME_COLORS[resolvedTheme]))
+  }, [frontDoorOpen, resolvedTheme])
+
   return (
     <main
-      className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${editorExpanded ? 'editor-expanded' : ''} ${inviteRequiresAuth ? 'invite-auth-mode' : ''} mobile-tab-${mobileTab}`}
+      className={`app-shell ${frontDoorOpen ? 'door-open' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${editorExpanded ? 'editor-expanded' : ''} ${inviteRequiresAuth ? 'invite-auth-mode' : ''} mobile-tab-${mobileTab}`}
       data-theme={resolvedTheme}
       data-color-mode={colorModePreference}
     >
+      {frontDoorOpen && (
+        <FrontDoor
+          account={cloudEnabled ? <AuthControls cloudEnabled sessionLoading={authLoading} /> : null}
+          returning={!welcomeVisible}
+          onLeave={leaveFrontDoor}
+          onNewProject={(kind) => {
+            leaveFrontDoor()
+            addProject(kind)
+          }}
+          onOpenPractice={() => {
+            leaveFrontDoor()
+            if (welcomeVisible) addProject('python')
+            else changeMobileTab('code')
+            openPracticeLab()
+          }}
+          onOpenProject={openDoorProject}
+        />
+      )}
       <button className="skip-link" type="button" onClick={skipToEditor}>Skip to code editor</button>
       <AppBar
         canEditProject={canEditProject}
@@ -2087,22 +2198,9 @@ export default function App() {
         </section>
       )}
 
-      {/* A returning signed-in learner sees neither welcome nor sign-in prompts while their session is checked. */}
-      {welcomeVisible && !isSignedIn && !workspaceIsSettling && !inviteRequiresAuth && (
-        <WelcomeHero
-          starterLabel={projectKindDefinition(project.kind).shortLabel}
-          canRunStarter={projectKindCanRun(project.kind) && project.kind !== 'python'}
-          onDismiss={() => setWelcomeVisible(false)}
-          onNewPythonProject={() => addProject('python')}
-          onRunStarter={() => {
-            setWelcomeVisible(false)
-            window.setTimeout(() => window.dispatchEvent(new Event('hafa-code-run-active-project')), 0)
-          }}
-        />
-      )}
-
       {pendingInvitationToken && pendingInvitation && (
         <section className={`invite-accept-panel panel${inviteRequiresAuth ? ' invite-accept-panel-focused' : ''}`} aria-label="Organization invitation">
+          {inviteRequiresAuth && <img className="invite-map" src="/images/guam-paper-1116.webp" width="1116" height="1185" alt="" />}
           <div>
             <p className="eyebrow">Invitation</p>
             <h2>{pendingInvitation.organization?.name || 'Organization'} invited you as {pendingInvitation.role === 'instructor' ? 'an instructor' : 'a student'}</h2>
@@ -2428,46 +2526,16 @@ export default function App() {
       </>
       )}
 
-      <section className="mobile-home-panel panel" aria-labelledby="mobile-home-title">
-        <div>
-          <p className="eyebrow">Hafa adai</p>
-          <h2 id="mobile-home-title">{welcomeVisible ? 'Write code, press Run, see what happens.' : `Pick up ${project.title || 'your project'}`}</h2>
-          <p className="helper-text">
-            {welcomeVisible
-              ? 'Everything runs in your browser. No setup or account needed.'
-              : 'Continue where you left off, start something new, or practice.'}
-          </p>
-        </div>
-        <div className="mobile-home-actions">
-          {welcomeVisible ? (
-            <button className="primary" type="button" onClick={() => addProject('python')}><Plus size={16} aria-hidden="true" /> New Python project</button>
-          ) : (
-            <button className="primary" type="button" onClick={() => changeMobileTab('code')}><Code2 size={16} aria-hidden="true" /> Continue coding</button>
-          )}
-          <button type="button" onClick={runFromMobileCode}>
-            {project.kind === 'web' ? <Globe size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
-            {project.kind === 'web' ? 'Open preview' : 'Run project'}
-          </button>
-          <button type="button" onClick={() => openLanguageGuide()}><BookOpen size={16} aria-hidden="true" /> {projectKindDefinition(project.kind).shortLabel} guide</button>
-          <button type="button" onClick={openPracticeLab}><Dumbbell size={16} aria-hidden="true" /> Practice lab</button>
-        </div>
-        <div className="mobile-home-create" aria-label="Create new project">
-          <p className="menu-heading">New project</p>
-          <div>
-            {PROJECT_KINDS.map((kind) => (
-              <button key={kind} className="compact" onClick={() => addProject(kind)}>
-                <Plus size={14} aria-hidden="true" /> {projectKindDefinition(kind).shortLabel}
-              </button>
-            ))}
-            <LabDestinationLinks className="compact" />
-          </div>
-        </div>
-        <p className="mobile-home-stats" aria-label="Project summary">
-          <span><strong>{activeContextProjects.length}</strong> active</span>
-          <span><strong>{archivedContextProjects.length}</strong> archived</span>
-          <span><strong>{checkpoints.length}</strong> {checkpoints.length === 1 ? 'checkpoint' : 'checkpoints'}</span>
-        </p>
-      </section>
+      <MobileHome
+        active={mobileTab === 'home'}
+        file={activeFile}
+        project={project}
+        onContinue={() => changeMobileTab('code')}
+        onNewProject={addProject}
+        onOpenGuide={() => openLanguageGuide()}
+        onOpenPractice={openPracticeLab}
+        onRun={runFromMobileCode}
+      />
 
       <div className={`coding-stage${learningSidecarOpen ? ' learning-open' : ''}`}>
         <div className="layout-grid">
@@ -2556,6 +2624,7 @@ export default function App() {
               project={project}
               runnerInstanceKey={instanceKey}
               textRevision={textRevision}
+              showPlace={shownPlace}
               onCreateFile={openCreateFileDialog}
               onDeleteFile={deleteFile}
               onDuplicateFile={openDuplicateFileDialog}
@@ -2592,6 +2661,7 @@ export default function App() {
           open={learningSidecarOpen}
           onActiveTabChange={setLearningTab}
           onClose={() => setLearningSidecarOpen(false)}
+          onBackToCode={backToCode}
           onOpenGuideTopic={openLanguageGuide}
           onStartChallenge={startPracticeChallenge}
           onTryExample={tryGuideExample}
@@ -2700,9 +2770,10 @@ export default function App() {
       />
 
       <footer className="oss-footer" aria-label="About and support" data-dock-avoid>
-        <span>Hafa Code is open source.</span>
+        <a href="/?about" rel="noopener" onClick={keepUnsavedWork}>About Hafa Code</a>
+        <span aria-hidden="true">·</span>
         <a href="https://github.com/Shimizu-Technology/hafa-code" target="_blank" rel="noreferrer">
-          View the code on GitHub
+          Code on GitHub
         </a>
         <span aria-hidden="true">·</span>
         <a href="https://cheerpj.com/" target="_blank" rel="noreferrer">

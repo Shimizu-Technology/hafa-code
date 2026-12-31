@@ -136,6 +136,12 @@ export function loadProjectLibrary(starterKind: ProjectKind = DEFAULT_STARTER_KI
   return loadProjectLibraryWithStatus(starterKind).library
 }
 
+/** What storage holds now, or no projects when it holds none or cannot be read. */
+export function readStoredLibrary(): ProjectLibrary {
+  const read = safeStorageValue(PROJECT_LIBRARY_STORAGE_KEY)
+  return (read.ok && normalizeProjectLibrary(safeParse<ProjectLibrary>(read.value))) || { activeProjectId: '', projects: [] }
+}
+
 /** `isNew` means this browser had no saved projects, so the library holds only a fresh starter. */
 export function loadProjectLibraryWithStatus(starterKind: ProjectKind = DEFAULT_STARTER_KIND): { library: ProjectLibrary; isNew: boolean } {
   const currentRead = safeStorageValue(PROJECT_LIBRARY_STORAGE_KEY)
@@ -158,6 +164,36 @@ export function loadProjectLibraryWithStatus(starterKind: ProjectKind = DEFAULT_
   const library = starterProjectLibrary(starterKind)
   saveProjectLibrary(library)
   return { library, isNew: true }
+}
+
+/**
+ * This tab's library plus what other tabs have saved since it was loaded. The newer copy of a project
+ * wins, unless this tab's changes never reached storage and another tab changed the project too: then
+ * both stay, this tab's as a conflict copy. `saved` is what this tab last read or wrote; `copies` says
+ * which project became which copy.
+ */
+export function withStoredProjects(library: ProjectLibrary, saved: ProjectLibrary): { library: ProjectLibrary; copies: ReadonlyMap<string, string> } {
+  const copies = new Map<string, string>()
+  const others = new Map(readStoredLibrary().projects.map((project) => [project.id, project]))
+  let changed = false
+  const projects = library.projects.flatMap((project) => {
+    const other = others.get(project.id)
+    others.delete(project.id)
+    const savedAt = saved.projects.find(({ id }) => id === project.id)?.updatedAt
+    if (!other || other.updatedAt === project.updatedAt || other.updatedAt === savedAt) return project
+    const same = other.title === project.title && sameProjectContent(other, project)
+    if (project.updatedAt === savedAt || same) {
+      if (Date.parse(other.updatedAt) <= Date.parse(project.updatedAt)) return project
+      changed = true
+      return other
+    }
+    changed = true
+    const copy = createConflictCopy(project)
+    copies.set(project.id, copy.id)
+    return [copy, other]
+  })
+  if (!changed && others.size === 0) return { library, copies }
+  return { library: { activeProjectId: copies.get(library.activeProjectId) ?? library.activeProjectId, projects: [...others.values(), ...projects] }, copies }
 }
 
 function starterProjectLibrary(kind: ProjectKind = DEFAULT_STARTER_KIND): ProjectLibrary {
@@ -227,6 +263,12 @@ export function loadLocalCheckpoints(projectId: string): ProjectCheckpoint[] {
     .filter((checkpoint): checkpoint is ProjectCheckpoint => Boolean(checkpoint))
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     .slice(0, 30)
+}
+
+/** Whether storage mentions checkpoints of this project, or cannot say. */
+export function mayHaveCheckpoints(projectId: string) {
+  const stored = safeStorageValue(CHECKPOINT_STORAGE_KEY)
+  return !stored.ok || Boolean(stored.value?.includes(JSON.stringify(projectId)))
 }
 
 export function createLocalCheckpoint(project: SavedProject, title = 'Checkpoint'): ProjectCheckpoint | null {

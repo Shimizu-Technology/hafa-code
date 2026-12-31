@@ -117,6 +117,24 @@ describe('RunnerPanel', () => {
     await waitFor(() => expect(worker.terminated).toBe(true))
   })
 
+  it('opens on the explanation after an error, and on the newest line otherwise', () => {
+    render(<RunnerPanel project={javaProject} entryFile={javaProject.files[0]} />)
+    const output = screen.getByRole('region', { name: 'Program output' })
+    const scrolledTo = vi.fn()
+    Object.defineProperties(output, { scrollHeight: { value: 900 }, scrollTo: { value: ({ top }: { top: number }) => scrolledTo(top) } })
+    const finish = (result: { stdout: string; stderr: string; exitCode: number }) => {
+      act(() => window.dispatchEvent(new Event('hafa-code-run-active-project')))
+      const worker = FakeWorker.instances.at(-1)!
+      const { id } = worker.messages.filter((message) => message.type === 'run').at(-1)!
+      act(() => worker.respond({ id, type: 'started' }))
+      act(() => worker.respond({ id, type: 'result', ...result }))
+    }
+    finish({ stdout: 'one\n', stderr: 'Main.java:3: error: cannot find symbol', exitCode: 1 })
+    expect(scrolledTo).toHaveBeenLastCalledWith(0)
+    finish({ stdout: 'one\ntwo\n', stderr: '', exitCode: 0 })
+    expect(scrolledTo).toHaveBeenLastCalledWith(900)
+  })
+
   it('says the language did not load and starts a new worker when the learner tries again', async () => {
     const user = userEvent.setup()
     const { container } = render(<RunnerPanel project={javaProject} entryFile={javaProject.files[0]} />)
@@ -517,6 +535,7 @@ describe('RunnerPanel', () => {
       expect(announcement).not.toContain('Traceback')
       expect(headline.textContent).toContain("NameError: name 'totl' is not defined. Did you mean: 'total'?")
       expect(headline.textContent).toContain('main.py · line 2')
+      expect(document.querySelector('.run-error-help')?.textContent).toMatch(/^Python does not know that name\. A variable/)
       expect(screen.getByText(/Show full traceback/)).toBeTruthy()
       expect(document.querySelector('.terminal-full-traceback pre')?.textContent).toContain('_pyodide')
     })

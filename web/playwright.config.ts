@@ -30,7 +30,7 @@ const desktop = browserName === 'webkit' ? devices['Desktop Safari'] : {
 // seeded classroom personas together on one worker: they mutate shared records.
 const anonymousFiles = /(?:learner-polish|pilot-readiness|rust-lab)\.spec\.ts/
 // Tests that need the production build and its service worker.
-const productionFiles = /(?:deferred-sign-in|java-download)\.spec\.ts/
+const productionFiles = /(?:browser-back|deferred-sign-in|java-download)\.spec\.ts/
 const parallelCI = Boolean(process.env.CI) && browserName === 'chromium' && !process.env.E2E_SERIAL_CI
 
 export default defineConfig({
@@ -52,7 +52,7 @@ export default defineConfig({
     {
       name: browserName,
       workers: 1,
-      testIgnore: parallelCI ? [anonymousFiles, productionFiles] : browserName === 'webkit' ? /(?:deferred-sign-in|java-download|rust-lab)\.spec\.ts/ : productionFiles,
+      testIgnore: parallelCI ? [anonymousFiles, productionFiles] : browserName === 'webkit' ? /(?:browser-back|deferred-sign-in|java-download|rust-lab)\.spec\.ts/ : productionFiles,
       use: { ...desktop },
     },
     ...(parallelCI ? [{
@@ -65,7 +65,8 @@ export default defineConfig({
       // The returning-user case also uses a seeded classroom persona.
       dependencies: parallelCI ? ['chromium'] : [],
       testMatch: productionFiles,
-      use: { ...desktop, baseURL: clerkWebUrl },
+      // The small headless browser CI uses elsewhere never brings a page back from memory.
+      use: { ...desktop, ...(browserName === 'chromium' ? { channel: 'chromium' } : {}), baseURL: clerkWebUrl },
     },
     ...(browserName === 'webkit' ? [{
       name: 'webkit-rust-build',

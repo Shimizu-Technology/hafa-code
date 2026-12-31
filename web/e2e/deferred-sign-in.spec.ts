@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { openWorkspaceFromFrontPage } from './workspace'
 
 // Runs against a production build whose Clerk key points at a host that does not exist.
 // The spec serves a small stand-in for Clerk's script there, so the app's real lazy loading,
@@ -73,7 +74,7 @@ test.describe('editor-first sign-in', () => {
   test('anonymous service-worker precaching excludes Clerk and includes offline learning tools', async ({ context, page }) => {
     const trace = await trackClerk(context)
     await page.setViewportSize({ width: 1280, height: 800 })
-    await page.goto('/')
+    await openWorkspaceFromFrontPage(page)
     await editorAndRunReady(page)
 
     // Give idle-time work (Python prefetch, service worker precache) a chance to run.
@@ -93,6 +94,30 @@ test.describe('editor-first sign-in', () => {
     expect(cached.some((path) => path.includes('/assets/practiceLab-'))).toBe(true)
   })
 
+  test('a picture that fails to load does not stop the app from working offline', async ({ browserName, context, page }) => {
+    test.skip(browserName === 'webkit', 'Playwright cannot answer for a service worker in WebKit')
+    await trackClerk(context)
+    await context.route('**/images/guam-paper-1860.webp', (route) => route.fulfill({ status: 503 }))
+    await page.goto('/?lang=python')
+    await expect.poll(() => page.evaluate(async () => Boolean((await navigator.serviceWorker.getRegistration())?.active)), { timeout: 15_000 }).toBe(true)
+    await context.setOffline(true)
+    await page.goto('/?about')
+    await expect(page.locator('.front-door')).toBeVisible()
+    await expect.poll(() => page.locator('.door-bar .door-brand img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0)
+  })
+
+  test('an app installed from a language link shows the front page and its map offline', async ({ context, page }) => {
+    await trackClerk(context)
+    await page.goto('/?lang=python')
+    await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined))
+    await context.setOffline(true)
+    await page.goto('/?about')
+    await expect(page.locator('.front-door')).toBeVisible()
+    for (const picture of ['.chart-paper', '.door-bar .door-brand img']) {
+      await expect.poll(() => page.locator(picture).evaluate((image: HTMLImageElement) => image.naturalWidth), picture).toBeGreaterThan(0)
+    }
+  })
+
   test.describe('with the Clerk transport stub', () => {
     // Playwright cannot route requests controlled by service workers in WebKit.
     // Keep the real precache checks above; isolate provider transport here so
@@ -102,7 +127,7 @@ test.describe('editor-first sign-in', () => {
     test('an anonymous visit never downloads Clerk until Sign in is pressed', async ({ context, page }) => {
       const trace = await trackClerk(context)
       await page.setViewportSize({ width: 1280, height: 800 })
-      await page.goto('/')
+      await openWorkspaceFromFrontPage(page)
       await editorAndRunReady(page)
       expect(trace.clerkScript).toHaveLength(0)
       expect(trace.clerkChunk).toHaveLength(0)

@@ -5,6 +5,7 @@ import { projectKindDefinition } from '../lib/codeRunner'
 import { filterGuideTopics, languageGuideFor, type LanguageGuideTopic } from '../lib/languageGuides'
 import type { ProjectKind } from '../lib/projectTypes'
 import { writeClipboardText } from '../lib/workspace'
+import { TintedCode } from './CodeField'
 
 interface LanguageGuideProps {
   kind: ProjectKind
@@ -94,7 +95,6 @@ export function LanguageGuideContent({ kind, onOpenPractice, onTryExample, initi
                     <h3>{selectedTopic.title}</h3>
                     <p>{inlineCode(selectedTopic.summary)}</p>
                   </div>
-                  <span className="guide-topic-stamp">{selectedTopic.id.split('-').slice(1).join(' / ')}</span>
                 </div>
 
                 <section className="guide-code-section" aria-label={`${selectedTopic.title} example`}>
@@ -113,7 +113,7 @@ export function LanguageGuideContent({ kind, onOpenPractice, onTryExample, initi
                           : 'Copy'}
                     </button>
                   </div>
-                  <pre><code>{selectedTopic.code}</code></pre>
+                  <pre><code><TintedCode source={selectedTopic.code} language={projectKindDefinition(kind).defaultFileLanguage} /></code></pre>
                   {copyFeedback?.topicId === selectedTopic.id && copyFeedback.status === 'failed' && (
                     <p className="guide-copy-error" role="status">Copy was blocked. Select the code and copy it manually.</p>
                   )}

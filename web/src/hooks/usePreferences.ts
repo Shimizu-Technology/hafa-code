@@ -6,7 +6,9 @@ export type ColorModePreference = 'default' | 'colorblind'
 export const THEME_STORAGE_KEY = 'hafa-code-theme-v1'
 export const COLOR_MODE_STORAGE_KEY = 'hafa-code-color-mode-v1'
 /** The browser and status-bar color for each theme: the page background (--surface-page). */
-export const THEME_COLORS = { light: '#f7f0e5', dark: '#12100e' } as const
+/** Matches --door-sea, the water at the top of the front page. */
+export const FRONT_PAGE_THEME_COLOR = '#0b4454'
+export const THEME_COLORS = { light: '#f6f1e7', dark: '#080c18' } as const
 
 function subscribeSystemTheme(callback: () => void) {
   const query = window.matchMedia('(prefers-color-scheme: dark)')

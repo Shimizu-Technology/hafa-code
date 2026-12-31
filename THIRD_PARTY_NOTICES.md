@@ -2,13 +2,25 @@
 
 ## Fonts
 
-Hafa Code self-hosts the Latin and Latin Extended subsets of three typefaces from
-Fontsource 5.3.0 in `web/public/fonts/`, with each license file alongside them.
+Hafa Code self-hosts the Latin and Latin Extended subsets of two typefaces from
+Fontsource in `web/public/fonts/`, with each license file alongside them.
 
-- Outfit (variable): Copyright 2021 The Outfit Project Authors
-- JetBrains Mono (variable): Copyright 2020 The JetBrains Mono Project Authors
-- Space Grotesk (700): Copyright 2020 The Space Grotesk Project Authors
+- Schibsted Grotesk (variable, Fontsource 6.0.1): Copyright 2023 The Schibsted-Grotesk Project Authors
+- JetBrains Mono (variable, Fontsource 5.3.0): Copyright 2020 The JetBrains Mono Project Authors
 - License: SIL Open Font License 1.1
+
+## Map of Guam
+
+The front page's paper map (`web/public/images/guam-paper-*.webp`, `web/public/og.png`) and the
+coastline the sailboat meets (`web/src/lib/guamCoast.ts`) are cut from the same elevation grid.
+
+- Source: NOAA National Centers for Environmental Information, Continuously Updated Digital
+  Elevation Model (CUDEM), 1/9 arc-second bathymetric-topographic tiles, Guam, 2022, with the
+  coarser NCEI mosaic for deep water
+- Record: <https://www.ncei.noaa.gov/metadata/geoportal/rest/metadata/item/gov.noaa.ngdc.mgg.dem:599919/html>
+- DOI: <https://doi.org/10.25921/ds9v-ky35>
+- Terms: "Not subject to copyright protection within the United States." Not for navigation.
+- Changes: smoothed, cut into height and depth layers, and shaded by Hafa Code
 
 ## SQLite WebAssembly
 

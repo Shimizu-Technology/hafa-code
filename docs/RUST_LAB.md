@@ -6,7 +6,7 @@ Hafa Code project kind: it is not in `languageRegistry.ts`, Rails `Project::KIND
 
 Learners reach it where they already look for languages: a **Rust · Lab** link (flask icon,
 dashed outline) follows Ruby, JS, TS, Python, Java, Go, SQL, and Web in the project sidebar and
-the phone Home tab's New project list, the first-visit welcome mentions it, and
+the phone Home tab's New project list, the front page mentions it, and
 **Settings → Labs → Rust (experimental)** still links to it. These come from
 `web/src/lib/labDestinations.ts`, a list of lab pages kept apart from the project kinds; a lab
 link opens the page and never creates a workspace project. Screen readers hear

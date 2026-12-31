@@ -53,10 +53,10 @@ describe('design tokens', () => {
       '--text-2xs', '--text-xs', '--text-sm', '--text-base', '--text-lg', '--text-xl', '--text-display', '--code-size',
       '--space-1', '--space-2', '--space-3', '--space-4', '--space-5', '--space-6', '--space-7', '--space-8',
       '--radius-sm', '--radius-md', '--radius-lg', '--radius-xl', '--radius-pill',
-      '--shadow-panel', '--shadow-overlay', '--shadow-signature',
+      '--shadow-panel', '--shadow-overlay',
       '--ease-out', '--duration-press', '--duration-ui', '--duration-panel',
     ]) expect(light, token).toContain(`${token}:`)
-    expect(light).toContain('--text-faint: #7d7064')
+    expect(light).toContain('--text-faint: #636a7f')
     expect(light).toContain('--code-size: 14px')
   })
 
@@ -84,7 +84,7 @@ describe('design tokens', () => {
     expect(css).not.toMatch(/translateY\(-2px\)/)
   })
 
-  it('limits weights to 400–700 and keeps Space Grotesk for the wordmark and display text', () => {
+  it('limits weights to 400–700 and keeps the display face for the wordmark and display text', () => {
     const weights = new Set([...css.matchAll(/font-weight:\s*(\d+)/g)].map((match) => Number(match[1])))
     expect([...weights].every((weight) => weight >= 400 && weight <= 700)).toBe(true)
     expect(css.match(/var\(--font-display\)/g)?.length ?? 0).toBeLessThanOrEqual(3)

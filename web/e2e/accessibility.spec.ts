@@ -279,13 +279,13 @@ for (const theme of ['Light', 'Dark'] as const) {
     await closeSettings(page)
     await expect(page.locator('main.app-shell')).toHaveAttribute('data-theme', theme.toLowerCase())
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme.toLowerCase())
-    await expect(page.locator('meta[name="theme-color"]').first()).toHaveAttribute('content', theme === 'Dark' ? '#12100e' : '#f7f0e5')
-    await expect(navigation.getByRole('button', { name: 'Home' })).toHaveCSS('color', 'rgb(243, 234, 220)')
+    await expect(page.locator('meta[name="theme-color"]').first()).toHaveAttribute('content', theme === 'Dark' ? '#080c18' : '#f6f1e7')
+    await expect(navigation.getByRole('button', { name: 'Home' })).toHaveCSS('color', 'rgb(230, 235, 247)')
 
     // Selection is a neutral lift inside the track, not a dark fill.
     const selectedProjectView = page.locator('.project-view-toggle button.active:visible')
-    await expect(selectedProjectView).toHaveCSS('background-color', theme === 'Dark' ? 'rgb(26, 22, 18)' : 'rgb(255, 250, 241)')
-    await expect(selectedProjectView).toHaveCSS('color', theme === 'Dark' ? 'rgb(245, 239, 231)' : 'rgb(20, 17, 15)')
+    await expect(selectedProjectView).toHaveCSS('background-color', theme === 'Dark' ? 'rgb(26, 34, 57)' : 'rgb(255, 253, 248)')
+    await expect(selectedProjectView).toHaveCSS('color', theme === 'Dark' ? 'rgb(242, 245, 252)' : 'rgb(19, 26, 46)')
 
     for (const destination of ['Home', 'Projects', 'Code', 'Output', 'History'] as const) {
       await navigation.getByRole('button', { name: destination }).click()
@@ -299,7 +299,7 @@ for (const theme of ['Light', 'Dark'] as const) {
     await expectNoWcagViolations(page)
     await page.getByRole('tab', { name: 'Practice' }).click()
     await expectNoWcagViolations(page)
-    await page.getByRole('button', { name: 'Close learning sidecar' }).click()
+    await page.getByRole('button', { name: 'Back to code' }).click()
 
     await navigation.getByRole('button', { name: 'Projects' }).click()
     await (await openSettings(page)).getByRole('button', { name: 'Color-safe', exact: true }).click()
@@ -324,7 +324,7 @@ test('a hovered project card keeps its date readable in both themes', async ({ p
     await closeSettings(page)
     await inactive.hover()
     // Wait for the hover background to finish its transition before measuring contrast.
-    await expect(inactive).toHaveCSS('background-color', theme === 'Dark' ? 'rgb(34, 29, 25)' : 'rgb(243, 234, 220)')
+    await expect(inactive).toHaveCSS('background-color', theme === 'Dark' ? 'rgb(26, 34, 57)' : 'rgb(238, 232, 219)')
     const results = await new AxeBuilder({ page }).include('.sidebar-content .project-card:not(.active)').withTags(['wcag2aa']).analyze()
     expect(usefulViolations(results.violations)).toEqual([])
   }

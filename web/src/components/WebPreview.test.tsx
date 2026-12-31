@@ -168,3 +168,19 @@ it('marks the sandboxed preview frame and console messages for replay masking wh
   expect(clearButton.closest(`.${REPLAY_MASK_OUTPUT_CLASS}`)).toBeNull()
   expect(clearButton.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBeNull()
 })
+
+it('waits for Run when asked to, and sends the page only then', () => {
+  const posted: unknown[] = []
+  const port = { close: vi.fn(), postMessage: (message: unknown) => posted.push(message), start: vi.fn() } as unknown as MessagePort
+  const files = [{ path: 'index.html', language: 'html' as const, content: '<h1>Test</h1>' }]
+  const { rerender } = render(<WebPreview entryPath="index.html" files={files} waitForRun />)
+  expect(screen.queryByTitle('Web preview')).toBeNull()
+  rerender(<WebPreview entryPath="index.html" files={[{ ...files[0], content: '<h1>Edited</h1>' }]} waitForRun={false} />)
+  expect(screen.queryByTitle('Web preview')).toBeNull()
+
+  act(() => screen.getByRole('button', { name: 'Run' }).click())
+  const frame = screen.getByTitle('Web preview') as HTMLIFrameElement
+  act(() => window.dispatchEvent(new MessageEvent('message', { data: { source: 'hafa-code-preview-connect' }, source: frame.contentWindow, ports: [port] })))
+  expect(posted).toEqual([{ source: 'hafa-code-preview-update', html: expect.stringContaining('Edited') }])
+  expect(screen.getByRole('button', { name: 'Refresh' })).toBeTruthy()
+})
