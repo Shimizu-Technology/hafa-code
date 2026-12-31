@@ -239,7 +239,7 @@ export function projectSnapshot(project: SavedProject): ProjectSnapshot {
     title: project.title,
     kind: project.kind,
     entryPath: project.entryPath,
-    files: project.files.map((file) => ({ ...file })),
+    files: project.files.map(({ path, language, content }) => ({ path, language, content })),
   }
 }
 

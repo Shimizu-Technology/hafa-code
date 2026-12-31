@@ -61,6 +61,8 @@ export interface WorkspaceBackup {
 
 type WorkspaceBackupInput = {
   library: ProjectLibrary
+  /** Whose workspace is open; null when nobody is signed in. */
+  account?: number | null
   theme: ThemePreference
   colorMode: ColorModePreference
 }
@@ -73,9 +75,25 @@ function normalizeColorMode(value: unknown): ColorModePreference {
   return value === 'colorblind' ? 'colorblind' : 'default'
 }
 
-export function createWorkspaceBackup({ library, theme, colorMode }: WorkspaceBackupInput): WorkspaceBackup {
-  const normalizedLibrary = normalizeProjectLibrary(library)
-  if (!normalizedLibrary) throw new Error('There are no valid projects to back up.')
+/**
+ * An open class puts classmates' projects in the list, and older backups took them along. Only a person's own belong in
+ * a backup. With nobody signed in, their own are those outside a class, and those in one with the same owner.
+ * Names stay out. The owner's and the class's numbers stay: they put a project back into its account and its class.
+ */
+function ownProjects(library: ProjectLibrary, account: number | null) {
+  const owners = (projects: SavedProject[]) => new Set(projects.flatMap(({ owner }) => owner ? [owner.id] : []))
+  const all = owners(library.projects)
+  const outsideClasses = owners(library.projects.filter(({ organizationId }) => !organizationId))
+  const own = account !== null ? new Set([account]) : all.size === 1 ? all : outsideClasses
+  const projects = library.projects
+    .filter(({ owner }) => !owner || own.has(owner.id))
+    .map((project) => ({ ...project, owner: project.owner && { id: project.owner.id, fullName: '' }, organization: null }))
+  return { library: normalizeProjectLibrary({ ...library, projects }), leftOut: library.projects.length - projects.length }
+}
+
+export function createWorkspaceBackup({ library, account = null, theme, colorMode }: WorkspaceBackupInput): WorkspaceBackup {
+  const normalizedLibrary = ownProjects(library, account).library
+  if (!normalizedLibrary) throw new Error('There are no projects of yours to back up.')
 
   // Only what belongs to the projects on screen. Storage can hold checkpoints of other ones.
   const ids = new Set(normalizedLibrary.projects.map((project) => project.id))
@@ -112,7 +130,8 @@ export function downloadWorkspaceBackup(backup: WorkspaceBackup) {
   URL.revokeObjectURL(url)
 }
 
-export function parseWorkspaceBackup(raw: string): WorkspaceBackup {
+/** `leftOut` counts the projects in the file that belong to someone else. */
+export function parseWorkspaceBackup(raw: string, account: number | null = null): WorkspaceBackup & { leftOut: number } {
   let candidate: unknown
   try {
     candidate = JSON.parse(raw)
@@ -130,22 +149,28 @@ export function parseWorkspaceBackup(raw: string): WorkspaceBackup {
   }
 
   const data = value.data as Record<string, unknown> | undefined
-  const library = normalizeProjectLibrary((data?.library ?? null) as ProjectLibrary | null)
-  if (!library) throw new Error('That backup does not contain any valid projects.')
+  const everything = normalizeProjectLibrary((data?.library ?? null) as ProjectLibrary | null)
+  if (!everything) throw new Error('That backup does not contain any valid projects.')
+  const { library, leftOut } = ownProjects(everything, account)
+  if (!library) throw new Error('Could not restore that backup: its projects belong to another account.')
+  const ids = new Set(library.projects.map(({ id }) => id))
+  const ofThese = <T,>(records: Record<string, T>) => Object.fromEntries(Object.entries(records).filter(([id]) => ids.has(id)))
+  const progress = normalizePracticeProgress(data?.practiceProgress as Partial<PracticeProgress> | null)
 
   const preferences = (data?.preferences ?? {}) as Record<string, unknown>
   return {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
+    leftOut,
     exportedAt: typeof value.exportedAt === 'string' ? value.exportedAt : new Date().toISOString(),
     data: {
       library,
-      checkpoints: normalizeCheckpointLibrary(data?.checkpoints),
-      practiceProgress: normalizePracticeProgress(data?.practiceProgress as Partial<PracticeProgress> | null),
+      checkpoints: ofThese(normalizeCheckpointLibrary(data?.checkpoints)),
+      practiceProgress: { ...progress, projectChallenges: ofThese(progress.projectChallenges) },
       // The same allowlist as links and storage: a hand-edited backup cannot add a bad return link.
       lessonLinks: data?.lessonLinks === undefined
         ? emptyLessonLinks()
-        : lessonLinksForProjects(normalizeLessonLinks(data.lessonLinks), library.projects.map((project) => project.id)),
+        : lessonLinksForProjects(normalizeLessonLinks(data.lessonLinks), ids),
       preferences: {
         theme: normalizeTheme(preferences.theme),
         colorMode: normalizeColorMode(preferences.colorMode),

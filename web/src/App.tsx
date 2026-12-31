@@ -2267,6 +2267,9 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       const imported = parseImportedProject(await file.text())
       const result = addImportedProject(libraryRef.current, imported)
       clearPendingPracticeCheck()
+      // The copy is personal, whatever classroom or review is open.
+      setReviewProject(null)
+      setActiveOrganizationId(null)
       setLibrary(result.library)
       setActivePath(result.project.files[0].path)
       setShowArchived(false)
@@ -2282,6 +2285,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     try {
       downloadWorkspaceBackup(createWorkspaceBackup({
         library: libraryRef.current,
+        account: account?.id,
         theme: themePreference,
         colorMode: colorModePreference,
       }))
@@ -2295,7 +2299,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     if (!file) return
     try {
       const workspace = openWorkspace()
-      const backup = parseWorkspaceBackup(await file.text())
+      const backup = parseWorkspaceBackup(await file.text(), account?.id)
       if (openWorkspace() !== workspace) return
       if (!account) takeStoredProjects()
       const nextLibrary = mergeWorkspaceLibraries(libraryRef.current, backup.data.library, readRemovals(), readStoredLibrary())
@@ -2329,7 +2333,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       setShowArchived(isArchived(nextProject))
       changeMobileTab('code')
       setWorkspaceTransferOpen(false)
-      setNotice(`Workspace restored: ${backup.data.library.projects.length} project${backup.data.library.projects.length === 1 ? '' : 's'} and your learning progress were added.`)
+      setNotice(`Workspace restored: ${backup.data.library.projects.length} project${backup.data.library.projects.length === 1 ? '' : 's'} and your learning progress were added.${backup.leftOut ? ` ${backup.leftOut} belonged to someone else and stayed out.` : ''}`)
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Workspace restore failed.')
     } finally {

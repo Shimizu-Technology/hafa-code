@@ -38,7 +38,7 @@ export function WorkspaceTransferDialog({
           <button className="ghost icon-button" type="button" aria-label="Close workspace backup" onClick={onClose}><X size={18} /></button>
         </div>
         <p className="helper-text">
-          One backup includes every project in your list here, their checkpoints saved on this computer, Practice Lab progress, and display preferences. Cloud projects remain in your account too.
+          One backup includes all your own projects here, their checkpoints saved on this computer, Practice Lab progress, and display preferences. Cloud projects remain in your account too.
         </p>
         {isLegacyHost ? (
           <div className="domain-move-instructions">

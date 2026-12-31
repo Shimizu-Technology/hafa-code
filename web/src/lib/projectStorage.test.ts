@@ -108,6 +108,8 @@ describe('Go project portability', () => {
       lockVersion: 12,
     }
     const onlyProject = { title: 'Lab one', kind: 'go', entryPath: 'main.go', files: project.files }
+    // A restored checkpoint from the account brings the server's own fields along.
+    project.files = project.files.map((file, position) => ({ ...file, position }))
     let exported: Blob | undefined
     Object.assign(URL, { createObjectURL: (blob: Blob) => { exported = blob; return 'blob:' }, revokeObjectURL: () => {} })
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
