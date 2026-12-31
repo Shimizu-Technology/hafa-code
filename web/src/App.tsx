@@ -777,9 +777,8 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   }, [accountLibrary, library, saveLibrary])
   useEffect(() => () => accountLibrary?.leave(libraryRef.current), [accountLibrary])
 
-  // With the drawing, so that a letter typed right after it stays.
-  useLayoutEffect(() => { libraryRef.current = library }, [library])
   useEffect(() => {
+    libraryRef.current = library
     noteShown(library.projects)
     if (skipRestorePersistenceRef.current.library) {
       skipRestorePersistenceRef.current.library = false
