@@ -1615,6 +1615,34 @@ describe('App language guide practice projects', () => {
         await screen.findByText('Loops archived.')
         await expectKept('# typed first')
       }, 15_000)
+
+      it('takes in the answer to that save before it sends what was typed since', async () => {
+        const { user, type, answer, server } = await openLoops()
+        await type('# typed first')
+        await waitFor(() => expect(api.updateProject).toHaveBeenCalledTimes(1), { timeout: 3_000 })
+        await type('# typed since')
+        await archive(user)
+        await answer('save')
+        await answer('save')
+        await answer('archive')
+        await screen.findByText('Loops archived.')
+        expect(vi.mocked(api.updateProject).mock.calls.map(([{ lockVersion }]) => lockVersion)).toEqual([0, 1])
+        expect(server().files[0].content).toBe('# typed since')
+      }, 15_000)
+
+      it('still keeps both texts when a checkpoint is what finds out that another computer saved', async () => {
+        const { user, type, answer, server, saveElsewhere } = await openLoops(true)
+        await restore(user)
+        saveElsewhere('# from the other computer')
+        await type('# typed meanwhile')
+        await answer('restore')
+        await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+        await answer('save')
+        await answer('save')
+        await screen.findByText(/^Another tab saved first/)
+        expect(server().files[0].content).toBe('# from the other computer')
+        expect(readList(1)!.projects.map(({ files }) => files[0].content)).toEqual(expect.arrayContaining(['# typed meanwhile', '# from the other computer']))
+      }, 15_000)
     })
 
     it('hands a project that another tab made meanwhile to nobody, when it learns that someone else is here', async () => {

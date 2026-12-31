@@ -555,7 +555,13 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       ? api.updateProject(projectToSave)
       : api.createProject(projectToSave)
     projectRequestsRef.current.set(projectId, request)
-    const res = await request.finally(() => projectRequestsRef.current.delete(projectId))
+    // Whoever waits for this request goes on after what follows here has run: `finally()` on it would let them go first.
+    let res: Awaited<typeof request>
+    try {
+      res = await request
+    } finally {
+      projectRequestsRef.current.delete(projectId)
+    }
 
     // Another tab, or an answer that never arrived, may have saved this very text already.
     const savedProject = res.data ?? (res.conflictProject && sameText(res.conflictProject, projectToSave) ? res.conflictProject : null)
@@ -1649,7 +1655,8 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       setNotice(res.code === 'project_conflict'
         ? 'Cloud save conflict: this project changed in another tab. Export your local copy before reloading.'
         : `${problem('Cloud save failed', res)}. Your local copy is still safe.`)
-      if (res.code !== 'project_conflict') scheduleCloudSave(projectToFlush.id)
+      // Refused again, that save keeps this text as a Conflict Copy.
+      scheduleCloudSave(projectToFlush.id)
       return null
     }
 

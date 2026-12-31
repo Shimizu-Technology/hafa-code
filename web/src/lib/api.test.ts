@@ -231,6 +231,11 @@ describe('a request that changes a project', () => {
     expect(await ask()).toMatchObject({ data: null, error: expect.stringContaining("can't tell"), code: 'no_answer' })
   })
 
+  it.each(asks())('also when the reply to %s breaks off', async (_name, ask) => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{', { status: 200 }))
+    expect(await ask()).toMatchObject({ data: null, error: expect.stringContaining("can't tell"), code: 'no_answer' })
+  })
+
   it('also when a refusal cannot be read', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ code: 'project_conflict', project: { id: 7, files: null } }, { status: 409 }))
     expect(await api.updateProject({ ...createProject('python'), id: '7' })).toMatchObject({ data: null, error: expect.any(String), conflictProject: null })

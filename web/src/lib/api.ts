@@ -215,11 +215,12 @@ async function fetchApi<T>(endpoint: string, { token: givenToken, late, ...optio
       }
     }
     if (response.status === 204) return { data: null, error: null, status: response.status }
-    const data = await response.json() as T
+    const data = await response.json().catch(() => null) as T | null
     if (isLate()) {
-      late?.(data)
+      if (data) late?.(data)
       return nobodyWaits()
     }
+    if (!data) return { data: null, error: 'The answer could not be read', status: 0, code: 'no_answer' }
     return { data, error: null, status: response.status }
   } catch (error) {
     if (isLate()) return nobodyWaits()
@@ -276,6 +277,7 @@ async function changeProject(endpoint: string, options: RequestOptions, limitMs:
     const res = await fetchApi<{ project: ApiProject }>(endpoint, { ...options, signal: request.signal })
     const { error, status, code = null } = res
     try {
+      if (code === 'no_answer') return NO_ANSWER
       if (error) return { data: null, error, status, code, conflictProject: code === 'project_conflict' && res.errorData?.project ? apiProjectToSavedProject(res.errorData.project as ApiProject) : null }
       return { data: res.data ? apiProjectToSavedProject(res.data.project) : null, error: null, status, code: null, conflictProject: null }
     } catch {
