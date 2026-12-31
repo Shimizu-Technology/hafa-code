@@ -1,5 +1,7 @@
 class OrganizationInviteEmailJob < ApplicationJob
   queue_as :mailers
+  # The address in it opens the invitation.
+  self.log_arguments = false
 
   discard_on ActiveRecord::RecordNotFound
   retry_on StandardError, wait: :polynomially_longer, attempts: 5
