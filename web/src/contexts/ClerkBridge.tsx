@@ -8,6 +8,8 @@ export interface ClerkSnapshot {
   userId: string | null
   /** Clerk could not start (script blocked, offline, or a bad key). */
   failed: boolean
+  /** Clerk's script runs but its server did not answer. It then says that nobody is signed in, though someone may be. */
+  unsure: boolean
   getToken: () => Promise<string | null>
   openSignIn: () => void
   openSignUp: () => void
@@ -35,7 +37,9 @@ export default function ClerkBridge({ publishableKey, onSnapshot }: ClerkBridgeP
 function ClerkReporter({ onSnapshot }: Pick<ClerkBridgeProps, 'onSnapshot'>) {
   const { getToken, isLoaded, isSignedIn, userId } = useAuth()
   const clerk = useClerk()
-  const failed = !isLoaded && (clerk as { status?: string }).status === 'error'
+  const { status } = clerk as { status?: string }
+  const failed = !isLoaded && status === 'error'
+  const unsure = isLoaded && !isSignedIn && status === 'degraded'
 
   useEffect(() => {
     onSnapshot({
@@ -43,6 +47,7 @@ function ClerkReporter({ onSnapshot }: Pick<ClerkBridgeProps, 'onSnapshot'>) {
       isSignedIn: Boolean(isSignedIn),
       userId: userId ?? null,
       failed,
+      unsure,
       getToken: async () => {
         try {
           return await getToken()
@@ -58,7 +63,7 @@ function ClerkReporter({ onSnapshot }: Pick<ClerkBridgeProps, 'onSnapshot'>) {
         return () => clerk.unmountUserButton(node)
       },
     })
-  }, [clerk, failed, getToken, isLoaded, isSignedIn, onSnapshot, userId])
+  }, [clerk, failed, getToken, isLoaded, isSignedIn, onSnapshot, unsure, userId])
 
   return null
 }

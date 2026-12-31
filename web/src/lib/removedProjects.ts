@@ -1,5 +1,6 @@
 import { isCloudProjectId } from './cloudProjectId'
 import type { SavedProject } from './projectTypes'
+import { storageKey } from './workspaceAccount'
 
 /**
  * Projects deleted for good in this browser, or saved to an account under a new ID. Without this note
@@ -30,9 +31,9 @@ export function removalOf(project: SavedProject, removals: Removals): Removal | 
   return removals[noteFor(project)]
 }
 
-export function readRemovals(): Removals {
+export function readRemovals(key = storageKey(REMOVED_PROJECTS_STORAGE_KEY)): Removals {
   try {
-    const parsed = JSON.parse(localStorage.getItem(REMOVED_PROJECTS_STORAGE_KEY) ?? '{}') as unknown
+    const parsed = JSON.parse(localStorage.getItem(key) ?? '{}') as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return Object.create(null) as Removals
     const oldest = Date.now() - KEEP_MS
     // Without a prototype, so that a project called "constructor" does not look deleted.
@@ -42,17 +43,17 @@ export function readRemovals(): Removals {
   }
 }
 
-function writeRemovals(removals: Removals) {
+function writeRemovals(removals: Removals, key = storageKey(REMOVED_PROJECTS_STORAGE_KEY)) {
   try {
-    if (Object.keys(removals).length === 0) localStorage.removeItem(REMOVED_PROJECTS_STORAGE_KEY)
-    else localStorage.setItem(REMOVED_PROJECTS_STORAGE_KEY, JSON.stringify(removals))
+    if (Object.keys(removals).length === 0) localStorage.removeItem(key)
+    else localStorage.setItem(key, JSON.stringify(removals))
   } catch {
     // Without the note another tab may bring the project back, which loses nothing.
   }
 }
 
-export function rememberRemoval(project: SavedProject, movedTo?: string) {
-  writeRemovals({ ...readRemovals(), [noteFor(project)]: { at: new Date().toISOString(), version: project.updatedAt, ...(movedTo ? { movedTo } : {}) } })
+export function rememberRemoval(project: SavedProject, movedTo?: string, key?: string) {
+  writeRemovals({ ...readRemovals(key), [noteFor(project)]: { at: new Date().toISOString(), version: project.updatedAt, ...(movedTo ? { movedTo } : {}) } }, key)
 }
 
 /** The project is wanted again: someone edited or restored it. */

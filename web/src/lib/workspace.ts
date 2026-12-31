@@ -20,7 +20,6 @@ import {
   type ProjectLibrary,
 } from './projectStorage'
 import { isCloudProjectId } from './cloudProjectId'
-import { pendingCloudProjectIds } from './cloudSyncStorage'
 import { allowDevReturnOrigins, loadLessonLinks, projectIdForStarter, recordLessonLink, saveLessonLinks } from './lessonLinks'
 import { PROJECT_LINK_MAX_LENGTH, parseReturnUrl, parseStarterKey, sanitizeReturnLabel, type LessonReturn } from './starterLinks'
 
@@ -181,6 +180,8 @@ export interface InitialWorkspace {
   firstVisit: boolean
   /** A project, share, invitation, language, or lesson link brought them, whether or not it worked. */
   arrivedByLink: boolean
+  /** The starter made because the list was empty, as it was made. Any edit makes it another object. */
+  spare: SavedProject | null
   /** Set when a lesson link reopened a copy the learner had already changed, so they can start over. */
   lessonReopen?: { projectId: string; starter: SavedProject } | null
 }
@@ -234,7 +235,7 @@ function cleanLaunchParams() {
   window.history.replaceState(null, '', `${window.location.pathname}${search ? `?${search}` : ''}${nextHash ? `#${nextHash}` : ''}`)
 }
 
-function openRequestedKind(library: ProjectLibrary, kind: ProjectKind): { library: ProjectLibrary; notice: string } {
+export function openRequestedKind(library: ProjectLibrary, kind: ProjectKind): { library: ProjectLibrary; notice: string } {
   const active = library.projects.find((candidate) => candidate.id === library.activeProjectId)
   if (active?.kind === kind && !active.archivedAt && !active.organizationId) return { library, notice: '' }
   const label = projectKindDefinition(kind).label
@@ -259,7 +260,7 @@ export function loadInitialLibraryWithSharedProject(): InitialWorkspace {
   // Only a brand-new visitor at the bare address sees the front page. Every kind of link, even a broken one, opens the workspace.
   const query = new URLSearchParams(window.location.search)
   const arrivedByLink = LINK_PARAMS.some((name) => params.has(name) || query.has(name))
-  const withVisit = (workspace: Omit<InitialWorkspace, 'firstVisit' | 'arrivedByLink'>): InitialWorkspace => ({ ...workspace, arrivedByLink, firstVisit: isNew && !workspace.openCode && !arrivedByLink })
+  const withVisit = (workspace: Omit<InitialWorkspace, 'firstVisit' | 'arrivedByLink' | 'spare'>): InitialWorkspace => ({ ...workspace, arrivedByLink, spare: isNew && !workspace.openCode ? workspace.library.projects[0] : null, firstVisit: isNew && !workspace.openCode && !arrivedByLink })
   const rememberLesson = (projectId: string) => {
     if (launch.returnTarget || launch.starterKey) saveLessonLinks(recordLessonLink(loadLessonLinks(), projectId, launch))
   }
@@ -344,16 +345,25 @@ export async function writeClipboardText(text: string) {
   }
 }
 
-export function mergeCloudAndLocalProjects(cloudProjects: SavedProject[], localLibrary: ProjectLibrary, organizationId: string | null): ProjectLibrary {
-  const pendingIds = pendingCloudProjectIds()
+/**
+ * The account's projects, with the text from here where it is unsent. `spare` is the untouched starter that
+ * this page made only because the list was empty; it goes when the account has projects.
+ */
+export function mergeCloudAndLocalProjects(
+  cloudProjects: SavedProject[],
+  localLibrary: ProjectLibrary,
+  organizationId: string | null,
+  isUnsent: (project: SavedProject, cloud?: SavedProject) => boolean,
+  spare: SavedProject | null = null,
+): ProjectLibrary {
   const localContextProjects = localLibrary.projects.filter((candidate) => projectContextMatches(candidate, organizationId))
   const localById = new Map(localContextProjects.map((candidate) => [candidate.id, candidate]))
   const mergedCloudProjects = cloudProjects.map((cloudProject) => {
     const localProject = localById.get(cloudProject.id)
-    return localProject && pendingIds.has(localProject.id) ? localProject : cloudProject
+    return localProject && isUnsent(localProject, cloudProject) ? localProject : cloudProject
   })
   const cloudIds = new Set(cloudProjects.map((candidate) => candidate.id))
-  const unsyncedContextProjects = localContextProjects.filter((candidate) => !cloudIds.has(candidate.id) && (!isCloudProjectId(candidate.id) || pendingIds.has(candidate.id)))
+  const unsyncedContextProjects = localContextProjects.filter((candidate) => !cloudIds.has(candidate.id) && (!isCloudProjectId(candidate.id) || isUnsent(candidate)) && !(cloudProjects.length > 0 && candidate === spare))
   const otherContextProjects = localLibrary.projects.filter((candidate) => !projectContextMatches(candidate, organizationId))
   const projects = [...mergedCloudProjects, ...unsyncedContextProjects, ...otherContextProjects]
   if (projects.length === 0) return localLibrary

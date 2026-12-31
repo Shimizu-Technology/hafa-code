@@ -1,4 +1,5 @@
 import { parseReturnUrl, parseStarterKey, sanitizeReturnLabel, type LessonReturn } from './starterLinks'
+import { storageKey } from './workspaceAccount'
 
 /**
  * Remembers, per browser, which lesson each imported project came from: the
@@ -68,7 +69,7 @@ export function normalizeLessonLinks(candidate: unknown): LessonLinks {
 export function loadLessonLinks(): LessonLinks {
   if (memoryFallback) return normalizeLessonLinks(memoryFallback)
   try {
-    return normalizeLessonLinks(JSON.parse(localStorage.getItem(LESSON_LINKS_STORAGE_KEY) ?? 'null'))
+    return normalizeLessonLinks(JSON.parse(localStorage.getItem(storageKey(LESSON_LINKS_STORAGE_KEY)) ?? 'null'))
   } catch {
     return emptyLessonLinks()
   }
@@ -86,7 +87,7 @@ export function trimLessonLinks(links: LessonLinks): LessonLinks {
 export function saveLessonLinks(links: LessonLinks) {
   const trimmed = trimLessonLinks(links)
   try {
-    localStorage.setItem(LESSON_LINKS_STORAGE_KEY, JSON.stringify(trimmed))
+    localStorage.setItem(storageKey(LESSON_LINKS_STORAGE_KEY), JSON.stringify(trimmed))
     memoryFallback = null
     return true
   } catch {

@@ -1,5 +1,6 @@
 import { COMPRESSED_PAYLOAD_PREFIX, decodeCompressedPayload, encodeBase64Url } from './starterLinks'
 import { isRemoved, readRemovals } from './removedProjects'
+import { openWorkspace, storageKey } from './workspaceAccount'
 import { defaultEntryPath, inferFileLanguage, isProjectFileLanguage, isProjectKind, starterProject, type ProjectCheckpoint, type ProjectKind, type ProjectSnapshot, type ProjectVisibility, type SavedProject } from './codeRunner'
 
 export const PROJECT_LIBRARY_STORAGE_KEY = 'hafa-code-projects-v2'
@@ -137,28 +138,36 @@ export function loadProjectLibrary(starterKind: ProjectKind = DEFAULT_STARTER_KI
   return loadProjectLibraryWithStatus(starterKind).library
 }
 
+/** Projects of an account that are still in the browser's own list, because storage had no room to move them. Kept there under that account's number, never shown. */
+export const strandedIds = new Map<string, number>()
+export const isStranded = ({ id }: SavedProject) => strandedIds.has(id) && !openWorkspace().account
+
 /** A tab on an older version of the site can write a deleted project back. */
 function withoutRemoved(library: ProjectLibrary | null): ProjectLibrary | null {
   const removals = readRemovals()
-  const projects = library?.projects.filter((project) => !isRemoved(project, removals))
+  const projects = library?.projects.filter((project) => !isRemoved(project, removals) && !isStranded(project))
   return library && projects?.length !== library.projects.length ? normalizeProjectLibrary({ ...library, projects: projects ?? [] }) : library
 }
 
 /** What storage holds now, or no projects when it holds none or cannot be read. */
 export function readStoredLibrary(): ProjectLibrary {
-  const read = safeStorageValue(PROJECT_LIBRARY_STORAGE_KEY)
+  const read = safeStorageValue(storageKey(PROJECT_LIBRARY_STORAGE_KEY))
   return (read.ok && withoutRemoved(normalizeProjectLibrary(safeParse<ProjectLibrary>(read.value)))) || { activeProjectId: '', projects: [] }
 }
 
 /** `isNew` means this browser had no saved projects, so the library holds only a fresh starter. */
 export function loadProjectLibraryWithStatus(starterKind: ProjectKind = DEFAULT_STARTER_KIND): { library: ProjectLibrary; isNew: boolean } {
-  const currentRead = safeStorageValue(PROJECT_LIBRARY_STORAGE_KEY)
+  const currentRead = safeStorageValue(storageKey(PROJECT_LIBRARY_STORAGE_KEY))
   if (!currentRead.ok) return { library: starterProjectLibrary(starterKind), isNew: true }
 
-  const current = withoutRemoved(normalizeProjectLibrary(safeParse<ProjectLibrary>(currentRead.value)))
+  const all = normalizeProjectLibrary(safeParse<ProjectLibrary>(currentRead.value))
+  const current = withoutRemoved(all)
   if (current) return { library: current, isNew: false }
+  // The first save keeps them.
+  if (all?.projects.some(isStranded)) return { library: starterProjectLibrary(starterKind), isNew: true }
 
-  const legacyRead = safeStorageValue(LEGACY_STORAGE_KEY)
+  // The oldest key is from before accounts, so what it holds is the browser's.
+  const legacyRead = openWorkspace().account ? { ok: true as const, value: null } : safeStorageValue(LEGACY_STORAGE_KEY)
   if (!legacyRead.ok) return { library: starterProjectLibrary(starterKind), isNew: true }
 
   const legacyProject = safeParse<SavedProject>(legacyRead.value)
@@ -181,7 +190,7 @@ function starterProjectLibrary(kind: ProjectKind = DEFAULT_STARTER_KIND): Projec
 
 export function saveProjectLibrary(library: ProjectLibrary, storage?: Storage) {
   try {
-    (storage ?? localStorage).setItem(PROJECT_LIBRARY_STORAGE_KEY, JSON.stringify(library))
+    (storage ?? localStorage).setItem(storageKey(PROJECT_LIBRARY_STORAGE_KEY), JSON.stringify(library))
     return true
   } catch {
     return false
@@ -211,14 +220,14 @@ export function loadCheckpointLibrary(): CheckpointLibrary {
 }
 
 function readCheckpointLibrary(): { ok: boolean; library: CheckpointLibrary } {
-  const stored = safeStorageValue(CHECKPOINT_STORAGE_KEY)
+  const stored = safeStorageValue(storageKey(CHECKPOINT_STORAGE_KEY))
   if (!stored.ok) return { ok: false, library: {} }
   return { ok: true, library: normalizeCheckpointLibrary(safeParse<CheckpointLibrary>(stored.value)) }
 }
 
 export function saveCheckpointLibrary(library: CheckpointLibrary, storage?: Storage) {
   try {
-    (storage ?? localStorage).setItem(CHECKPOINT_STORAGE_KEY, JSON.stringify(library))
+    (storage ?? localStorage).setItem(storageKey(CHECKPOINT_STORAGE_KEY), JSON.stringify(library))
     return true
   } catch {
     return false
@@ -244,8 +253,8 @@ export function loadLocalCheckpoints(projectId: string): ProjectCheckpoint[] {
 }
 
 /** Whether storage mentions checkpoints of this project, or cannot say. */
-export function mayHaveCheckpoints(projectId: string) {
-  const stored = safeStorageValue(CHECKPOINT_STORAGE_KEY)
+export function mayHaveCheckpoints(projectId: string, key = storageKey(CHECKPOINT_STORAGE_KEY)) {
+  const stored = safeStorageValue(key)
   return !stored.ok || Boolean(stored.value?.includes(JSON.stringify(projectId)))
 }
 
@@ -261,6 +270,20 @@ export function createLocalCheckpoint(project: SavedProject, title = 'Checkpoint
   const library = stored.library
   library[project.id] = [checkpoint, ...(library[project.id] ?? [])].slice(0, 30)
   return saveCheckpointLibrary(library) ? checkpoint : null
+}
+
+/** Follows a project to its cloud ID after the first save. */
+export function replaceCheckpointProjectId(fromId: string, toId: string) {
+  const { ok, library } = readCheckpointLibrary()
+  if (!ok || !library[fromId]) return
+  const { [fromId]: moved, ...rest } = library
+  saveCheckpointLibrary({ ...rest, [toId]: newestCheckpoints(moved, rest[toId]) })
+}
+
+/** Both lists as one, newest first. */
+export function newestCheckpoints(first: ProjectCheckpoint[], second: ProjectCheckpoint[] = []) {
+  const ids = new Set(first.map(({ id }) => id))
+  return [...first, ...second.filter(({ id }) => !ids.has(id))].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, 30)
 }
 
 export function snapshotToProject(project: SavedProject, snapshot: ProjectSnapshot): SavedProject {

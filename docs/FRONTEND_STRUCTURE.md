@@ -52,6 +52,8 @@ web/src/
     labDestinations.ts        Experimental lab pages (Rust); never project kinds
     languageGuides.ts         Guide topics and complete practice projects for every project kind
     languageRegistry.ts       Supported languages, starters, editor and runner metadata
+    accountLibrary.ts         One tab's side of an account's project list, and what is unsent in it
+    accountLists.ts           Each account's lists: moving, sorting, clearing at sign-out
     monacoCallColors.ts       Adds function-call colors to Monaco's tokenizers
     practiceLab.ts            Challenge catalog and deterministic source/output checks
     practiceChallenges/       Per-language challenge catalogs
@@ -68,6 +70,8 @@ web/src/
     typescriptEnvironment.ts  Deliberately narrow learner-facing TypeScript declarations
     unfinishedPreviews.ts     Web projects whose page did not finish loading
     workspace.ts              Workspace labels, guards, formatting, path helpers
+    workspaceAccount.ts       Whose workspace is open, and the storage keys that follow from it
+    workspaceOpening.ts       What happens when a workspace closes and another account's opens
   workers/
     runnerProtocol.ts         Typed worker request/response contract
     rubyRunner.worker.ts      Browser-side ruby.wasm execution
@@ -121,7 +125,7 @@ links to it through `lib/labDestinations.ts`; see [Rust Lab](RUST_LAB.md).
 - Route learning entry points through `components/LearningSidecar.tsx`; keep the guide and lab content reusable instead of creating separate desktop and mobile implementations.
 - Keep pure project rules in `lib/workspace.ts` or `lib/codeRunner.ts`.
 - Keep Rails request/response mapping in `lib/api.ts`; UI components should not know API payload casing.
-- Keep browser storage and import/export behavior in `lib/projectStorage.ts`. Save the project list through `lib/tabLibrary.ts`, never by writing its entry directly.
+- Keep browser storage and import/export behavior in `lib/projectStorage.ts`. Save the browser's own project list through `lib/tabLibrary.ts` and an account's through `lib/accountLibrary.ts`, never by writing its entry directly. Build every storage key that holds a learner's work with `storageKey` from `lib/workspaceAccount.ts`.
 - Keep reusable visual panes in `components/`.
 - Keep hooks that own browser subscriptions or persisted preferences in `hooks/`.
 - Let `App.tsx` remain the composition root, but avoid adding new large panels directly to it.

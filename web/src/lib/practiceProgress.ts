@@ -1,4 +1,5 @@
 import type { ProjectFile } from './projectTypes'
+import { storageKey } from './workspaceAccount'
 
 export const PRACTICE_PROGRESS_STORAGE_KEY = 'hafa-code-practice-progress-v1'
 let memoryFallback: PracticeProgress | null = null
@@ -30,7 +31,7 @@ function loadProgress(): PracticeProgress {
     }
   }
   try {
-    const candidate = JSON.parse(localStorage.getItem(PRACTICE_PROGRESS_STORAGE_KEY) ?? 'null') as Partial<PracticeProgress> | null
+    const candidate = JSON.parse(localStorage.getItem(storageKey(PRACTICE_PROGRESS_STORAGE_KEY)) ?? 'null') as Partial<PracticeProgress> | null
     if (!candidate) return emptyProgress()
     return {
       completedChallengeIds: Array.isArray(candidate.completedChallengeIds)
@@ -65,7 +66,7 @@ export function normalizePracticeProgress(candidate: Partial<PracticeProgress> |
 
 function saveProgress(progress: PracticeProgress) {
   try {
-    localStorage.setItem(PRACTICE_PROGRESS_STORAGE_KEY, JSON.stringify(progress))
+    localStorage.setItem(storageKey(PRACTICE_PROGRESS_STORAGE_KEY), JSON.stringify(progress))
     memoryFallback = null
     return true
   } catch {

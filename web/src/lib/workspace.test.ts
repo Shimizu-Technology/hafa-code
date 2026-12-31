@@ -1,6 +1,5 @@
 import { describe, expect, test, vi } from 'vitest'
 import type { SavedProject } from './codeRunner'
-import { markProjectPendingCloudSync } from './cloudSyncStorage'
 import { createConflictCopy, duplicateProject, type ProjectLibrary } from './projectStorage'
 import {
   PROJECT_SOURCE_LIMIT_BYTES,
@@ -35,7 +34,7 @@ describe('classroom project reconciliation', () => {
     const personal = project('personal-uuid', '2026-07-25T02:00:00.000Z', null)
     const library: ProjectLibrary = { activeProjectId: draft.id, projects: [draft, personal] }
 
-    const merged = mergeCloudAndLocalProjects([], library, '10')
+    const merged = mergeCloudAndLocalProjects([], library, '10', () => false)
 
     expect(merged.projects.map((candidate) => candidate.id)).toEqual([draft.id, personal.id])
     expect(merged.activeProjectId).toBe(draft.id)
@@ -44,12 +43,12 @@ describe('classroom project reconciliation', () => {
   test('prefers a pending local revision over an older cloud response', () => {
     const local = project('42', '2026-07-25T02:00:00.000Z')
     const cloud = project('42', '2026-07-25T01:00:00.000Z')
-    markProjectPendingCloudSync(local.id, local.updatedAt)
 
     const merged = mergeCloudAndLocalProjects(
       [cloud],
       { activeProjectId: local.id, projects: [local] },
       '10',
+      () => true,
     )
 
     expect(merged.projects[0].updatedAt).toBe(local.updatedAt)
@@ -64,6 +63,7 @@ describe('classroom project reconciliation', () => {
       [cloud],
       { activeProjectId: local.id, projects: [local] },
       '10',
+      () => false,
     )
 
     expect(merged.projects[0].updatedAt).toBe(cloud.updatedAt)

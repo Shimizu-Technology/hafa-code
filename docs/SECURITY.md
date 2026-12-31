@@ -192,6 +192,7 @@ The app self-hosts its fonts from `/fonts/` (Fontsource subsets, versioned file 
 - The UI timeout can terminate a worker, but Ruby WASM internals may not support as fine-grained interruption as QuickJS.
 - Share links encode project source in the URL hash; users should not put secrets in projects.
 - Anonymous local storage is device/browser scoped and should not be treated as durable cloud backup.
+- Work that has not reached its account stays in the browser after sign-out. No later student sees it in the app, but it is hidden, not locked: someone who opens the browser's developer tools on that computer can read it.
 - Signed-in cloud sync stores source text in Rails/PostgreSQL; users should still avoid storing secrets in playground code.
 
 ## Cloud Persistence Rules

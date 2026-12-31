@@ -17,6 +17,7 @@ import {
 } from './projectStorage'
 import type { SavedProject } from './projectTypes'
 import type { Removals } from './removedProjects'
+import { storageKey } from './workspaceAccount'
 import {
   LESSON_LINKS_STORAGE_KEY,
   emptyLessonLinks,
@@ -76,15 +77,19 @@ export function createWorkspaceBackup({ library, theme, colorMode }: WorkspaceBa
   const normalizedLibrary = normalizeProjectLibrary(library)
   if (!normalizedLibrary) throw new Error('There are no valid projects to back up.')
 
+  // Only what belongs to the projects on screen. Storage can hold checkpoints of other ones.
+  const ids = new Set(normalizedLibrary.projects.map((project) => project.id))
+  const ofThese = <T,>(records: Record<string, T>) => Object.fromEntries(Object.entries(records).filter(([id]) => ids.has(id)))
+  const progress = loadPracticeProgress()
   return {
     format: BACKUP_FORMAT,
     version: BACKUP_VERSION,
     exportedAt: new Date().toISOString(),
     data: {
       library: normalizedLibrary,
-      checkpoints: loadCheckpointLibrary(),
-      practiceProgress: loadPracticeProgress(),
-      lessonLinks: lessonLinksForProjects(loadLessonLinks(), normalizedLibrary.projects.map((project) => project.id)),
+      checkpoints: ofThese(loadCheckpointLibrary()),
+      practiceProgress: { ...progress, projectChallenges: ofThese(progress.projectChallenges) },
+      lessonLinks: lessonLinksForProjects(loadLessonLinks(), ids),
       preferences: { theme, colorMode },
     },
   }
@@ -205,10 +210,10 @@ export type WorkspaceRestoreState = {
 /** Writes a restore as one recoverable transaction before React state changes. */
 export function persistWorkspaceRestore(state: WorkspaceRestoreState, storage: Storage = localStorage) {
   const entries = [
-    [PROJECT_LIBRARY_STORAGE_KEY, JSON.stringify(state.library)],
-    [CHECKPOINT_STORAGE_KEY, JSON.stringify(state.checkpoints)],
-    [PRACTICE_PROGRESS_STORAGE_KEY, JSON.stringify(state.practiceProgress)],
-    [LESSON_LINKS_STORAGE_KEY, JSON.stringify(state.lessonLinks)],
+    [storageKey(PROJECT_LIBRARY_STORAGE_KEY), JSON.stringify(state.library)],
+    [storageKey(CHECKPOINT_STORAGE_KEY), JSON.stringify(state.checkpoints)],
+    [storageKey(PRACTICE_PROGRESS_STORAGE_KEY), JSON.stringify(state.practiceProgress)],
+    [storageKey(LESSON_LINKS_STORAGE_KEY), JSON.stringify(state.lessonLinks)],
     [THEME_STORAGE_KEY, state.theme],
     [COLOR_MODE_STORAGE_KEY, state.colorMode],
   ] as const

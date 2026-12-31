@@ -27,7 +27,7 @@ const desktop = browserName === 'webkit' ? devices['Desktop Safari'] : {
 }
 
 // Tests that need the production build and its service worker.
-const productionFiles = /(?:browser-back|deferred-sign-in|java-download|shared-computer)\.spec\.ts/
+const productionFiles = /(?:browser-back|deferred-sign-in|java-download|shared-computer|accounts)\.spec\.ts/
 
 export default defineConfig({
   testDir: './e2e',
@@ -48,7 +48,7 @@ export default defineConfig({
   projects: [
     {
       name: browserName,
-      testIgnore: browserName === 'webkit' ? /(?:browser-back|deferred-sign-in|java-download|rust-lab|shared-computer)\.spec\.ts/ : productionFiles,
+      testIgnore: browserName === 'webkit' ? /(?:browser-back|deferred-sign-in|java-download|rust-lab|shared-computer|accounts)\.spec\.ts/ : productionFiles,
       use: { ...desktop },
     },
     {

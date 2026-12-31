@@ -41,6 +41,9 @@ import {
   PROJECT_LIBRARY_STORAGE_KEY,
   loadLocalCheckpoints,
   loadCheckpointLibrary,
+  mayHaveCheckpoints,
+  newestCheckpoints,
+  replaceCheckpointProjectId,
   parseImportedProject,
   snapshotToProject,
   type ProjectLibrary,
@@ -94,12 +97,11 @@ import { errorPlace, type ErrorCoachContext, type ErrorPlace } from './lib/error
 import { forgetRemoval, readRemovals, rememberRemoval, removalOf } from './lib/removedProjects'
 import { copyPreviewNote, notePreviewStarted } from './lib/unfinishedPreviews'
 import { createTabLibrary, withTypedSince, type SyncResult } from './lib/tabLibrary'
-import {
-  clearProjectPendingCloudSync,
-  markProjectPendingCloudSync,
-  pendingCloudProjectIds,
-  replacePendingCloudProjectId,
-} from './lib/cloudSyncStorage'
+import { createAccountLibrary } from './lib/accountLibrary'
+import { fingerprint, moveProjects, projectsToOffer, readList, rememberOffer } from './lib/accountLists'
+import { accountLeft, openWorkspace, setOpenWorkspace, storageKey, type WorkspaceAccount } from './lib/workspaceAccount'
+import { noteCopy, noteShown, openWorkspaceFor, signOutNotice, takeLanguageLink } from './lib/workspaceOpening'
+import { BrowserProjectsDialog } from './components/BrowserProjectsDialog'
 import {
   COLOR_MODE_STORAGE_KEY,
   FRONT_PAGE_THEME_COLOR,
@@ -124,6 +126,7 @@ import {
   isArchived,
   isCloudProjectId,
   loadInitialLibraryWithSharedProject,
+  openRequestedKind,
   mergeCloudAndLocalProjects,
   nextAvailableCopyPath,
   normalizeWorkspacePath,
@@ -163,10 +166,21 @@ const PUT_BACK_DELAY_MS = 1_000
 
 const versionKey = (project: SavedProject) => `${project.id}@${project.lockVersion}`
 const CLOUD_SAVE_RETRY_DELAYS = [1_500, 3_000, 6_000]
-/** Matches --surface-page so the browser chrome blends with the app. */
+const UNCHECKED_NOTICE = "We can't check who's signed in. This is the work of the last person signed in here."
 
+/** Another account's workspace starts afresh: nothing of the last one stays in dialogs, output or memory. */
 export default function App() {
-  const initial = useMemo(() => loadInitialLibraryWithSharedProject(), [])
+  const { account } = useAuthContext()
+  return <Workspace key={account?.id ?? 'browser'} account={account} />
+}
+
+function Workspace({ account }: { account: WorkspaceAccount | null }) {
+  const [initial] = useState(() => {
+    openWorkspaceFor(account)
+    const arrived = loadInitialLibraryWithSharedProject()
+    return account ? arrived : { ...arrived, notice: arrived.notice || signOutNotice() }
+  })
+  useLayoutEffect(() => setOpenWorkspace(account), [account])
   const [library, setLibrary] = useState<ProjectLibrary>(initial.library)
   const initialProject = initial.library.projects.find((candidate) => candidate.id === initial.library.activeProjectId) ?? initial.library.projects[0]
   const [activePath, setActivePath] = useState(initialProject.files[0].path)
@@ -174,7 +188,7 @@ export default function App() {
   const [lessonLinks, setLessonLinks] = useState<LessonLinks>(() => loadLessonLinks())
   // "Start over" belongs to the welcome-back notice only; any other notice hides it.
   const [lessonReopen, setLessonReopen] = useState(initial.lessonReopen ?? null)
-  const [welcomeVisible, setWelcomeVisible] = useState(() => frontPageOnArrival(initial))
+  const [welcomeVisible, setWelcomeVisible] = useState(() => !account && frontPageOnArrival(initial))
   // The front page can also be opened on purpose, from its link or the footer.
   const [aboutOpen, setAboutOpen] = useState(() => aboutOnArrival(initial))
   const [localBackupAvailable, setLocalBackupAvailable] = useState<boolean | null>(null)
@@ -192,6 +206,8 @@ export default function App() {
   const [shareDialog, setShareDialog] = useState<ShareDialogState>(null)
   const [promptProject, setPromptProject] = useState<Pick<SavedProject, 'id' | 'title'> | null>(null)
   const [workspaceTransferOpen, setWorkspaceTransferOpen] = useState(false)
+  /** Projects made here with nobody signed in, while this account is asked about them. */
+  const [offered, setOffered] = useState<SavedProject[]>([])
   const [activeOrganizationId, setActiveOrganizationId] = useState<string | null>(null)
   const [orgMembers, setOrgMembers] = useState<CloudOrgMember[]>([])
   const [orgMembersLoading, setOrgMembersLoading] = useState(false)
@@ -242,7 +258,6 @@ export default function App() {
   // refused by the server and would open a conflict copy over the restored text.
   const projectRequestsRef = useRef<Map<string, Promise<unknown>>>(new Map())
   const syncRetryCountsRef = useRef<Map<string, number>>(new Map())
-  const syncedProjectVersionsRef = useRef<Map<string, string>>(new Map())
   const syncCloudProjectRef = useRef<(projectId: string) => Promise<void>>(async () => {})
   const replacingCloudIdRef = useRef(false)
   /** Local IDs that a first cloud save replaced, for edits made before the page has caught up. */
@@ -253,11 +268,12 @@ export default function App() {
   const acceptingInvitationTokenRef = useRef<string | null>(null)
   const libraryRef = useRef(library)
   const [tabLibrary] = useState(() => createTabLibrary())
+  const [accountLibrary] = useState(() => account && createAccountLibrary(account.id))
   // The library that storage is known to hold, and the one this tab took from other tabs without a change of its own.
   const savedLibraryRef = useRef<ProjectLibrary | null>(null)
   const settledLibraryRef = useRef<ProjectLibrary | null>(null)
   const putBackTimerRef = useRef(0)
-  const accountModeRef = useRef<'account' | 'waiting' | 'guest' | null>(null)
+  const accountModeRef = useRef<'waiting' | 'guest' | null>(null)
   const conflictCopiesRef = useRef(new Map<string, string>())
   // Goes up when another tab has saved.
   const [storageChanges, setStorageChanges] = useState(0)
@@ -285,7 +301,7 @@ export default function App() {
   }, [])
   useEffect(() => {
     const refresh = (event: StorageEvent) => {
-      if (event.key === null || event.key === LESSON_LINKS_STORAGE_KEY) setLessonLinks(loadLessonLinks())
+      if (event.key === null || event.key === storageKey(LESSON_LINKS_STORAGE_KEY)) setLessonLinks(loadLessonLinks())
       // Theme and Color-safe are shared with the labs, which can change them in another tab.
       if (event.key === null || event.key === THEME_STORAGE_KEY) setThemePreference(loadThemePreference())
       if (event.key === null || event.key === COLOR_MODE_STORAGE_KEY) setColorModePreference(loadColorModePreference())
@@ -436,9 +452,9 @@ export default function App() {
   const canManageOrgMembers = activeOrganization?.role === 'owner' || user?.role === 'admin'
   const canCreateOrganization = user?.role === 'admin' || user?.role === 'mentor'
   const workspaceArchived = Boolean(activeOrganization?.archived_at)
-  const ownsProject = !project.owner || project.owner.id === user?.id
-  const canEditProject = (!isSignedIn || ownsProject) && !workspaceArchived
-  const currentProjectOwnerLabel = projectOwnerLabel(project, user?.id)
+  const ownsProject = !account || !project.owner || project.owner.id === account.id
+  const canEditProject = ownsProject && !workspaceArchived
+  const currentProjectOwnerLabel = projectOwnerLabel(project, account?.id)
   const pendingInvitations = orgInvitations.filter((invitation) => !invitation.accepted_at)
   const memberSearch = memberSearchDraft.trim().toLowerCase()
   const filteredOrgMembers = orgMembers.filter((member) => {
@@ -495,7 +511,7 @@ export default function App() {
   }, [])
 
   const syncCloudProject = useCallback(async (projectId: string) => {
-    if (!isSignedIn || !hasLoadedCloudProjects) return
+    if (!accountLibrary || !isSignedIn || !hasLoadedCloudProjects) return
     if (!navigator.onLine) {
       updateCloudSaveStatus(projectId, 'offline')
       return
@@ -513,17 +529,19 @@ export default function App() {
     }
 
     const projectToSave = libraryRef.current.projects.find((candidate) => candidate.id === projectId)
-    if (!projectToSave || (projectToSave.owner && projectToSave.owner.id !== user?.id)) return
+    if (!projectToSave || (projectToSave.owner && projectToSave.owner.id !== account?.id)) return
+    // This page made it only because the list was empty. The answer may put work of the learner's own there.
+    if (offered.length > 0 && projectToSave === initial.spare) return
     // The cloud has this version already. Letters typed during a refused save queue another one, and
     // sending the other tab's version back would get that tab refused in turn.
-    if (syncedProjectVersionsRef.current.get(projectId) === projectToSave.updatedAt) {
-      clearProjectPendingCloudSync(projectId)
+    if (!accountLibrary.isUnsent(projectToSave)) {
       updateCloudSaveStatus(projectId, 'saved')
       return
     }
 
     updateCloudSaveStatus(projectId, 'saving')
 
+    accountLibrary.sending(projectToSave)
     const request = isCloudProjectId(projectId)
       ? api.updateProject(projectToSave)
       : api.createProject(projectToSave)
@@ -531,7 +549,9 @@ export default function App() {
     const res = await request
     projectRequestsRef.current.delete(projectId)
 
-    if (res.error || !res.data) {
+    // Another tab, or an answer that never arrived, may have saved this very text already.
+    const savedProject = res.data ?? (res.conflictProject && fingerprint(res.conflictProject) === fingerprint(projectToSave) ? res.conflictProject : null)
+    if (!savedProject) {
       if (res.code === 'project_conflict') {
         syncRetryCountsRef.current.delete(projectId)
         const serverProject = res.conflictProject
@@ -557,11 +577,9 @@ export default function App() {
               ],
             }
           }
+          accountLibrary.confirm(serverProject)
           libraryRef.current = applyConflict(libraryRef.current)
           setLibrary(applyConflict)
-          clearProjectPendingCloudSync(projectId)
-          syncedProjectVersionsRef.current.set(serverProject.id, serverProject.updatedAt)
-          markProjectPendingCloudSync(conflictCopy.id, conflictCopy.updatedAt)
           setCloudSaveStatuses((current) => {
             const next = { ...current }
             delete next[projectId]
@@ -593,7 +611,6 @@ export default function App() {
     }
 
     syncRetryCountsRef.current.delete(projectId)
-    const savedProject = res.data
     if (savedProject.id !== projectId) {
       replacedProjectIdsRef.current.set(projectId, savedProject.id)
       // Letters typed since it was sent are in the account's project too.
@@ -622,19 +639,16 @@ export default function App() {
       activeProjectId: current.activeProjectId === projectId ? savedProject.id : current.activeProjectId,
       projects: current.projects.map((candidate) => candidate.id === projectId ? withSavedDetails(candidate) : candidate),
     })
+    accountLibrary.confirm(savedProject)
+    if (savedProject.id !== projectId) replaceCheckpointProjectId(projectId, savedProject.id)
     libraryRef.current = applySave(libraryRef.current)
     setLibrary(applySave)
 
-    syncedProjectVersionsRef.current.set(savedProject.id, savedProject.updatedAt)
     if (savedProject.id !== projectId) {
       replacePracticeProjectId(projectId, savedProject.id)
       updateLessonLinks((current) => replaceLessonProjectId(current, projectId, savedProject.id))
       setLessonReopen((current) => current?.projectId === projectId ? { ...current, projectId: savedProject.id } : current)
       pendingPracticeCheckRef.current = remapPendingPracticeCheck(pendingPracticeCheckRef.current, projectId, savedProject.id)
-      clearProjectPendingCloudSync(projectId)
-      if (changedWhileSaving || projectNeedingAnotherSave) {
-        replacePendingCloudProjectId(projectId, savedProject.id, (projectNeedingAnotherSave ?? latestProject ?? savedProject).updatedAt)
-      }
       setCloudSaveStatuses((current) => {
         const next = { ...current }
         delete next[projectId]
@@ -644,14 +658,12 @@ export default function App() {
     }
 
     if (projectNeedingAnotherSave) {
-      markProjectPendingCloudSync(projectNeedingAnotherSave.id, projectNeedingAnotherSave.updatedAt)
       updateCloudSaveStatus(projectNeedingAnotherSave.id, 'pending')
       scheduleCloudSave(projectNeedingAnotherSave.id, 0)
     } else {
-      clearProjectPendingCloudSync(savedProject.id)
       updateCloudSaveStatus(savedProject.id, 'saved')
     }
-  }, [clearPendingPracticeCheck, hasLoadedCloudProjects, isSignedIn, scheduleCloudSave, updateCloudSaveStatus, updateLessonLinks, user?.id])
+  }, [account?.id, accountLibrary, clearPendingPracticeCheck, hasLoadedCloudProjects, initial.spare, isSignedIn, offered.length, scheduleCloudSave, updateCloudSaveStatus, updateLessonLinks])
   useEffect(() => {
     syncCloudProjectRef.current = syncCloudProject
   }, [syncCloudProject])
@@ -720,47 +732,66 @@ export default function App() {
 
   /** Saves the library, and says whether another tab's save still has to be put right. */
   const saveLibrary = useCallback((current: ProjectLibrary) => {
-    const mode = isSignedIn ? 'account' : authLoading ? 'waiting' : 'guest'
-    const previousMode = accountModeRef.current
-    accountModeRef.current = mode
-    // Signed in, the cloud settles what tabs do.
-    if (mode === 'account') {
-      if (previousMode === 'waiting') {
-        // Another tab's last letters may not have arrived yet.
-        const merged = tabLibrary.merge(current)
-        takeSyncResult(current, { ...merged, saved: false, failed: false })
-        current = merged.library
+    // An account's list: the cloud settles what its tabs do, and the list keeps what the cloud does not have.
+    if (accountLibrary) {
+      // Its owner signed out in another tab, and this workspace is about to close. Nothing more goes into it.
+      if (!isSignedIn && accountLeft()) {
+        window.dispatchEvent(new Event('storage'))
+        return false
       }
-      const saved = tabLibrary.saveForAccount(current, user?.id ?? true)
+      const { saved, copies } = accountLibrary.save(current, isSignedIn && navigator.onLine)
       if (saved) savedLibraryRef.current = current
-      setLocalBackupAvailable(saved)
+      queueMicrotask(() => setLocalBackupAvailable(saved))
+      if (copies.length > 0) {
+        copies.forEach((copy) => noteCopy(copy))
+        const withCopies = (latest: ProjectLibrary) => ({ ...latest, projects: [...copies, ...latest.projects] })
+        libraryRef.current = withCopies(libraryRef.current)
+        queueMicrotask(() => {
+          setLibrary(withCopies)
+          copies.forEach(({ id }) => scheduleCloudSave(id))
+          setNotice('Another tab changed the same project. Its version is safe in a new Conflict Copy.')
+        })
+      }
       return false
     }
-    if (mode === 'guest' && previousMode !== 'guest') tabLibrary.signedOut(current, previousMode === 'account')
+    const mode = authLoading ? 'waiting' : 'guest'
+    const previousMode = accountModeRef.current
+    accountModeRef.current = mode
+    if (mode === 'guest' && previousMode !== 'guest') tabLibrary.signedOut(current, false)
     // Learning that nobody is signed in is no reason to save. The first save and one that failed start from null.
-    const hasNews = previousMode === 'account' || current !== settledLibraryRef.current
+    const hasNews = current !== settledLibraryRef.current
     const result = tabLibrary.sync(current, hasNews, mode === 'waiting')
     takeSyncResult(current, result)
     if (hasNews || result.copies.size > 0) setLocalBackupAvailable(result.saved)
     return result.behind
-  }, [authLoading, isSignedIn, tabLibrary, takeSyncResult, user?.id])
+  }, [accountLibrary, authLoading, isSignedIn, scheduleCloudSave, tabLibrary, takeSyncResult])
+
+  useEffect(() => {
+    if (!accountLibrary) return undefined
+    const leave = () => accountLibrary.leave(libraryRef.current)
+    window.addEventListener('pagehide', leave)
+    return () => {
+      window.removeEventListener('pagehide', leave)
+      leave()
+    }
+  }, [accountLibrary])
 
   useEffect(() => {
     libraryRef.current = library
+    noteShown(library.projects)
     if (skipRestorePersistenceRef.current.library) {
       skipRestorePersistenceRef.current.library = false
-      tabLibrary.wroteElsewhere(library)
-      if (isSignedIn) return
+      if (!account) tabLibrary.wroteElsewhere(library)
     }
     if (!saveLibrary(library)) return
     // A tab that does not merge first overwrote this one's work. Put it back once that tab is quiet.
     putBackTimerRef.current = window.setTimeout(putBackWork, PUT_BACK_DELAY_MS)
     return () => window.clearTimeout(putBackTimerRef.current)
-  }, [isSignedIn, library, putBackWork, saveLibrary, storageChanges, tabLibrary])
+  }, [account, library, putBackWork, saveLibrary, storageChanges, tabLibrary])
 
   // Signed out, this tab looks again when another one has saved, and when browser Back brings it back from memory.
   useEffect(() => {
-    if (isSignedIn) return undefined
+    if (account) return undefined
     let timer = 0
     const look = () => { timer = 0; setStorageChanges((count) => count + 1) }
     const heard = (event: StorageEvent) => {
@@ -778,7 +809,7 @@ export default function App() {
       window.removeEventListener('pageshow', shown)
       window.removeEventListener('pagehide', leaving)
     }
-  }, [isSignedIn, putBackWork])
+  }, [account, putBackWork])
 
   useEffect(() => () => {
     clearPracticeCheckWatchdog()
@@ -836,7 +867,8 @@ export default function App() {
 
     if (isSignedIn && isCloudProjectId(project.id) && !reviewProject?.id) {
       api.getCheckpoints(project.id).then((res) => {
-        if (isCurrentRequest() && res.data) setCheckpoints(res.data)
+        // With those saved only here, for one made before the project had a number or when the cloud did not answer.
+        if (isCurrentRequest() && res.data) setCheckpoints(newestCheckpoints(res.data, loadLocalCheckpoints(project.id)))
       })
     }
 
@@ -971,7 +1003,7 @@ export default function App() {
   }, [activeOrganizationId, canInviteOrgMembers, isSignedIn])
 
   useEffect(() => {
-    if (!isSignedIn || hasLoadedCloudProjects) return
+    if (!accountLibrary || !isSignedIn || hasLoadedCloudProjects) return
     const suppressLoadedNotice = suppressNextCloudLoadNoticeRef.current
     suppressNextCloudLoadNoticeRef.current = false
 
@@ -982,13 +1014,8 @@ export default function App() {
         return
       }
       if (res.data && res.data.length > 0) {
-        const pendingIds = pendingCloudProjectIds()
-        res.data.forEach((cloudProject) => {
-          if (!pendingIds.has(cloudProject.id)) {
-            syncedProjectVersionsRef.current.set(cloudProject.id, cloudProject.updatedAt)
-          }
-        })
-        const merged = mergeCloudAndLocalProjects(res.data, libraryRef.current, activeOrganizationId)
+        const merged = mergeCloudAndLocalProjects(res.data, libraryRef.current, activeOrganizationId, accountLibrary.isUnsent, initial.spare && !mayHaveCheckpoints(initial.spare.id) ? initial.spare : null)
+        res.data.forEach(accountLibrary.confirm)
         const nextProject = merged.projects.find((candidate) => candidate.id === merged.activeProjectId) ?? merged.projects[0]
         if (libraryRef.current.activeProjectId !== merged.activeProjectId) clearPendingPracticeCheck()
         setLibrary(merged)
@@ -1013,25 +1040,34 @@ export default function App() {
             setActivePath(orgProject.files[0].path)
           }
         } else {
-          showCloudLoadNotice('Signed in. Local projects will sync to your account as you edit.')
+          showCloudLoadNotice('Signed in. New work is saved to your account.')
         }
       }
       setHasLoadedCloudProjects(true)
     })
-  }, [activeOrganization, activeOrganizationId, canUseInstructorPanel, clearPendingPracticeCheck, hasLoadedCloudProjects, isSignedIn, showCloudLoadNotice])
+  }, [accountLibrary, activeOrganization, activeOrganizationId, canUseInstructorPanel, clearPendingPracticeCheck, hasLoadedCloudProjects, initial.spare, isSignedIn, showCloudLoadNotice])
 
   useEffect(() => {
-    if (!isSignedIn || !hasLoadedCloudProjects || replacingCloudIdRef.current || !canEditProject) return
-    if (syncedProjectVersionsRef.current.get(project.id) === project.updatedAt) {
-      updateCloudSaveStatus(project.id, 'saved')
-      return
-    }
+    if (!accountLibrary || !isSignedIn || !hasLoadedCloudProjects || replacingCloudIdRef.current || !canEditProject) return
+    const unsent = accountLibrary.isUnsent(project)
+    queueMicrotask(() => updateCloudSaveStatus(project.id, unsent ? 'pending' : 'saved'))
+    if (!unsent) return
 
-    markProjectPendingCloudSync(project.id, project.updatedAt)
     syncRetryCountsRef.current.delete(project.id)
-    updateCloudSaveStatus(project.id, 'pending')
     scheduleCloudSave(project.id)
-  }, [canEditProject, hasLoadedCloudProjects, isSignedIn, project, scheduleCloudSave, updateCloudSaveStatus])
+  }, [accountLibrary, canEditProject, hasLoadedCloudProjects, isSignedIn, project, scheduleCloudSave, updateCloudSaveStatus])
+
+  /** What is unsent in the open workspace. Another classroom's projects wait until that one is open. */
+  const unsentProjects = useCallback(() => libraryRef.current.projects.filter((candidate) => projectContextMatches(candidate, activeOrganizationId) && accountLibrary?.isUnsent(candidate)), [accountLibrary, activeOrganizationId])
+
+  // Work from an earlier visit goes out once the account's projects are here, whichever project is open. A tab in the background leaves it to the one in front.
+  useEffect(() => {
+    if (!isSignedIn || !hasLoadedCloudProjects || workspaceArchived || document.visibilityState === 'hidden') return
+    unsentProjects().forEach(({ id }) => {
+      updateCloudSaveStatus(id, 'pending')
+      scheduleCloudSave(id)
+    })
+  }, [hasLoadedCloudProjects, isSignedIn, scheduleCloudSave, unsentProjects, updateCloudSaveStatus, workspaceArchived])
 
   // Pending saves call the latest syncCloudProject through its ref, so they survive the
   // sync function changing identity (for example when the signed-in user arrives after the
@@ -1046,11 +1082,7 @@ export default function App() {
 
   useEffect(() => {
     const flushPendingProjects = () => {
-      pendingCloudProjectIds().forEach((projectId) => {
-        if (libraryRef.current.projects.some((candidate) => candidate.id === projectId)) {
-          void syncCloudProject(projectId)
-        }
-      })
+      unsentProjects().forEach(({ id }) => { void syncCloudProject(id) })
     }
     const retryPendingProjects = () => {
       syncRetryCountsRef.current.clear()
@@ -1063,7 +1095,7 @@ export default function App() {
       window.removeEventListener('pagehide', flushPendingProjects)
       window.removeEventListener('online', retryPendingProjects)
     }
-  }, [syncCloudProject])
+  }, [syncCloudProject, unsentProjects])
 
   const setActiveProject = (projectId: string) => {
     const nextProject = library.projects.find((candidate) => candidate.id === projectId)
@@ -1108,7 +1140,7 @@ export default function App() {
   /** A new visitor leaves by opening a project, which the caller adds next, so the untouched starter behind the page goes. */
   const leaveFrontDoor = () => {
     // The page may have been open for a while.
-    if (!isSignedIn) takeStoredProjects()
+    if (!account) takeStoredProjects()
     if (welcomeVisible && !workspaceArchived) {
       const { activeProjectId, projects } = libraryRef.current
       libraryRef.current = { activeProjectId, projects: projects.filter((candidate) => {
@@ -1535,6 +1567,7 @@ export default function App() {
       syncTimersRef.current.delete(projectToFlush.id)
     }
 
+    accountLibrary?.sending(projectToFlush)
     const res = await api.updateProject(projectToFlush)
     if (res.error || !res.data) {
       updateCloudSaveStatus(projectToFlush.id, res.code === 'project_conflict' ? 'conflict' : 'failed')
@@ -1544,8 +1577,7 @@ export default function App() {
       return null
     }
 
-    clearProjectPendingCloudSync(projectToFlush.id)
-    syncedProjectVersionsRef.current.set(res.data.id, res.data.updatedAt)
+    accountLibrary?.confirm(res.data)
     updateCloudSaveStatus(res.data.id, 'saved')
     setLibrary((current) => ({
       ...current,
@@ -1661,7 +1693,7 @@ export default function App() {
           return
         }
         copy = response.data
-        syncedProjectVersionsRef.current.set(copy.id, copy.updatedAt)
+        accountLibrary?.confirm(copy)
       } else {
         copy = duplicateProject(sourceProject, {
           organizationId: copyDestinationId,
@@ -1669,6 +1701,7 @@ export default function App() {
             ? { id: destinationOrganization.id, name: destinationOrganization.name, slug: destinationOrganization.slug }
             : null,
         })
+        noteCopy(copy, sourceProject)
       }
 
       clearPendingPracticeCheck()
@@ -2143,8 +2176,10 @@ export default function App() {
   const restoreCompleteWorkspace = async (file: File | undefined) => {
     if (!file) return
     try {
+      const workspace = openWorkspace()
       const backup = parseWorkspaceBackup(await file.text())
-      if (!isSignedIn) takeStoredProjects()
+      if (openWorkspace() !== workspace) return
+      if (!account) takeStoredProjects()
       const nextLibrary = mergeWorkspaceLibraries(libraryRef.current, backup.data.library, readRemovals(), readStoredLibrary())
       const nextCheckpoints = mergeCheckpointLibraries(loadCheckpointLibrary(), backup.data.checkpoints)
       const nextPracticeProgress = mergePracticeProgress(loadPracticeProgress(), backup.data.practiceProgress)
@@ -2184,25 +2219,48 @@ export default function App() {
     }
   }
 
-  // Another student signed in while this tab stayed open. The first one's cloud projects leave it.
-  const lastUserIdRef = useRef<number | undefined>(undefined)
+  // Projects made with nobody signed in go into an account only after a yes. Each account is asked once.
   useEffect(() => {
-    if (!isSignedIn || user?.id === undefined) return
-    const switched = lastUserIdRef.current !== undefined && lastUserIdRef.current !== user.id
-    lastUserIdRef.current = user.id
-    if (!switched) return
-    const pendingIds = pendingCloudProjectIds()
-    queueMicrotask(() => {
-      setReviewProject(null)
-      setLibrary((current) => {
-        const projects = current.projects.filter(({ id, owner }) => !isCloudProjectId(id) || !owner || owner.id === user.id || pendingIds.has(id))
-        if (projects.length === 0) projects.push(createProject('ruby'))
-        const active = projects.find(({ id }) => id === current.activeProjectId) ?? projects[0]
-        return { activeProjectId: active.id, projects }
-      })
-      setHasLoadedCloudProjects(false)
-    })
-  }, [isSignedIn, user?.id])
+    if (account && isSignedIn) queueMicrotask(() => setOffered(projectsToOffer(account.id)))
+  }, [account, isSignedIn])
+
+  const answerOffer = (ids: ReadonlySet<string>) => {
+    setOffered([])
+    if (!account) return
+    const openThere = readList(null)?.activeProjectId
+    const moved = moveProjects(null, account.id, ids)
+    if (!moved) {
+      setNotice("This browser's storage is full, so your projects could not be added. They are still here, and you will be asked again.")
+      return
+    }
+    rememberOffer(account.id, offered)
+    const kind = takeLanguageLink()
+    const others = (current: ProjectLibrary) => current.projects.filter((project) => project !== initial.spare && !moved.some(({ id }) => id === project.id))
+    if (moved.length === 0) {
+      if (kind) {
+        const { library: next } = openRequestedKind({ ...libraryRef.current, projects: others(libraryRef.current) }, kind)
+        setLibrary(next)
+        setActivePath(next.projects.find(({ id }) => id === next.activeProjectId)!.files[0].path)
+        changeMobileTab('code')
+      } else if (initial.spare) scheduleCloudSave(initial.spare.id)
+      return
+    }
+    const next = moved.find(({ id }) => id === openThere) ?? moved[0]
+    clearPendingPracticeCheck()
+    setReviewProject(null)
+    setLibrary((current) => ({ activeProjectId: next.id, projects: [...moved, ...others(current)] }))
+    setActivePath(next.entryPath)
+    setShowArchived(isArchived(next))
+    setLessonLinks(loadLessonLinks())
+    setCompletedPracticeIds(completedPracticeChallengeIds())
+    moved.forEach(({ id }) => scheduleCloudSave(id))
+    setNotice(moved.length === 1 ? '1 project added to your account.' : `${moved.length} projects added to your account.`)
+  }
+
+  const unchecked = Boolean(account) && !isSignedIn && !authLoading
+  useEffect(() => {
+    queueMicrotask(() => setNotice((current) => unchecked ? UNCHECKED_NOTICE : current === UNCHECKED_NOTICE ? '' : current))
+  }, [unchecked])
 
   // Signing in opens the learner's own work, and that browser goes straight there from then on.
   useEffect(() => {
@@ -2838,6 +2896,7 @@ export default function App() {
         />
       )}
 
+      {offered.length > 0 && !inviteRequiresAuth && <BrowserProjectsDialog projects={offered} onAdd={answerOffer} onLeave={() => answerOffer(new Set())} />}
       {manualCopy !== null && <ManualCodeCopyDialog text={manualCopy.text} returnFocusTo={manualCopy.opener} onClose={() => setManualCopy(null)} />}
       <WorkspaceDialogs
         activeProjectCount={activeContextProjects.length}

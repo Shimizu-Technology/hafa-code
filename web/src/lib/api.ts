@@ -1,8 +1,10 @@
 import type { ProjectCheckpoint, ProjectFile, ProjectKind, ProjectSnapshot, ProjectVisibility, SavedProject } from './codeRunner'
+import { settleLateSave } from './accountLists'
 import { normalizeProject } from './projectStorage'
+import { openWorkspace, readLastAccount } from './workspaceAccount'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || ''
-let getAuthToken: (() => Promise<string | null>) | null = null
+let getAuthToken: (() => Promise<string | null | undefined>) | null = null
 
 export interface CloudUser {
   id: number
@@ -163,25 +165,47 @@ interface ApiShare {
   snapshot: ApiProjectSnapshot
 }
 
-export function setAuthTokenGetter(getter: () => Promise<string | null>) {
+/** The getter answers `undefined` when someone else than the open workspace's account is signed in by now. */
+export function setAuthTokenGetter(getter: () => Promise<string | null | undefined>) {
   getAuthToken = getter
 }
 
-async function fetchApi<T>(endpoint: string, options: RequestInit = {}): Promise<ApiResponse<T>> {
+type RequestOptions = RequestInit & {
+  /** Asks as this person, whichever workspace is open. */
+  token?: string | null
+  /** Takes an answer that came after the workspace it was asked from had closed. */
+  late?: (data: unknown) => void
+}
+
+/** The workspace that asked is gone, and so is everyone who waits for this. */
+const nobodyWaits = () => new Promise<never>(() => {})
+
+/**
+ * A request belongs to the workspace it was made in. It never goes out under another account, and once
+ * another workspace is open its answer reaches nobody but `late`.
+ */
+async function fetchApi<T>(endpoint: string, { token: givenToken, late, ...options }: RequestOptions = {}): Promise<ApiResponse<T>> {
+  const workspace = openWorkspace()
+  const isLate = () => givenToken === undefined && openWorkspace() !== workspace
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(options.headers as Record<string, string>),
   }
 
   try {
-    if (getAuthToken) {
-      const token = await getAuthToken()
-      if (token) headers.Authorization = `Bearer ${token}`
-    }
+    const token = givenToken !== undefined ? givenToken : getAuthToken ? await getAuthToken() : null
+    if (isLate()) return nobodyWaits()
+    if (token === undefined) return { data: null, error: 'Still checking who is signed in. Try again in a moment.', status: 0 }
+    if (token) headers.Authorization = `Bearer ${token}`
 
     const response = await fetch(`${API_BASE_URL}${endpoint}`, { ...options, headers })
+    if (isLate()) {
+      if (late && response.ok) late(await response.json())
+      return nobodyWaits()
+    }
     if (!response.ok) {
       const errorBody = await response.json().catch(() => ({}))
+      if (isLate()) return nobodyWaits()
       return {
         data: null,
         error: errorBody.error || (Array.isArray(errorBody.errors) ? errorBody.errors.join(', ') : null) || `Request failed with status ${response.status}`,
@@ -191,8 +215,14 @@ async function fetchApi<T>(endpoint: string, options: RequestInit = {}): Promise
       }
     }
     if (response.status === 204) return { data: null, error: null, status: response.status }
-    return { data: await response.json() as T, error: null, status: response.status }
+    const data = await response.json() as T
+    if (isLate()) {
+      late?.(data)
+      return nobodyWaits()
+    }
+    return { data, error: null, status: response.status }
   } catch (error) {
+    if (isLate()) return nobodyWaits()
     return { data: null, error: error instanceof Error ? error.message : 'Network error', status: 0 }
   }
 }
@@ -220,6 +250,14 @@ function apiProjectToSavedProject(project: ApiProject): SavedProject {
 
   if (!normalized) throw new Error('Cloud project was not valid.')
   return normalized
+}
+
+/** For a save that is answered when its account's workspace has closed. */
+function settlesLate(sent: SavedProject) {
+  const { account } = openWorkspace()
+  return (data: unknown) => {
+    if (account) settleLateSave(account.id, sent, apiProjectToSavedProject((data as { project: ApiProject }).project), readLastAccount()?.id ?? null)
+  }
 }
 
 function apiProjectToSummary(project: ApiProjectSummary): CloudProjectSummary {
@@ -288,7 +326,8 @@ function shareSnapshotToSavedProject(share: ApiShare): SavedProject {
 }
 
 export const api = {
-  createSession: () => fetchApi<{ user: CloudUser; organizations: CloudOrganization[] }>('/api/v1/sessions', { method: 'POST' }),
+  /** With a token, asks who that is before their workspace is open. */
+  createSession: (token?: string | null) => fetchApi<{ user: CloudUser; organizations: CloudOrganization[] }>('/api/v1/sessions', { method: 'POST', token }),
   getOrganizations: async () => {
     const res = await fetchApi<{ organizations: CloudOrganization[] }>('/api/v1/organizations')
     return res.error ? { data: null, error: res.error } : { data: res.data?.organizations ?? [], error: null }
@@ -432,6 +471,7 @@ export const api = {
     const res = await fetchApi<{ project: ApiProject }>('/api/v1/projects', {
       method: 'POST',
       body: JSON.stringify(savedProjectPayload(project)),
+      late: settlesLate(project),
     })
     return res.error
       ? { data: null, error: res.error, status: res.status, code: res.code, conflictProject: null }
@@ -441,6 +481,7 @@ export const api = {
     const res = await fetchApi<{ project: ApiProject }>(`/api/v1/projects/${project.id}`, {
       method: 'PATCH',
       body: JSON.stringify(savedProjectPayload(project)),
+      late: settlesLate(project),
     })
     const conflictProject = res.code === 'project_conflict' && res.errorData?.project
       ? apiProjectToSavedProject(res.errorData.project as ApiProject)
