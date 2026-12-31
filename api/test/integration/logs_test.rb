@@ -5,12 +5,35 @@ require "test_helper"
 class LogsTest < ActionDispatch::IntegrationTest
   include ActiveJob::TestHelper
 
+  # Everything a request can carry that nobody types: numbers, choices from a list the server checks, and `files`,
+  # whose own fields are checked one by one.
+  NOT_TYPED = %w[
+    id invitation_id membership_id organization_id project_id student_id
+    files kind language line_number lock_version owned_only page per_page position resolved role visibility
+  ].freeze
+  # Any way to read a field: params[:a], params.permit(:a, :b), permitted[:a] and positive_integer_param(:a).
+  FIELDS_READ = /(?:params|permitted)\[([^\]]+)\]|(?:_param|\.(?:permit!?|require|expect|fetch|dig|slice|key\?))\(([^)]*)\)/
+
   setup do
     @teacher = create_user("Tala", "tala.typed@example.test")
     @student = create_user("Saina", "saina.typed@example.test")
     @organization = Organization.create!(name: "Period One", created_by: @teacher)
     @organization.organization_memberships.create!(user: @teacher, role: :owner)
     @organization.organization_memberships.create!(user: @student, role: :student)
+  end
+
+  test "every field a request can carry is left out, or is on the list of fields nobody types" do
+    lines = Dir[Rails.root.join("app/controllers/**/*.rb")].flat_map { |file| File.readlines(file) }.grep(/\bparams\b|\.permit|permitted\[|_param\(/).grep_v(/^\s*def /)
+    names = lines.flat_map do |line|
+      found = line.scan(FIELDS_READ).flatten.compact.join(" ").scan(/[:"'](\w+)/).flatten
+      assert found.any? || line.match?(/params\[name\]|ActionController::Parameters|\w+_params$/), "Can't tell which field this reads: #{line.strip}"
+      found
+    end.uniq
+
+    assert_empty %w[title content body school_year page] - names
+    filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
+    logged = names.reject { |name| filter.filter(name => "typed")[name] == "[FILTERED]" }
+    assert_empty logged - NOT_TYPED, "Add these to config/initializers/filter_parameter_logging.rb"
   end
 
   test "saving a project, restoring it and sharing it" do
@@ -22,12 +45,16 @@ class LogsTest < ActionDispatch::IntegrationTest
       assert_response :success
       post "#{url}/checkpoints", params: { title: "Typed checkpoint" }.to_json, headers: headers_for(@student)
       assert_response :created
+      post "#{url}/checkpoints/#{response.parsed_body.dig("checkpoint", "id")}/restore", params: "{}", headers: headers_for(@student)
+      assert_response :success
       post "#{url}/duplicate", params: "{}", headers: headers_for(@student)
       assert_response :created
       post "/api/v1/shares", params: typed_project.to_json, headers: { "Content-Type" => "application/json" }
       assert_response :created
       post "/api/v1/projects", params: typed_project.merge(kind: "other", files: []).to_json, headers: headers_for(@student)
       assert_response :unprocessable_entity
+      delete url, headers: headers_for(@student)
+      assert_response :success
     end
 
     assert_nothing_typed log
@@ -45,6 +72,17 @@ class LogsTest < ActionDispatch::IntegrationTest
     assert_nothing_typed log
   end
 
+  test "a save with something other than a project in it" do
+    log = logged(level: :info) do
+      as_in_production do
+        post "/api/v1/projects", params: "{\"title\": typed words}", headers: headers_for(@student)
+        assert_response :bad_request
+      end
+    end
+
+    assert_nothing_typed log
+  end
+
   test "feedback on a project" do
     project = @student.projects.create!(
       organization: @organization, title: "Lab", kind: "ruby",
@@ -54,6 +92,8 @@ class LogsTest < ActionDispatch::IntegrationTest
       post "/api/v1/projects/#{project.id}/comments",
         params: { body: "Typed feedback", file_path: "main.rb", line_number: 1 }.to_json, headers: headers_for(@teacher)
       assert_response :created
+      patch "/api/v1/projects/#{project.id}/comments/#{response.parsed_body.dig("comment", "id")}/resolve", params: "{}", headers: headers_for(@teacher)
+      assert_response :success
       get "/api/v1/projects/#{project.id}/comments", headers: headers_for(@student)
       assert_response :success
     end
@@ -65,9 +105,9 @@ class LogsTest < ActionDispatch::IntegrationTest
     sent = nil
     with_mail(->(payload) { sent = payload; { "id" => "typed-nothing" } }) do
       log = logged do
-        post "/api/v1/organizations", params: { name: "Typed class", school_year: "2027" }.to_json, headers: headers_for(@teacher, admin: true)
+        post "/api/v1/organizations", params: { name: "Typed class", school_year: "Typed term" }.to_json, headers: headers_for(@teacher, admin: true)
         assert_response :created
-        patch "/api/v1/organizations/#{@organization.id}", params: { name: "Typed class again" }.to_json, headers: headers_for(@teacher)
+        patch "/api/v1/organizations/#{@organization.id}", params: { name: "Typed class again", school_year: "Typed again" }.to_json, headers: headers_for(@teacher)
         assert_response :success
         perform_enqueued_jobs do
           post "/api/v1/organizations/#{@organization.id}/invite",
@@ -76,7 +116,11 @@ class LogsTest < ActionDispatch::IntegrationTest
           post "/api/v1/organizations/#{@organization.id}/bulk_invite",
             params: { emails: "kiko.typed@example.test, dua.typed@example.test" }.to_json, headers: headers_for(@teacher)
           assert_response :success
+          post "/api/v1/organizations/#{@organization.id}/invitations/#{response.parsed_body.dig("invitations", 0, "id")}/resend", params: "{}", headers: headers_for(@teacher)
+          assert_response :success
         end
+        get "/api/v1/organizations/#{@organization.id}/export", headers: headers_for(@teacher)
+        assert_response :success
       end
 
       assert sent, "no invitation was sent"

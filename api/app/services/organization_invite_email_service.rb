@@ -6,14 +6,6 @@ class OrganizationInviteEmailService
   class ConfigurationError < StandardError; end
 
   class << self
-    def send_invite(invitation:, invitation_url:)
-      send_invite!(invitation: invitation, invitation_url: invitation_url)
-      true
-    rescue StandardError => e
-      Rails.logger.error("[OrgInviteEmail] invitation #{invitation.id} failed: #{e.class}")
-      false
-    end
-
     def send_invite!(invitation:, invitation_url:)
       raise ConfigurationError, "Invitation email is not configured" unless configured?
 

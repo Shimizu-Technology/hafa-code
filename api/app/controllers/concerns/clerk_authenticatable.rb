@@ -132,7 +132,7 @@ module ClerkAuthenticatable
       last_name: clerk_user["last_name"]
     }
   rescue => e
-    Rails.logger.warn("Clerk API lookup failed: #{e.message}")
+    Rails.logger.warn("Clerk API lookup failed: #{e.class}")
     {}
   end
 

@@ -6,5 +6,5 @@
 Rails.application.config.filter_parameters += [
   :passw, :email, :secret, :token, :_key, :crypt, :salt, :certificate, :otp, :ssn, :cvv, :cvc,
   # What a person types: code, file names, titles, names and feedback. test/integration/logs_test.rb checks it.
-  :content, :snapshot, :body, :title, :name, :slug, :path, :metadata
+  :content, :snapshot, :body, :title, :name, :slug, :path, :metadata, :school_year
 ]
