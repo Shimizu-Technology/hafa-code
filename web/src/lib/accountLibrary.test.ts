@@ -27,7 +27,7 @@ test('one write holds the text and that it is unsent', () => {
   store(project)
   const tab = createAccountLibrary(FIRST)
   const setItem = vi.spyOn(Storage.prototype, 'setItem')
-  tab.save(list(type(project, 'typed')))
+  tab.save(list(type(project, 'typed')), false)
   expect(setItem).toHaveBeenCalledTimes(1)
   // Whatever happens to the page now, the next one knows.
   const next = createAccountLibrary(FIRST)
@@ -41,7 +41,7 @@ test('text typed before the account’s projects have loaded stays when they arr
   store(project)
   const tab = createAccountLibrary(FIRST)
   const typed = type(project, 'typed while loading')
-  tab.save(list(typed))
+  tab.save(list(typed), false)
   const newer = cloud('1', 'from another computer', 4, minutes(5))
   expect(texts(mergeCloudAndLocalProjects([newer], list(typed), null, tab.isUnsent))).toEqual(['typed while loading'])
   // Nothing typed: the account's newer text shows.
@@ -53,10 +53,10 @@ test('says so when there is no room, and has the text once there is', () => {
   store(project)
   const tab = createAccountLibrary(FIRST)
   const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
-  expect(tab.save(list(type(project, 'typed'))).saved).toBe(false)
+  expect(tab.save(list(type(project, 'typed')), false).saved).toBe(false)
   full.mockRestore()
   expect(texts(readList(FIRST))).toEqual(['as sent'])
-  expect(tab.save(list(type(project, 'typed'))).saved).toBe(true)
+  expect(tab.save(list(type(project, 'typed')), false).saved).toBe(true)
   expect(texts(readList(FIRST))).toEqual(['typed'])
 })
 
@@ -77,9 +77,40 @@ describe('a copy left by an older version of the site, which nobody can say was 
   })
 
   test('is unsent for certain once something is typed over it', () => {
-    createAccountLibrary(FIRST).save(list(type(old, 'typed over it', minutes(11))))
+    createAccountLibrary(FIRST).save(list(type(old, 'typed over it', minutes(11))), false)
     const tab = createAccountLibrary(FIRST)
     expect(texts(mergeCloudAndLocalProjects([cloud('1', 'in the account', 5, minutes(20))], readList(FIRST)!, null, tab.isUnsent))).toEqual(['typed over it'])
+  })
+})
+
+describe('two tabs of one account, online', () => {
+  const one = cloud('1', 'one')
+  beforeEach(() => store(one))
+
+  test('typing in both within seconds makes no extra copy: each tab sends its own', () => {
+    const [a, b] = [createAccountLibrary(FIRST), createAccountLibrary(FIRST)]
+    a.save(list(type(one, 'typed in a')), true)
+    expect(b.save(list(type(one, 'typed in b')), true).copies).toEqual([])
+    // Text that has waited longer is not being sent by anyone.
+    a.save(list(type(one, 'left in a', new Date(Date.now() - 60_000).toISOString())), false)
+    expect(b.save(list(type(one, 'typed on in b')), true).copies.map(({ files }) => files[0].content)).toEqual(['left in a'])
+  })
+
+  test('a tab that goes away before it could send puts its text back, unless it was sent or never touched', () => {
+    const [a, b] = [createAccountLibrary(FIRST), createAccountLibrary(FIRST)]
+    const typed = list(type(one, 'typed in a'))
+    a.save(typed, true)
+    a.leave(typed)
+    expect(texts(readList(FIRST))).toEqual(['typed in a'])
+    b.save(list(type(one, 'typed in b')), true)
+    b.confirm(readList(FIRST)!.projects[0])
+    b.save(list(type(one, 'typed in b')), true)
+    // The other tab signs out first, and takes what was sent with it.
+    clearSentWork(null, FIRST)
+    a.leave(list(...typed.projects, createProject('python')))
+    expect(texts(readList(FIRST))).toEqual(['typed in a'])
+    a.leave(typed)
+    expect(texts(readList(FIRST))).toEqual(['typed in a'])
   })
 })
 
@@ -89,18 +120,18 @@ describe('two tabs of one account, offline', () => {
 
   test('typing in different projects keeps both', () => {
     const [a, b] = [createAccountLibrary(FIRST), createAccountLibrary(FIRST)]
-    a.save(list(type(one, 'typed in a'), two))
-    expect(b.save(list(one, type(two, 'typed in b'))).copies).toEqual([])
+    a.save(list(type(one, 'typed in a'), two), false)
+    expect(b.save(list(one, type(two, 'typed in b')), false).copies).toEqual([])
     expect(texts(readList(FIRST))).toEqual(['typed in a', 'typed in b'])
     expect(readList(FIRST)!.projects.every((project) => createAccountLibrary(FIRST).isUnsent(project))).toBe(true)
   })
 
   test('typing in the same project keeps both, one as a Conflict Copy, and only one', () => {
     const [a, b] = [createAccountLibrary(FIRST), createAccountLibrary(FIRST)]
-    a.save(list(type(one, 'typed in a'), two))
-    const { copies } = b.save(list(type(one, 'typed in b'), two))
+    a.save(list(type(one, 'typed in a'), two), false)
+    const { copies } = b.save(list(type(one, 'typed in b'), two), false)
     expect(copies.map(({ title }) => title)).toEqual(['Cloud 1 Conflict Copy'])
-    expect(b.save(list(...copies, type(one, 'typed in b, and on'), two)).copies).toEqual([])
+    expect(b.save(list(...copies, type(one, 'typed in b, and on'), two), false).copies).toEqual([])
     expect(texts(readList(FIRST))).toEqual(['two', 'typed in a', 'typed in b, and on'])
   })
 
@@ -108,8 +139,8 @@ describe('two tabs of one account, offline', () => {
     const [a, b] = [createAccountLibrary(FIRST), createAccountLibrary(FIRST)]
     const made = cloud('3', 'made and sent in a')
     a.confirm(made)
-    a.save(list(one, two, made))
-    b.save(list(type(one, 'typed in b'), two))
+    a.save(list(one, two, made), false)
+    b.save(list(type(one, 'typed in b'), two), false)
     const next = createAccountLibrary(FIRST)
     expect(readList(FIRST)!.projects.filter((project) => next.isUnsent(project)).map(({ id }) => id)).toEqual(['1'])
     expect(clearSentWork(null, FIRST)).toBe(1)
@@ -118,8 +149,8 @@ describe('two tabs of one account, offline', () => {
 
   test('a project made in one stays when the other saves, and one deleted there does not come back', () => {
     const [a, b] = [createAccountLibrary(FIRST), createAccountLibrary(FIRST)]
-    a.save(list(one, type(createProject('ruby'), 'made in a')))
-    b.save(list(type(one, 'typed in b'), two))
+    a.save(list(one, type(createProject('ruby'), 'made in a')), false)
+    b.save(list(type(one, 'typed in b'), two), false)
     expect(texts(readList(FIRST))).toEqual(['made in a', 'typed in b'])
   })
 })
@@ -158,7 +189,7 @@ describe('random games on a shared computer', () => {
     }
     const save = (tab: Tab) => {
       if (tab.mine) {
-        const { copies } = tab.mine.save(tab.library)
+        const { copies } = tab.mine.save(tab.library, online && signedIn === tab.person)
         tab.library = { ...tab.library, projects: [...copies, ...tab.library.projects] }
         return
       }
@@ -172,11 +203,13 @@ describe('random games on a shared computer', () => {
     const hear = (index: number) => {
       const tab = tabs[index]
       if (tab.person === signedIn) return
-      if (signedIn === null && tabs.some(({ person }) => person === null)) { tabs.splice(index, 1); if (tab.person !== null) clearSentWork(signedIn, tab.person); return }
+      if (signedIn === null && tabs.some(({ person }) => person === null)) { tabs.splice(index, 1); if (tab.person !== null) clearSentWork(signedIn, tab.person); tab.mine?.leave(tab.library); return }
       const left = tab.person
       sortBrowserList()
       if (left !== null) clearSentWork(signedIn, left)
       tabs[index] = openFor(signedIn)
+      // React closes the old workspace after it has opened the new one.
+      tab.mine?.leave(tab.library)
       save(tabs[index])
     }
     const load = (tab: Tab) => {
@@ -264,8 +297,10 @@ describe('random games on a shared computer', () => {
       else if (what === 9 && answers.length > 0) answers.splice(random(answers.length), 1)[0]()
       else if (what === 10) {
         // A reload, or another tab. It opens with the last person until it hears.
+        const another = tabs.length < 3 && chance(50)
+        if (!another) tab.mine?.leave(tab.library)
         const next = openFor(tab.person !== null && tab.person !== signedIn ? signedIn : tab.person)
-        if (next.person === null && tabs.some(({ person }) => person === null)) { if (tab.person === null) { tabs[index] = next; save(next) } } else if (chance(50) && tabs.length < 3) { tabs.push(next); save(next) } else { tabs[index] = next; save(next) }
+        if (next.person === null && tabs.some(({ person }) => person === null)) { if (tab.person === null) { tabs[index] = next; save(next) } } else if (another) { tabs.push(next); save(next) } else { tabs[index] = next; save(next) }
         log.push(`${who(next.person)} opens a tab`)
       } else if (what === 11 && tab.person !== null && tab.person === signedIn) {
         const ids = new Set((readList(null)?.projects ?? []).filter(({ files }) => files[0].content.startsWith('t')).slice(0, 1).map(({ id }) => id))
@@ -288,6 +323,7 @@ describe('random games on a shared computer', () => {
     for (const person of [FIRST, SECOND, null]) {
       signedIn = person
       for (let index = tabs.length - 1; index >= 0; index -= 1) hear(index)
+      tabs.forEach((tab) => tab.mine?.leave(tab.library))
       tabs.splice(0, tabs.length, openFor(person))
       save(tabs[0])
       for (let round = 0; round < 6; round += 1) {

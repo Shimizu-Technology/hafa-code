@@ -1,8 +1,13 @@
-import { fingerprint, isLater, readList, type AccountList } from './accountLists'
+import { fingerprint, isLater, isUnused, readList, type AccountList } from './accountLists'
 import { isCloudProjectId } from './cloudProjectId'
 import { PROJECT_LIBRARY_STORAGE_KEY, createConflictCopy, type ProjectLibrary } from './projectStorage'
 import type { SavedProject } from './projectTypes'
 import { storageKey } from './workspaceAccount'
+
+const textOf = ({ files }: SavedProject) => JSON.stringify(files.map(({ path, content }) => [path, content]))
+
+/** How long another open tab gets to send its own letters before this one takes care of them. */
+const OTHER_TAB_SENDS_MS = 10_000
 
 /** This tab's side of one account's list, which other tabs of that account write too. */
 export function createAccountLibrary(account: number) {
@@ -32,31 +37,34 @@ export function createAccountLibrary(account: number) {
     return confirmed[project.id]
   }
 
+  /**
+   * Whether the text here is not in the account yet. A project moved here from an older version of the site
+   * is taken for unsent while the account's own copy (`cloud`) has not been saved since, or when the text here
+   * was changed after that save. An older one may have been sent, so it gives way.
+   */
+  const isUnsent = (project: SavedProject, cloud?: SavedProject) => {
+    const text = fingerprint(project)
+    if (cloud && fingerprint(cloud) === text) return false
+    const sent = sentText(project)
+    if (sent !== undefined || !isCloudProjectId(project.id)) return sent !== text
+    return Boolean(cloud) && (cloud!.lockVersion === project.lockVersion || isLater(project, cloud!))
+  }
+
   return {
     /** The account has exactly this text. */
     confirm(project: SavedProject) {
       confirmed = { ...confirmed, [project.id]: fingerprint(project) }
     },
 
-    /**
-     * Whether the text here is not in the account yet. A project moved here from an older version of the site
-     * is taken for unsent while the account's own copy (`cloud`) has not been saved since, or when the text here
-     * was changed after that save. An older one may have been sent, so it gives way.
-     */
-    isUnsent(project: SavedProject, cloud?: SavedProject) {
-      const text = fingerprint(project)
-      if (cloud && fingerprint(cloud) === text) return false
-      const sent = sentText(project)
-      if (sent !== undefined || !isCloudProjectId(project.id)) return sent !== text
-      return Boolean(cloud) && (cloud!.lockVersion === project.lockVersion || isLater(project, cloud!))
-    },
+    isUnsent,
 
     /**
      * Saves this tab's list with its unsent marks, in one step. What another tab saved since stays: its
      * new projects, its text of a project that this tab did not change, and, as a Conflict Copy, unsent text
-     * of one that both changed.
+     * of one that both changed. `sending` means this browser is online and signed in, so an open tab sends its
+     * own a moment after they are typed, and a copy would double them.
      */
-    save(library: ProjectLibrary): { saved: boolean; copies: SavedProject[] } {
+    save(library: ProjectLibrary, sending: boolean): { saved: boolean; copies: SavedProject[] } {
       const copies: SavedProject[] = []
       try {
         const now = read()
@@ -81,7 +89,8 @@ export function createAccountLibrary(account: number) {
               mark(mine.id, now!.confirmed)
               return [other]
             }
-            if (now!.confirmed[mine.id] !== otherText) copies.push(createConflictCopy(other))
+            const unsent = now!.confirmed[mine.id] !== otherText
+            if (unsent && !(sending && Date.now() - Date.parse(other.updatedAt) < OTHER_TAB_SENDS_MS)) copies.push(createConflictCopy(other))
           }
           sentText(mine)
           mark(mine.id, otherText === text && now!.confirmed[mine.id] === text ? now!.confirmed : confirmed)
@@ -101,6 +110,23 @@ export function createAccountLibrary(account: number) {
         return { saved: true, copies }
       } catch {
         return { saved: false, copies: [] }
+      }
+    },
+
+    /**
+     * This tab goes away, or its account does. Unsent text of its own that another tab wrote over goes back,
+     * as a Conflict Copy. Text that moved to the browser's list is not lost.
+     */
+    leave(library: ProjectLibrary) {
+      try {
+        const now = read()
+        const here = new Set([now, readList(null)].flatMap((list) => list?.projects.map(textOf) ?? []))
+        const lost = library.projects.filter((project) => isUnsent(project) && !here.has(textOf(project)) && !isUnused(project, account))
+        if (lost.length === 0) return
+        const copies = lost.map((project) => createConflictCopy(project))
+        localStorage.setItem(key, JSON.stringify({ activeProjectId: copies[0].id, confirmed: {}, ...now, projects: [...copies, ...(now?.projects ?? [])] }))
+      } catch {
+        // The browser refuses, and nothing more can be done from here.
       }
     },
   }

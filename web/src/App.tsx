@@ -729,7 +729,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   const saveLibrary = useCallback((current: ProjectLibrary) => {
     // An account's list: the cloud settles what its tabs do, and the list keeps what the cloud does not have.
     if (accountLibrary) {
-      const { saved, copies } = accountLibrary.save(current)
+      const { saved, copies } = accountLibrary.save(current, isSignedIn && navigator.onLine)
       if (saved) savedLibraryRef.current = current
       queueMicrotask(() => setLocalBackupAvailable(saved))
       if (copies.length > 0) {
@@ -753,7 +753,17 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     takeSyncResult(current, result)
     if (hasNews || result.copies.size > 0) setLocalBackupAvailable(result.saved)
     return result.behind
-  }, [accountLibrary, authLoading, scheduleCloudSave, tabLibrary, takeSyncResult])
+  }, [accountLibrary, authLoading, isSignedIn, scheduleCloudSave, tabLibrary, takeSyncResult])
+
+  useEffect(() => {
+    if (!accountLibrary) return undefined
+    const leave = () => accountLibrary.leave(libraryRef.current)
+    window.addEventListener('pagehide', leave)
+    return () => {
+      window.removeEventListener('pagehide', leave)
+      leave()
+    }
+  }, [accountLibrary])
 
   useEffect(() => {
     libraryRef.current = library

@@ -221,7 +221,7 @@ export function accountOfOlderList(): number | null {
 /** Unsent for certain. A project from an older version of the site may have been sent. */
 const isUnsent = (list: AccountList, project: SavedProject) => !isCloudProjectId(project.id) || (list.confirmed[project.id] !== undefined && list.confirmed[project.id] !== fingerprint(project))
 
-const isUnused = (project: SavedProject, owner: Owner) => isUntouchedStarter(project, (id) => mayHaveCheckpoints(id, storageKey(CHECKPOINT_STORAGE_KEY, owner)))
+export const isUnused = (project: SavedProject, owner: Owner) => isUntouchedStarter(project, (id) => mayHaveCheckpoints(id, storageKey(CHECKPOINT_STORAGE_KEY, owner)))
 
 /**
  * Everyone but this account is signed out. What their accounts have confirmed to the letter leaves this

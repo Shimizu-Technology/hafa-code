@@ -21,9 +21,13 @@ let departure: Departure | null = null
 /** The address and the account's projects when this page first opened. */
 let arrival: { account: number; address: string; ids: Set<string> } | null = null
 
+/** The address this page was opened with, when it asks for a language (`?lang=python`). */
+let languageLink: string | null = null
+
 /** Test-only: the next workspace is the first of its page. */
 export function resetArrivalForTests() {
   arrival = null
+  languageLink = null
 }
 
 export function noteDeparture(next: Departure) {
@@ -33,6 +37,13 @@ export function noteDeparture(next: Departure) {
 /** Before a workspace reads any of its lists: sorts what is stored, and settles the workspace that closed. */
 export function openWorkspaceFor(account: WorkspaceAccount | null) {
   setOpenWorkspace(account)
+  const { href } = window.location
+  languageLink ??= /[?#&]lang=/.test(href) && !href.includes('project=') ? href : ''
+  if (account) {
+    // The page may have followed it for nobody before it learned who is here. The first account uses it up.
+    if (languageLink) window.history.replaceState(null, '', languageLink)
+    languageLink = ''
+  }
   resetPracticeProgressCache()
   resetLessonLinksCache()
   sortBrowserList()

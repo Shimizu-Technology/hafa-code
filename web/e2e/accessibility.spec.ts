@@ -294,8 +294,9 @@ for (const theme of ['Light', 'Dark'] as const) {
     }
 
     await navigation.getByRole('button', { name: 'Home' }).click()
-    await page.getByRole('button', { name: 'Ruby guide' }).click()
-    await expect(page.getByRole('dialog', { name: 'Ruby learning' })).toBeVisible()
+    // The student's newest project is open, in whatever language the tests before this one left it.
+    await page.getByRole('button', { name: / guide$/ }).first().click()
+    await expect(page.getByRole('dialog', { name: / learning$/ })).toBeVisible()
     await expectNoWcagViolations(page)
     await page.getByRole('tab', { name: 'Practice' }).click()
     await expectNoWcagViolations(page)

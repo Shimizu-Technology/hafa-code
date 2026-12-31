@@ -372,7 +372,8 @@ const E2E_CLOUD_AUTH: CloudAuthControls = { ...OFFLINE_CLOUD_AUTH, status: 'read
 
 /** Uses Rails' test-only tokens for deterministic browser tests. Never mount outside the guarded E2E Vite mode. */
 export function E2EAuthProvider({ children }: { children: ReactNode }) {
-  const personaId = selectedE2EPersonaId()
+  // Read once. Following a link cleans the address, and that is no sign-out.
+  const [personaId] = useState(selectedE2EPersonaId)
   const person = e2ePerson(personaId)
   const { account, show } = useShownAccount(readLastAccount)
   const [user, setUser] = useState<CloudUser | null>(null)
