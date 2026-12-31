@@ -31,10 +31,14 @@ if ! git -C "$repository_root" cat-file -e "${CACHED_COMMIT_REF}^{commit}" 2>/de
   exit 1
 fi
 
+# Left out: the browser tests and their config, which `npm run build` never opens.
+# The unit tests in web/src stay in. `tsc -b` type-checks them, so they can fail a build.
 git -C "$repository_root" diff --quiet \
   "$CACHED_COMMIT_REF" \
   "$COMMIT_REF" \
   -- \
+  ':(exclude)web/e2e' \
+  ':(exclude)web/playwright.config.ts' \
   web \
   netlify.toml \
   .nvmrc \
