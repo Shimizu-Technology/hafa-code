@@ -99,6 +99,7 @@ import { forgetRemoval, readRemovals, rememberRemoval, removalOf } from './lib/r
 import { copyPreviewNote, notePreviewStarted } from './lib/unfinishedPreviews'
 import { createTabLibrary, withTypedSince, type SyncResult } from './lib/tabLibrary'
 import { createAccountLibrary } from './lib/accountLibrary'
+import { WORK_NOT_KEPT, WORK_STAYS_HERE, WORK_WAITS_HERE } from './lib/whereWorkIs'
 import { fingerprint, moveProjects, projectsToOffer, readList, rememberOffer } from './lib/accountLists'
 import { accountLeft, openWorkspace, setOpenWorkspace, storageKey, type WorkspaceAccount } from './lib/workspaceAccount'
 import { handedBackIds, noteCopy, noteShown, openWorkspaceFor, signOutNotice, takeLanguageLink } from './lib/workspaceOpening'
@@ -2351,6 +2352,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       {frontDoorOpen && (
         <FrontDoor
           account={cloudEnabled ? <AuthControls cloudEnabled sessionLoading={authLoading} /> : null}
+          keepsWork={localBackupAvailable !== false}
           returning={!welcomeVisible}
           onLeave={leaveFrontDoor}
           onNewProject={(kind) => {
@@ -2793,6 +2795,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
 
       <MobileHome
         account={cloudEnabled && !isSignedIn && cloudAuth.status !== 'checking' && cloudAuth.status !== 'off' ? <AuthControls cloudEnabled sessionLoading={authLoading} /> : null}
+        note={localBackupAvailable === false ? WORK_NOT_KEPT : unchecked ? WORK_WAITS_HERE : WORK_STAYS_HERE}
         active={mobileTab === 'home'}
         file={activeFile}
         project={project}

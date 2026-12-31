@@ -10,6 +10,8 @@ import { LabDestinationLinks } from './LabDestinationLinks'
 type MobileHomeProps = {
   /** Sign in, for someone whose work is only in this browser. */
   account?: ReactNode
+  /** Where their work is meanwhile. */
+  note: string
   /** The Home tab is the one open. */
   active: boolean
   file: ProjectFile
@@ -26,7 +28,7 @@ const PREVIEW_LINES = 7
 const PREVIEW_COLUMNS = 200
 
 /** The phone's Home tab: the learner's own code first, then what else they can do. */
-export function MobileHome({ account, active, file, project, onContinue, onNewProject, onOpenGuide, onOpenPractice, onRun }: MobileHomeProps) {
+export function MobileHome({ account, note, active, file, project, onContinue, onNewProject, onOpenGuide, onOpenPractice, onRun }: MobileHomeProps) {
   const definition = projectKindDefinition(project.kind)
   const isWeb = project.kind === 'web'
   // The panel stays in the page on every layout; the code is only copied into it where it shows.
@@ -65,7 +67,7 @@ export function MobileHome({ account, active, file, project, onContinue, onNewPr
       </div>
       {showing && account && (
         <div className="mobile-home-account">
-          <p>Your work stays in this browser until you sign in or share it.</p>
+          <p>{note}</p>
           {account}
         </div>
       )}

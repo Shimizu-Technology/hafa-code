@@ -572,3 +572,35 @@ test('on a laptop the Guide leaves the code where it was, with Run under it', as
     await expect(page.locator('.output-panel').getByRole('button', { name: 'Run Python' })).toBeInViewport({ ratio: 1 })
   }
 })
+
+test('Expand gives the code more room with the Guide open, and on a tablet', async ({ page }) => {
+  for (const [width, height, guide] of [[1280, 800, true], [1536, 864, true], [900, 1000, false]] as const) {
+    await page.setViewportSize({ width, height })
+    await page.goto('/?lang=javascript')
+    const code = page.locator('.editor-panel .monaco-editor').first()
+    await code.waitFor()
+    if (guide) {
+      await page.getByRole('navigation', { name: 'Learning tools' }).getByRole('button', { name: /guide/i }).click()
+      await expect(page.getByRole('complementary', { name: / learning$/ })).toBeVisible()
+    }
+    const before = (await code.boundingBox())!.height
+    await page.getByRole('button', { name: 'Expand code editor' }).click()
+    await expect.poll(async () => (await code.boundingBox())!.height, { message: `at ${width}` }).toBeGreaterThan(before + 150)
+    await page.getByRole('button', { name: 'Exit editor focus mode' }).click()
+    await expect.poll(async () => (await code.boundingBox())!.height).toBe(before)
+  }
+})
+
+test('Sign in on Home has the whole width on a phone held sideways', async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 })
+  await page.goto('/?lang=javascript')
+  await page.locator('nav').getByRole('button', { name: 'Home' }).click()
+  // Sign-in is off in this build, so the row is put there by hand.
+  const share = await page.locator('.mobile-home-panel').evaluate((panel) => {
+    const row = Object.assign(document.createElement('div'), { className: 'mobile-home-account' })
+    row.innerHTML = '<p>Your work stays in this browser until you sign in or share it.</p><button>Sign in</button>'
+    panel.append(row)
+    return row.getBoundingClientRect().width / panel.querySelector('h2')!.getBoundingClientRect().width
+  })
+  expect(share).toBe(1)
+})

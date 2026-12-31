@@ -154,6 +154,7 @@ describe('App language guide practice projects', () => {
   afterEach(() => {
     cleanup()
     vi.useRealTimers()
+    vi.unstubAllEnvs()
     vi.restoreAllMocks()
   })
 
@@ -860,6 +861,22 @@ describe('App language guide practice projects', () => {
       act(() => editorHarness.onChange?.('# typed while cut off'))
       expect(createAccountLibrary(1).isUnsent(storedLibrary().projects[0])).toBe(true)
       expect(api.getProjects).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['the account cannot be checked', false, /^New work stays in this browser until you sign in again/],
+      ['the browser keeps nothing', true, /^This browser can't keep your work/],
+    ])('says on a phone where the work is, while %s', async (_name, full, note) => {
+      const own = inCloud('11', 1, 'Loops')
+      localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [own], confirmed: { 11: fingerprint(own) } }))
+      rememberLastAccount({ id: 1, person: 'person_1' })
+      authHarness.value = { ...student(1), isSignedIn: false, user: null, account: { id: 1, person: 'person_1' }, cloudAuth: { ...TEST_CLOUD_AUTH, status: 'unavailable', retryReloadsPage: true } }
+      if (full) vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+      vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', 'pk_test_ZXhhbXBsZS5jb20k')
+      vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({ matches: query.includes('max-width: 640px'), media: query, addEventListener: () => {}, removeEventListener: () => {} }) as unknown as MediaQueryList)
+      render(<App />)
+      await userEvent.setup().click(within(screen.getByRole('navigation', { name: 'Workspace sections' })).getByRole('button', { name: 'Home' }))
+      expect(await screen.findByText(note)).toBeTruthy()
     })
 
     it('puts nothing more into the list of a student who signed out in another tab', async () => {

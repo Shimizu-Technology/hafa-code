@@ -4,6 +4,7 @@ import { PROJECT_KINDS, projectKindDefinition, type ProjectFile, type ProjectKin
 import { coachRunnerError } from '../lib/errorCoach'
 import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import { LAB_DESTINATIONS, LAB_LINK_SUFFIX } from '../lib/labDestinations'
+import { WORK_NOT_KEPT, WORK_STAYS_HERE } from '../lib/whereWorkIs'
 import {
   FIRST_PROGRAM,
   GOAL_NAME,
@@ -37,6 +38,8 @@ export interface DoorProject {
 }
 
 type FrontDoorProps = {
+  /** This browser takes what is saved in it. */
+  keepsWork: boolean
   account: ReactNode
   /** Someone with saved work came back to read this page. */
   returning: boolean
@@ -79,7 +82,7 @@ const BUG_ERROR = "NameError: name 'mils' is not defined. Did you mean: 'miles'?
  * The first page a new visitor sees. Its picture is the output of the program beside it: the
  * code runs in the workspace's JavaScript runner and the boat goes where the calls say.
  */
-export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPractice, onOpenProject }: FrontDoorProps) {
+export function FrontDoor({ account, keepsWork, returning, onLeave, onNewProject, onOpenPractice, onOpenProject }: FrontDoorProps) {
   const [source, setSource] = useState(savedProgram)
   const [report, setReport] = useState<VoyageReport>(START)
   /** The program a report is about. Its fix and "Keep going" are for that text only. */
@@ -93,7 +96,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
   const sliderRef = useRef<HTMLInputElement>(null)
   const chartRef = useRef<GuamChartHandle>(null)
   const runCountRef = useRef(0)
-  /** JavaScript has loaded once, so a slow program is only a slow program. */
+  /** JavaScript has loaded here once. It loads again after a program had to be cut short, only faster. */
   const loadedRef = useRef(false)
   /** The program whose last run here ended by itself. */
   const finishedRef = useRef<string | null>(null)
@@ -126,12 +129,14 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
     setPicked(null)
     setReplaced(null)
     let waited = false
+    let started = false
     const slow = window.setTimeout(() => {
       waited = true
-      if (current()) setReport(loadedRef.current ? RUNNING : { tone: 'idle', title: 'Getting JavaScript ready…', detail: 'Only the first run takes this long.' })
+      if (current()) setReport(started ? RUNNING : { tone: 'idle', title: 'Getting JavaScript ready…', detail: loadedRef.current ? ' ' : 'Only the first run takes this long.' })
     }, 900)
     const { stdout, stderr, limited, finished } = await run('route.js', sailProgram(source), () => {
       loadedRef.current = true
+      started = true
       if (waited && current()) setReport(RUNNING)
     })
     window.clearTimeout(slow)
@@ -313,7 +318,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
 
       <footer className="door-footer">
         <span className="door-brand"><img src="/icons/mark.png" alt="" width="36" height="36" loading="lazy" />Hafa Code</span>
-        <p>Your work stays in this browser until you sign in or share it.</p>
+        <p>{keepsWork ? WORK_STAYS_HERE : WORK_NOT_KEPT}</p>
         <nav aria-label="About and support">
           <a href="https://github.com/Shimizu-Technology/hafa-code" target="_blank" rel="noreferrer">Code on GitHub</a>
           <a href="https://cheerpj.com/" target="_blank" rel="noreferrer">Java powered by CheerpJ</a>
