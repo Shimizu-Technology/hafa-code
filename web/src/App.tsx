@@ -1018,7 +1018,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
             setActivePath(orgProject.files[0].path)
           }
         } else {
-          showCloudLoadNotice('Signed in. Local projects will sync to your account as you edit.')
+          showCloudLoadNotice('Signed in. Your projects save to your account as you edit.')
         }
       }
       setHasLoadedCloudProjects(true)

@@ -233,22 +233,34 @@ Rails enforces a 2,000,000-byte combined-source limit per project. The frontend 
 
 Local project and checkpoint writes treat browser-storage rejection as a recoverable state. The workspace stops claiming that a local backup or checkpoint succeeded, keeps the in-memory project available, and directs the learner to free browser storage or download a backup before closing the tab.
 
+### One list per account
+
+Students share classroom computers. Each account has its own lists in the browser, under the plain key with the account's number at the end: `hafa-code-projects-v2:123`. The same goes for checkpoints, practice progress, lesson links, removed projects and the front page's draft (`lib/workspaceAccount.ts`). Work made with nobody signed in is the browser's own and keeps the plain key.
+
+- **What shows.** The list of the last person signed in (`hafa-code-last-account-v1`), until Clerk says for certain that nobody or someone else is. "Still loading", "can't be reached" and Clerk's status `degraded` are not that answer. When sign-in can't be reached, a notice says whose work it is.
+- **Another account starts afresh.** `App` gives the workspace a key made of the account, so dialogs, output, undo history and caches go with the old one. Don't clear state one by one.
+- **Unsent is derived, not marked.** The list stores a fingerprint of the text the account last confirmed for each project, in the same write as the text (`lib/accountLibrary.ts`). Any other text is unsent. The first load never replaces unsent text, and sends it afterwards whichever project is open.
+- **Sign-out** deletes the copies whose text the account confirmed to the letter. The rest stays in that account's list, out of sight, until the same account signs in here again. The notice names no project and no person. A session that ends by itself gives the same answer as a sign-out.
+- **Into an account only after a yes.** After signing in, `BrowserProjectsDialog` asks about projects made without signing in, once per project and account. Closing it leaves them.
+- **Moves** (`lib/accountLists.ts`) write the new list first and shorten the old one after that. A move that was cut short leaves two equal copies, and the next load drops the browser's. When storage is full nothing moves.
+- **Late answers.** A request in `lib/api.ts` belongs to the workspace that made it. It never goes out under another account, and an answer that comes after a change of account reaches no screen. A finished save only settles its own account's stored copy.
+- **Two tabs of one account** merge at every save. When both changed the same project and the other text is unsent, it goes to a Conflict Copy.
+- **Older versions of the site** kept every account's projects in the browser's list, and a tab that still runs one goes on doing so. Every load sorts them by owner. A copy that nobody can say was sent is kept when the account has saved nothing since, or when it was changed after the account's newest save. Otherwise the account's newer text shows. A cloud project without an owner stays in the browser's list.
+
 ### Several tabs, nobody signed in
 
-One browser keeps one project list, `hafa-code-projects-v2`, and every tab writes all of it with every letter. Signed out, there is no cloud to settle what tabs do, so `lib/tabLibrary.ts` takes in what other tabs saved before each save and whenever one of them saves:
+The browser keeps one project list for work made without signing in, `hafa-code-projects-v2`, and every tab writes all of it with every letter. Signed out, there is no cloud to settle what tabs do, so `lib/tabLibrary.ts` takes in what other tabs saved before each save and whenever one of them saves:
 
 - Text this tab typed that another tab had not seen is never dropped. It stays in the project, or in one Conflict Copy.
 - `hafa-code-removed-projects-v1` remembers deleted projects for 30 days, so an open tab does not bring one back. The note names the version that was deleted: a newer one, saved in another tab before or after, stays. For a cloud project it notes only the version that was deleted from this browser, so another tab lets go of that text, and the project still shows for its owner.
-- A tab without this logic (an older version of the site, or a signed-in tab) writes over the list. A signed-out tab puts its own work back a second later, or when it closes.
+- A tab without this logic (an older version of the site) writes over the list. A signed-out tab puts its own work back a second later, or when it closes.
 - Hearing another tab's save is never a reason to save. Only new work here is, or a save that failed, or work that was written over (after a quiet second).
 - Extra fields in the list say who wrote it: `tabs`, `account` and `apart`. Older versions ignore them. A signed-out tab never takes in a cloud project, newer text for one it still shows, or a local project it first saw from a signed-in tab. Its own saves leave out cloud projects it does not hold.
-- A cloud project left here after sign-out keeps the newest text typed in it: a tab that did not change it saves that text, not its own older one, and still shows the older one. When two tabs both type in it, the second one's text goes to a Conflict Copy, which other open tabs do not show. An old copy coming back is told by its version, never by its text.
+- A cloud project left here by an older version of the site, whose owner is not known, keeps the newest text typed in it: a tab that did not change it saves that text, not its own older one, and still shows the older one. When two tabs both type in it, the second one's text goes to a Conflict Copy, which other open tabs do not show. An old copy coming back is told by its version, never by its text.
 - While sign-in is still being checked, a tab does the same for local projects. It shows no new cloud project, takes none off the list, and does not put back one that another tab took off. Learning that nobody is signed in makes it look at the list again, not save it.
 - A restored backup gives a project that differs from what is here, or from one in the list that this tab does not show, a new time of change, so other tabs take it for news.
 - Every prompt belongs to the project that was open when it opened. It closes, with a notice, when another project takes its place.
 - The stored text is compared with what this tab last read or wrote. Only different text is parsed and merged.
-
-Signed in, a tab writes the list as it is, and the cloud's version check makes the Conflict Copy.
 
 ### Web pages that did not finish loading
 

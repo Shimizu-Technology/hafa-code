@@ -20,31 +20,27 @@ export function BrowserProjectsDialog({ projects, onAdd, onLeave }: BrowserProje
     return next
   })
   const one = projects.length === 1
+  const them = one ? 'it' : 'them'
 
   return (
-    <div className="modal-backdrop" role="presentation" onClick={onLeave}>
-      <section ref={dialogRef} tabIndex={-1} className="modal-sheet browser-projects-sheet" role="dialog" aria-modal="true" aria-labelledby="browser-projects-title" onClick={(event) => event.stopPropagation()}>
+    <div className="modal-backdrop" role="presentation">
+      <section ref={dialogRef} tabIndex={-1} className="modal-sheet copy-project-sheet" role="dialog" aria-modal="true" aria-labelledby="browser-projects-title" aria-describedby="browser-projects-help">
         <div className="modal-header">
-          <div>
-            <p className="eyebrow">On this computer</p>
-            <h2 id="browser-projects-title">{one ? 'Is this project yours?' : 'Are these projects yours?'}</h2>
-          </div>
-          <button className="ghost icon-button" type="button" aria-label="Close and leave them here" onClick={onLeave}><X size={18} /></button>
+          <div><p className="eyebrow">On this computer</p><h2 id="browser-projects-title">{one ? 'Is this project yours?' : 'Are these projects yours?'}</h2></div>
+          <button className="ghost icon-button" type="button" aria-label={`Close and leave ${them} here`} onClick={onLeave}><X size={18} /></button>
         </div>
-        <p className="helper-text">{one ? 'It was' : 'They were'} made here without signing in. Add only your own. The rest stays on this computer.</p>
-        <ul className="browser-projects-list">
+        <p id="browser-projects-help" className="helper-text">{one ? 'It was' : 'They were'} made here without signing in. Add only your own work. {one ? 'If you leave it, it' : 'The rest'} stays on this computer.</p>
+        <fieldset className="copy-destination-list">
+          <legend>{one ? 'Project' : 'Projects'}</legend>
           {projects.map((project) => (
-            <li key={project.id}>
-              <label>
-                <input type="checkbox" checked={chosen.has(project.id)} onChange={() => toggle(project.id)} />
-                <span>{project.title}</span>
-                <small>{projectKindDefinition(project.kind).shortLabel}</small>
-              </label>
-            </li>
+            <label key={project.id} className={chosen.has(project.id) ? 'copy-destination active' : 'copy-destination'}>
+              <input type="checkbox" checked={chosen.has(project.id)} onChange={() => toggle(project.id)} />
+              <span><strong>{project.title}</strong><small>{projectKindDefinition(project.kind).shortLabel} · changed {new Date(project.updatedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</small></span>
+            </label>
           ))}
-        </ul>
-        <div className="modal-actions">
-          <button className="secondary" type="button" onClick={onLeave}>Leave {one ? 'it' : 'them'} here</button>
+        </fieldset>
+        <div className="confirm-actions">
+          <button className="secondary" type="button" onClick={onLeave}>Leave {them} here</button>
           <button className="primary" type="button" disabled={chosen.size === 0} onClick={() => onAdd(chosen)}>Add to my account</button>
         </div>
       </section>
