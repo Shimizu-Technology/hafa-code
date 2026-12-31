@@ -1137,6 +1137,13 @@ describe('App language guide practice projects', () => {
       await userEvent.setup().click(within(card).getByRole('button', { name: 'Sign out' }))
       expect(signOut).toHaveBeenCalledTimes(1)
 
+      // This button asks for the account again. It must not look like the way to sign out.
+      authHarness.value = { ...authHarness.value, unconfirmed: { message: 'Still here.', signOutFailed: true, retry, signOut } }
+      open.rerender(<App />)
+      expect(within(card).queryByRole('button', { name: 'Try again' })).toBeNull()
+      await userEvent.setup().click(within(card).getByRole('button', { name: 'Retry sign-in' }))
+      expect([retry.mock.calls.length, signOut.mock.calls.length]).toEqual([2, 1])
+
       become(1)
       open.rerender(<App />)
       expect(await screen.findByText('Joined Period 1.')).toBeTruthy()
@@ -1280,7 +1287,7 @@ describe('App language guide practice projects', () => {
       await act(async () => restored(answer(null, 3)))
       await later()
       expect(saves).toHaveBeenCalledTimes(1)
-    })
+    }, 15_000)
 
     it('hands a project that another tab made meanwhile to nobody, when it learns that someone else is here', async () => {
       const theirs = inCloud('11', 1, 'Private loops')

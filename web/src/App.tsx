@@ -2449,7 +2449,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
               {!isSignedIn && unconfirmed && <SignOutButton signOut={unconfirmed.signOut} />}
               {invitationRefused ? <button className="secondary" type="button" onClick={closeInvitation}>Close</button> : (
                 <button className="primary" type="button" aria-disabled={invitationAccepting} onClick={() => tryInvitationAgain(pendingInvitationToken)}>
-                  {invitationAccepting ? <Loader2 className="spin" size={16} aria-hidden="true" /> : <RotateCcw size={16} aria-hidden="true" />} Try again
+                  {invitationAccepting ? <Loader2 className="spin" size={16} aria-hidden="true" /> : <RotateCcw size={16} aria-hidden="true" />} {!isSignedIn && unconfirmed?.signOutFailed ? 'Retry sign-in' : 'Try again'}
                 </button>
               )}
             </div>

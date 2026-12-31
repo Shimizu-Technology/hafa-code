@@ -305,7 +305,7 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
       } catch {
         if (snapshotRef.current?.userId !== person) return
         asking = true
-        setUnconfirmed({ message: "We couldn't sign you out. Check your connection and try again.", signOutFailed: true, retry: ask, signOut })
+        setUnconfirmed({ message: "We couldn't sign you out. Check your connection, then press Sign out again.", signOutFailed: true, retry: ask, signOut })
       }
     }
     const openAccount = async (wanted: () => boolean) => {

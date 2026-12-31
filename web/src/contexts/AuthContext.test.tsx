@@ -240,7 +240,7 @@ describe('CloudAuthProvider', () => {
       const answer = nextAnswer()
       await press('Ask again')
       await press('Sign out')
-      expect(screen.getByTestId('unconfirmed').textContent).toBe("We couldn't sign you out. Check your connection and try again.")
+      expect(screen.getByTestId('unconfirmed').textContent).toBe("We couldn't sign you out. Check your connection, then press Sign out again.")
       await answer(welcome('Period 1'))
       await passed(20_000)
       expect([asked(), state()]).toEqual([2, 'checking|settled|out|-'])
@@ -270,6 +270,27 @@ describe('CloudAuthProvider', () => {
       const before = asked()
       await passed(20_000)
       expect([asked(), state()]).toEqual([before, 'checking|settled|out|-'])
+      vi.mocked(console.error).mockRestore()
+    })
+
+    it.each([
+      ['the connection drops', 0, 'Failed to fetch'],
+      ['the server fails', 502, 'Request failed with status 502'],
+    ])('keeps Sign out and the retry when %s on the next try by itself, and signing out ends every try', async (_name, status, error) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const signOut = vi.fn(async () => {})
+      await refuseFirst({ signOut })
+      const failed = { data: null, error, status } as never
+      api.createSession.mockResolvedValueOnce(failed).mockResolvedValueOnce(failed)
+      await passed(5_000)
+      const notOpened = "We couldn't open your account right now. Try again in a moment."
+      expect([asked(), screen.getByTestId('unconfirmed').textContent]).toEqual([2, notOpened])
+      await press('Ask again')
+      expect([asked(), screen.getByTestId('unconfirmed').textContent]).toEqual([3, notOpened])
+      await press('Sign out')
+      expect(signOut).toHaveBeenCalledTimes(1)
+      await passed(20_000)
+      expect([asked(), state()]).toEqual([3, 'checking|settled|out|-'])
       vi.mocked(console.error).mockRestore()
     })
 
