@@ -13,6 +13,9 @@ import type { ProjectLibrary } from './lib/projectStorage'
 import type { RunnerOutcome } from './lib/runnerOutcome'
 import { api } from './lib/api'
 import { createAccountLibrary } from './lib/accountLibrary'
+import { fingerprint } from './lib/accountLists'
+import { setOpenWorkspace } from './lib/workspaceAccount'
+import { noteDeparture } from './lib/workspaceOpening'
 import type { useAuthContext } from './contexts/AuthContext'
 import { createWorkspaceBackup, serializeWorkspaceBackup } from './lib/workspaceBackup'
 import { buildStarterLink } from './lib/starterLinks'
@@ -750,21 +753,201 @@ describe('App language guide practice projects', () => {
     expect(JSON.parse(localStorage.getItem('hafa-code-lesson-links-v1')!).starters).toEqual({ 'csg:lesson-2': lessonProject.id })
   })
 
-  it('takes the first student’s cloud projects out of a tab that stayed open when another one signs in', async () => {
+  describe('on a shared computer', () => {
     const student = (id: number) => ({ isSignedIn: true, isLoading: false, user: { id, email: `student${id}@example.com`, first_name: 'Student', last_name: String(id), full_name: `Student ${id}`, role: 'user' as const }, organizations: [], syncSession: vi.fn(), cloudAuth: TEST_CLOUD_AUTH })
-    const theirs = (id: string, owner: number, title: string): SavedProject => ({ ...createProject('python', title), id, owner: { id: owner, fullName: `Student ${owner}` }, lockVersion: 0 })
-    const getProjects = vi.spyOn(api, 'getProjects').mockResolvedValue({ data: [theirs('11', 1, 'First student')], error: null })
-    vi.spyOn(api, 'getCheckpoints').mockResolvedValue({ data: [], error: null })
-    authHarness.value = student(1)
-    const open = render(<App />)
-    await waitFor(() => expect(storedLibrary().projects.map(({ title }) => title)).toContain('First student'))
-    getProjects.mockResolvedValue({ data: [], error: null })
-    authHarness.value = { ...student(1), isSignedIn: false, user: null }
-    open.rerender(<App />)
-    authHarness.value = student(2)
-    open.rerender(<App />)
-    await waitFor(() => expect(storedLibrary().projects.map(({ title }) => title)).not.toContain('First student'))
-    expect(document.querySelector('.sidebar-content')?.textContent).not.toContain('First student')
+    /** The page says this once the sign-in service has answered, and the account provider has noted who left. */
+    const become = (id: number | null) => {
+      const left = authHarness.account()
+      if (left) noteDeparture({ left: left.id, signedIn: id, mistaken: false })
+      authHarness.value = id ? student(id) : { ...student(0), isSignedIn: false, user: null }
+    }
+    const withText = (project: SavedProject, content: string): SavedProject => ({ ...project, files: [{ ...project.files[0], content }] })
+    const inCloud = (id: string, owner: number, title: string, content = `# ${title}`): SavedProject => ({ ...withText(createProject('python', title), content), id, owner: { id: owner, fullName: `Student ${owner}` }, lockVersion: 0, updatedAt: '2026-12-01T00:00:00.000Z' })
+    const guestList = () => (JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as ProjectLibrary | null)?.projects.map(({ title }) => title) ?? []
+    const sidebar = () => document.querySelector('.sidebar-content')?.textContent
+    const everywhere = () => document.documentElement.outerHTML
+    const getProjects = { mockResolvedValue: (value: Awaited<ReturnType<typeof api.getProjects>>) => vi.mocked(api.getProjects).mockResolvedValue(value), mockReturnValue: (value: ReturnType<typeof api.getProjects>) => vi.mocked(api.getProjects).mockReturnValue(value) }
+    beforeEach(() => {
+      vi.spyOn(api, 'getProjects').mockResolvedValue({ data: [], error: null })
+      vi.spyOn(api, 'getCheckpoints').mockResolvedValue({ data: [], error: null })
+      vi.spyOn(api, 'createProject').mockReturnValue(new Promise(() => {}))
+      vi.spyOn(api, 'updateProject').mockReturnValue(new Promise(() => {}))
+      setOpenWorkspace(null)
+    })
+    afterEach(() => setOpenWorkspace(null))
+
+    it.each([['another student', 2], ['nobody', null]])('starts afresh for %s: no project, prompt or running program of the first student stays', async (_name, next) => {
+      const user = userEvent.setup()
+      getProjects.mockResolvedValue({ data: [inCloud('11', 1, 'Private loops'), inCloud('12', 1, 'Private page')], error: null })
+      become(1)
+      const open = render(<App />)
+      await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Private loops'))
+      await user.click(screen.getByRole('button', { name: 'Start test run' }))
+      await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Delete' }))
+      expect(screen.getByRole('alertdialog').textContent).toContain('Private loops')
+
+      getProjects.mockResolvedValue({ data: [], error: null })
+      become(next)
+      open.rerender(<App />)
+      await act(async () => {})
+      expect(everywhere()).not.toContain('Private')
+      expect(document.querySelector('.modal-sheet')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Start test run' })).toBeTruthy()
+      // The account has it to the letter, so it is gone from this computer too.
+      expect(Object.values({ ...localStorage }).join()).not.toContain('Private')
+    })
+
+    it.each([[1, '1 project has changes that are only on this computer. Sign in here to send it to your account.'], [2, '2 projects have changes that are only on this computer. Sign in here to send them to your account.']])('says at sign-out how many projects wait (%i), without a title or a name', async (count, message) => {
+      become(1)
+      const open = render(<App />)
+      await act(async () => {})
+      for (let index = 0; index < count; index += 1) {
+        await userEvent.setup().click(screen.getAllByRole('button', { name: 'Python' })[0])
+        act(() => editorHarness.onChange?.(`# never sent ${index}`))
+      }
+      become(null)
+      open.rerender(<App />)
+      expect(await screen.findByText(`You're signed out. ${message}`)).toBeTruthy()
+      expect(everywhere()).not.toContain('never sent')
+      // The next student does not see it either, and the first one still has it.
+      become(2)
+      open.rerender(<App />)
+      await act(async () => {})
+      expect(everywhere()).not.toContain('never sent')
+      become(1)
+      open.rerender(<App />)
+      await act(async () => {})
+      expect(storedLibrary().projects.filter(({ files }) => files[0].content.startsWith('# never sent'))).toHaveLength(count)
+    })
+
+    it('keeps what was typed while the account’s projects were loading, and sends it', async () => {
+      const old = inCloud('11', 1, 'Loops', '# as sent')
+      localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [old], confirmed: { 11: fingerprint(old) } }))
+      let answer!: (result: Awaited<ReturnType<typeof api.getProjects>>) => void
+      getProjects.mockReturnValue(new Promise((resolve) => { answer = resolve }))
+      become(1)
+      render(<App />)
+      act(() => editorHarness.onChange?.('# typed while loading'))
+      await act(async () => answer({ data: [old], error: null }))
+      expect(storedLibrary().projects[0].files[0].content).toBe('# typed while loading')
+      await waitFor(() => expect(api.updateProject).toHaveBeenCalledWith(expect.objectContaining({ id: '11', files: [expect.objectContaining({ content: '# typed while loading' })] })), { timeout: 3_000 })
+    })
+
+    it('sends unsent work from an earlier visit whichever project is open, and leaves what the account has alone', async () => {
+      const [sent, typed] = [inCloud('11', 1, 'Sent'), inCloud('12', 1, 'Typed on', '# typed offline')]
+      localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [sent, typed], confirmed: { 11: fingerprint(sent), 12: 'another text' } }))
+      getProjects.mockResolvedValue({ data: [sent, inCloud('12', 1, 'Typed on', '# as sent')], error: null })
+      become(1)
+      render(<App />)
+      await waitFor(() => expect(api.updateProject).toHaveBeenCalled(), { timeout: 3_000 })
+      expect(vi.mocked(api.updateProject).mock.calls.map(([{ id, files }]) => [id, files[0].content])).toEqual([['12', '# typed offline']])
+      expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Sent')
+    })
+
+    it('says whose work it shows while nobody can say who is signed in, and works on', async () => {
+      const own = inCloud('11', 1, 'Loops')
+      localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [own], confirmed: { 11: fingerprint(own) } }))
+      authHarness.value = { ...student(1), isSignedIn: false, user: null, account: { id: 1, person: 'person_1' }, cloudAuth: { ...TEST_CLOUD_AUTH, status: 'unavailable', retryReloadsPage: true } }
+      render(<App />)
+      expect(await screen.findByText("We can't check who's signed in. This is the work of the last person signed in here.")).toBeTruthy()
+      act(() => editorHarness.onChange?.('# typed while cut off'))
+      expect(createAccountLibrary(1).isUnsent(storedLibrary().projects[0])).toBe(true)
+      expect(api.getProjects).not.toHaveBeenCalled()
+    })
+
+    it('gives a project’s checkpoints its number when it gets one', async () => {
+      const own = withText(createProject('python', 'Loops'), '# typed')
+      localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: own.id, projects: [own], confirmed: {} }))
+      setOpenWorkspace({ id: 1, person: 'person_1' })
+      createLocalCheckpoint(own, 'Before lunch')
+      vi.mocked(api.createProject).mockResolvedValue({ data: { ...own, id: '42', owner: { id: 1, fullName: 'Student 1' }, lockVersion: 0 }, error: null, status: 201, code: null, conflictProject: null })
+      become(1)
+      render(<App />)
+      await waitFor(() => expect(storedLibrary().projects.map(({ id }) => id)).toEqual(['42']), { timeout: 3_000 })
+      // Neither the account's empty history nor the new number hides it.
+      expect(await screen.findByTitle('Restore Before lunch')).toBeTruthy()
+    })
+
+    describe('with projects made without signing in', () => {
+      const [loops, page] = [withText(createProject('python', 'Loops'), '# loops'), withText(createProject('ruby', 'My page'), '# page')]
+      const start = async (id = 1) => {
+        if (!localStorage.getItem(STORAGE_KEY)) localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: loops.id, projects: [loops, page] }))
+        become(id)
+        const open = render(<App />)
+        await act(async () => {})
+        return open
+      }
+      const question = () => screen.queryByRole('dialog', { name: 'Are these projects yours?' })
+
+      it('sends none before the answer, and adds the ones that were picked', async () => {
+        const user = userEvent.setup()
+        setOpenWorkspace(null)
+        createLocalCheckpoint(loops, 'Before lunch')
+        await start()
+        expect(question()).toBeTruthy()
+        expect(sidebar()).not.toContain('Loops')
+        expect(api.createProject).not.toHaveBeenCalled()
+        await user.click(screen.getByRole('checkbox', { name: /My page/ }))
+        await user.click(screen.getByRole('button', { name: 'Add to my account' }))
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Loops')
+        expect(guestList()).toEqual(['My page'])
+        expect(storedLibrary().projects.map(({ title }) => title)).toContain('Loops')
+        expect(await screen.findByTitle('Restore Before lunch')).toBeTruthy()
+        const sent = () => vi.mocked(api.createProject).mock.calls.map(([{ title }]) => title)
+        await waitFor(() => expect(sent()).toContain('Loops'), { timeout: 3_000 })
+        expect(sent()).not.toContain('My page')
+      })
+
+      it.each([
+        ['Leave them here', (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByRole('button', { name: 'Leave them here' }))],
+        ['closing', (user: ReturnType<typeof userEvent.setup>) => user.keyboard('{Escape}')],
+      ])('leaves them for the browser after %s, asks this account no more, and asks the next one', async (_name, leave) => {
+        const open = await start()
+        await leave(userEvent.setup())
+        expect(question()).toBeNull()
+        expect(guestList()).toEqual(['Loops', 'My page'])
+        open.unmount()
+        const again = await start()
+        expect(question()).toBeNull()
+        again.unmount()
+        await start(2)
+        expect(question()).toBeTruthy()
+      })
+
+      it('moves nothing when storage is full, says so, and asks again', async () => {
+        const open = await start()
+        const setItem = Storage.prototype.setItem
+        const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+          if (key === `${STORAGE_KEY}:1`) throw new DOMException('Full', 'QuotaExceededError')
+          setItem.call(this, key, value)
+        })
+        await userEvent.setup().click(screen.getByRole('button', { name: 'Add to my account' }))
+        full.mockRestore()
+        expect(screen.getByText(/storage is full, so your projects could not be added. They are still here/)).toBeTruthy()
+        expect(guestList()).toEqual(['Loops', 'My page'])
+        open.unmount()
+        await start()
+        expect(question()).toBeTruthy()
+      })
+    })
+
+    it('brings a lesson that was opened before anyone could say who was signed in to the person who opened it', async () => {
+      const theirs = inCloud('11', 1, 'Private loops')
+      localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: fingerprint(theirs) } }))
+      window.history.replaceState(null, '', `/#project=${encodeProjectForShare({ ...createProject('python', 'Lesson one'), files: [{ path: 'main.py', language: 'python', content: '# lesson' }] })}`)
+      authHarness.value = { ...student(1), isSignedIn: false, isLoading: true, user: null, account: { id: 1, person: 'person_1' } }
+      const open = render(<App />)
+      await act(async () => {})
+      expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Lesson one')
+      noteDeparture({ left: 1, signedIn: null, mistaken: true })
+      authHarness.value = { ...student(1), isSignedIn: false, user: null, account: null }
+      open.rerender(<App />)
+      await act(async () => {})
+      expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Lesson one')
+      expect(guestList()).toContain('Lesson one')
+      expect(everywhere()).not.toContain('Private loops')
+      expect(localStorage.getItem(`${STORAGE_KEY}:1`) ?? '').not.toContain('Lesson one')
+    })
   })
 
   it('does not claim an unconfirmed cloud save when local storage is unavailable', async () => {

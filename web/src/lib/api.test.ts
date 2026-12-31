@@ -1,5 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, setAuthTokenGetter } from './api'
+import { readList } from './accountLists'
+import { createProject } from './projectStorage'
+import { setOpenWorkspace, storageKey } from './workspaceAccount'
 
 function jsonResponse(body: unknown, status = 200) {
   return {
@@ -104,5 +107,90 @@ describe('paginated project APIs', () => {
       error: 'Page two unavailable',
     })
     expect(fetchSpy).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('an answer that comes after another account’s workspace opened', () => {
+  const [first, second] = [{ id: 1, person: 'person_1' }, { id: 2, person: 'person_2' }]
+  const own = { ...createProject('ruby', 'Loops'), files: [{ path: 'main.rb', language: 'ruby' as const, content: 'puts 42' }] }
+  const store = (id: number) => localStorage.setItem(storageKey('hafa-code-projects-v2', id), JSON.stringify({ activeProjectId: own.id, projects: [own], confirmed: {} }))
+  /** Lets everything that is not waiting for the network run. */
+  const settle = () => new Promise((resolve) => { setTimeout(resolve, 5) })
+  const waitFor = (request: Promise<unknown>) => {
+    const arrived = vi.fn()
+    request.then(arrived, arrived)
+    return arrived
+  }
+  let answer!: (response: Response) => void
+  let fetchSpy: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    localStorage.clear()
+    setOpenWorkspace(first)
+    setAuthTokenGetter(async () => 'token')
+    fetchSpy = vi.fn(() => new Promise<Response>((resolve) => { answer = resolve }))
+    vi.stubGlobal('fetch', fetchSpy)
+  })
+  afterEach(() => setOpenWorkspace(null))
+
+  it.each([
+    ['the second student’s', () => setOpenWorkspace(second)],
+    ['nobody’s', () => setOpenWorkspace(null)],
+    ['the first student’s own, opened again', () => { setOpenWorkspace(second); setOpenWorkspace(first) }],
+  ])('brings no project list to %s', async (_name, change) => {
+    const arrived = waitFor(api.getProjects())
+    await settle()
+    change()
+    answer(jsonResponse({ projects: [projectPayload(1)], pagination: { page: 1, total_pages: 3 } }))
+    await settle()
+    expect(arrived).not.toHaveBeenCalled()
+    // The next page is not asked for under the other account.
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('settles only the stored copy of the account that saved', async () => {
+    store(1)
+    store(2)
+    const arrived = waitFor(api.createProject(own))
+    await settle()
+    setOpenWorkspace(second)
+    answer(jsonResponse({ project: { ...projectPayload(42), title: own.title, organization_id: null, files: [{ ...own.files[0], position: 0 }] } }, 201))
+    await settle()
+    expect(arrived).not.toHaveBeenCalled()
+    // Its text is in the account to the letter, so nothing of it stays here.
+    expect(readList(1)).toBeNull()
+    expect(readList(2)?.projects.map(({ id }) => id)).toEqual([own.id])
+  })
+
+  it('leaves the text where it is when the save was refused', async () => {
+    store(1)
+    const cloudOwn = { ...own, id: '42', lockVersion: 0 }
+    localStorage.setItem(storageKey('hafa-code-projects-v2', 1), JSON.stringify({ activeProjectId: '42', projects: [cloudOwn], confirmed: { 42: 'another text' } }))
+    const before = { ...localStorage }
+    const arrived = waitFor(api.updateProject(cloudOwn))
+    await settle()
+    setOpenWorkspace(second)
+    answer(jsonResponse({ code: 'project_conflict', project: projectPayload(42) }, 409))
+    await settle()
+    expect(arrived).not.toHaveBeenCalled()
+    expect({ ...localStorage }).toEqual(before)
+  })
+
+  it('never sends a save under the account that signed in while the token was fetched', async () => {
+    let giveToken!: (token: string) => void
+    setAuthTokenGetter(() => new Promise((resolve) => { giveToken = resolve }))
+    const arrived = waitFor(api.createProject(own))
+    setOpenWorkspace(second)
+    giveToken('token of the second student')
+    await settle()
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(arrived).not.toHaveBeenCalled()
+  })
+
+  it('never sends a save when someone else is signed in and the workspace has not heard yet', async () => {
+    setAuthTokenGetter(async () => undefined)
+    waitFor(api.createProject(own))
+    await settle()
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 })

@@ -29,7 +29,7 @@ const api = vi.hoisted(() => ({
   createSession: vi.fn(async () => ({
     data: { user: { id: 7, email: 'learner@example.com' }, organizations: [{ id: 3, name: 'FDMS' }] },
   })),
-  tokenGetter: null as null | (() => Promise<string | null>),
+  tokenGetter: null as null | (() => Promise<string | null | undefined>),
 }))
 
 const scheduler = vi.hoisted(() => ({ afterEditorCalls: 0 }))
@@ -48,7 +48,7 @@ vi.mock('../lib/startupScheduler', async (importOriginal) => {
 
 vi.mock('../lib/api', () => ({
   api: { createSession: api.createSession },
-  setAuthTokenGetter: (getter: () => Promise<string | null>) => { api.tokenGetter = getter },
+  setAuthTokenGetter: (getter: () => Promise<string | null | undefined>) => { api.tokenGetter = getter },
 }))
 
 function snapshot(overrides: Partial<ClerkSnapshot> = {}): ClerkSnapshot {
@@ -77,6 +77,7 @@ async function renderProvider() {
     return (
       <div>
         <p data-testid="state">{`${auth.cloudAuth.status}|${auth.isLoading ? 'loading' : 'settled'}|${auth.isSignedIn ? 'in' : 'out'}|${auth.user?.email ?? '-'}`}</p>
+        <p data-testid="account">{auth.account?.id ?? 'browser'}</p>
         <button type="button" onClick={auth.cloudAuth.openSignIn}>Sign in</button>
       </div>
     )
@@ -221,5 +222,70 @@ describe('CloudAuthProvider', () => {
     } finally {
       Object.defineProperty(window, 'location', { configurable: true, value: original })
     }
+  })
+
+  describe('whose workspace is open', () => {
+    const LAST = 'hafa-code-last-account-v1'
+    const account = () => screen.getByTestId('account').textContent
+    const say = (overrides: Partial<ClerkSnapshot>) => act(() => bridge.props!.onSnapshot(snapshot(overrides)))
+    const start = async () => {
+      bridge.props = null
+      await renderProvider()
+      await waitFor(() => expect(bridge.props).not.toBeNull())
+    }
+    beforeEach(() => {
+      localStorage.setItem('hafa-code-signed-in-hint-v1', '1')
+      localStorage.setItem(LAST, JSON.stringify({ id: 7, person: 'user_1' }))
+    })
+
+    it('is the last student’s while sign-in is checked and when it can’t be reached, and theirs again after a recovery', async () => {
+      await start()
+      expect(account()).toBe('7')
+      // What Clerk says when its script runs and its server does not answer.
+      say({ unsure: true })
+      await act(async () => {})
+      expect(account()).toBe('7')
+      expect(state()).toBe('unavailable|settled|out|-')
+      expect(localStorage.getItem('hafa-code-signed-in-hint-v1')).toBe('1')
+      expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ id: 7, person: 'user_1' })
+
+      cleanup()
+      await start()
+      say({ isSignedIn: true, userId: 'user_1' })
+      expect(account()).toBe('7')
+      await waitFor(() => expect(state()).toBe('ready|settled|in|learner@example.com'))
+    })
+
+    it('is nobody’s once Clerk says for certain that nobody is signed in', async () => {
+      await start()
+      say({})
+      await waitFor(() => expect(account()).toBe('browser'))
+      expect(localStorage.getItem(LAST)).toBeNull()
+    })
+
+    it('is never the last student’s for someone else, also not before the server says who that is', async () => {
+      let answer!: () => void
+      api.createSession.mockImplementationOnce(() => new Promise((resolve) => {
+        answer = () => resolve({ data: { user: { id: 8, email: 'second@example.com' }, organizations: [] } })
+      }))
+      await start()
+      say({ isSignedIn: true, userId: 'user_2' })
+      await waitFor(() => expect(account()).toBe('browser'))
+      expect(state()).toContain('|out|')
+      await act(async () => answer())
+      expect(account()).toBe('8')
+      expect(state()).toBe('ready|settled|in|second@example.com')
+      expect(JSON.parse(localStorage.getItem(LAST)!)).toEqual({ id: 8, person: 'user_2' })
+    })
+
+    it('gives no token when someone else is signed in than the open workspace belongs to', async () => {
+      await start()
+      say({ isSignedIn: true, userId: 'user_1' })
+      await waitFor(() => expect(state()).toContain('|in|'))
+      await expect(api.tokenGetter!()).resolves.toBe('clerk-token')
+      const { setOpenWorkspace } = await import('../lib/workspaceAccount')
+      setOpenWorkspace({ id: 9, person: 'user_9' })
+      await expect(api.tokenGetter!()).resolves.toBeUndefined()
+    })
   })
 })

@@ -70,6 +70,17 @@ describe('workspace backups', () => {
     expect(parsed.data.preferences).toEqual({ theme: 'dark', colorMode: 'colorblind' })
   })
 
+  it('leaves out checkpoints and exercises of projects that are not on screen', () => {
+    const source = library('java')
+    const hidden = starterProject('ruby')
+    const checkpoint = { id: 'c', title: 'Someone else’s', createdAt: '2026-09-04T00:00:00.000Z', snapshot: { title: hidden.title, kind: hidden.kind, entryPath: hidden.entryPath, files: hidden.files } }
+    saveCheckpointLibrary({ [hidden.id]: [checkpoint] })
+    savePracticeProgress({ completedChallengeIds: [], projectChallenges: { [hidden.id]: 'ruby-loops' } })
+    const { data } = createWorkspaceBackup({ library: source, theme: 'dark', colorMode: 'default' })
+    expect(data.checkpoints).toEqual({})
+    expect(data.practiceProgress.projectChallenges).toEqual({})
+  })
+
   it('rejects project exports and unsupported backup versions', () => {
     expect(() => parseWorkspaceBackup(JSON.stringify(starterProject('ruby')))).toThrow(/not a supported Håfa Code workspace backup/i)
     expect(() => parseWorkspaceBackup(JSON.stringify({ format: 'hafa-code-workspace', version: 2, data: {} }))).toThrow(/not a supported/i)
