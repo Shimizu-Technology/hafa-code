@@ -232,3 +232,49 @@ test('a project made signed out keeps its place when it is first saved after sig
   await write(page, ' still here')
   await expect.poll(async () => (await activeProject(page)).files['main.js']).toBe(`${starter}\n// signed out\n// signed in, still here`)
 })
+
+/** Holds the answer of the next request that changes the project, after Rails has dealt with it. */
+async function holdNextChange(page: Page, address: RegExp) {
+  let release = () => {}
+  let sent = () => {}
+  const released = new Promise<void>((resolve) => { release = resolve })
+  const waiting = new Promise<void>((resolve) => { sent = resolve })
+  let held = false
+  await page.route(address, async (route: Route) => {
+    if (held || route.request().method() !== 'PATCH') return route.fallback()
+    held = true
+    const response = await route.fetch()
+    sent()
+    await released
+    return route.fulfill({ response })
+  })
+  return { waiting, release: () => release() }
+}
+
+for (const action of ['checkpoint', 'archive'] as const) {
+  test(`letters typed while a ${action} is on its way stay, and reach the cloud`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await signIn(page)
+    await newProject(page)
+    const title = `Typed during ${action} ${Date.now()}`
+    await page.getByLabel('Project name').fill(title)
+    await expect(page.getByText('Saved to cloud + local backup')).toBeVisible({ timeout: 15_000 })
+    const change = await holdNextChange(page, action === 'archive' ? /\/projects\/\d+\/archive$/ : /\/projects\/\d+$/)
+    if (action === 'archive') {
+      await page.getByRole('button', { name: 'More project actions' }).click()
+      await page.getByRole('button', { name: 'Archive', exact: true }).click()
+      await page.getByRole('button', { name: 'Archive project' }).click()
+    } else {
+      await page.locator('.checkpoint-menu summary').click()
+      await page.locator('.checkpoint-popover-header button').click()
+    }
+    await change.waiting
+    await startNewLastLine(page)
+    const saved = page.waitForResponse((response) => response.request().method() === 'PATCH' && Boolean(response.request().postData()?.includes('// typed meanwhile')) && response.ok(), { timeout: 15_000 })
+    await page.keyboard.type('// typed meanwhile')
+    change.release()
+    expect((await (await saved).json()).project).toMatchObject({ title })
+    const mine = async () => (JSON.parse(await storedHere(page)) as { projects: Array<{ title: string; files: Array<{ content: string }> }> }).projects.filter((project) => project.title.startsWith(title))
+    await expect.poll(async () => (await mine()).map(({ files }) => files[0].content.includes('// typed meanwhile'))).toEqual([true])
+  })
+}
