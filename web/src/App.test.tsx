@@ -1079,6 +1079,16 @@ describe('App language guide practice projects', () => {
     }
     const unconfirmed = { data: null, error: "We couldn't confirm your email address right now. Try again in a moment.", status: 503, code: 'email_unconfirmed' }
 
+    it('still says that the student joined once the class’s projects have loaded', async () => {
+      let answer!: (result: Awaited<ReturnType<typeof api.getProjects>>) => void
+      vi.mocked(api.getProjects).mockImplementation((organizationId) => organizationId ? new Promise((resolve) => { answer = resolve }) : Promise.resolve({ data: [], error: null }))
+      await openInvitation({ data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null, status: 200 })
+      expect(await screen.findByText('Joined Period 1.')).toBeTruthy()
+      await act(async () => answer({ data: [{ ...inCloud('31', 1, 'Class work'), organizationId: '7' }], error: null }))
+      expect(sidebar()).toContain('Class work')
+      expect(screen.getByText('Joined Period 1.')).toBeTruthy()
+    })
+
     it('says that an email address could not be confirmed, and joins on the next try without a reload', async () => {
       const accept = await openInvitation(unconfirmed, unconfirmed, { data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null, status: 200 })
       const card = screen.getByRole('region', { name: 'Organization invitation' })

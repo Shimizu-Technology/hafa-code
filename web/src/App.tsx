@@ -291,9 +291,10 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   const runStartRef = useRef<{ projectId: string; filesSignature: string } | null>(null)
   const practiceCheckWatchdogRef = useRef<number | null>(null)
   const { isSignedIn, isLoading: authLoading, user, organizations, syncSession, unconfirmed, cloudAuth } = useAuthContext()
-  // A learner who arrived from a project or lesson link keeps that message (and its Start over) over the cloud-load summary.
+  // A learner who arrived from a project or lesson link keeps that message (and its Start over) over the cloud-load summary,
+  // and so does one who has just joined a class.
   const showCloudLoadNotice = useCallback((message: string) => {
-    setNotice((current) => (initial.notice && current === initial.notice ? current : message))
+    setNotice((current) => ((initial.notice && current === initial.notice) || current.startsWith('Joined ') ? current : message))
   }, [initial.notice])
   // Start from storage, not state: another tab may have opened a different lesson link since this one loaded.
   const updateLessonLinks = useCallback((update: (current: LessonLinks) => LessonLinks) => {
