@@ -260,17 +260,17 @@ const NO_ANSWER = { data: null, error: "No answer came back, so we can't tell if
  * Asks for a change to a project, and always answers: whoever waits holds back every other save of it.
  * No answer, or one that cannot be read, says nothing about what the server did.
  */
-async function changeProject(endpoint: string, options: RequestOptions) {
+async function changeProject(endpoint: string, options: RequestOptions, limitMs: number | null = ANSWER_LIMIT_MS) {
   const workspace = openWorkspace()
   const request = new AbortController()
   let timer = 0
   const limit = new Promise<typeof NO_ANSWER>((resolve) => {
-    timer = window.setTimeout(() => {
+    if (limitMs !== null) timer = window.setTimeout(() => {
       // Nobody waits any more, and a late answer still settles that account's stored copy.
       if (openWorkspace() !== workspace) return
       resolve(NO_ANSWER)
       request.abort()
-    }, ANSWER_LIMIT_MS)
+    }, limitMs)
   })
   const answer = async () => {
     const res = await fetchApi<{ project: ApiProject }>(endpoint, { ...options, signal: request.signal })
@@ -504,11 +504,12 @@ export const api = {
 
     return { data: projects, error: null }
   },
+  // Waits as long as it takes. Asked again, a slow server would make a second project.
   createProject: (project: SavedProject) => changeProject('/api/v1/projects', {
     method: 'POST',
     body: JSON.stringify(savedProjectPayload(project)),
     late: settlesLate(project),
-  }),
+  }, null),
   updateProject: (project: SavedProject) => changeProject(`/api/v1/projects/${project.id}`, {
     method: 'PATCH',
     body: JSON.stringify(savedProjectPayload(project)),

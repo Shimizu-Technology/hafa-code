@@ -1361,6 +1361,80 @@ describe('App language guide practice projects', () => {
       expect(saves).toHaveBeenCalledTimes(1)
     }, 15_000)
 
+    describe('a new project, when the server makes it every time but answers late', () => {
+      const ANSWERS_AFTER = 5 * 60_000
+      afterEach(() => { vi.useRealTimers() })
+
+      /** Signed in, with the first save of a new project sent and the student typing on. */
+      async function openWaiting() {
+        const made: SavedProject[] = []
+        vi.useFakeTimers()
+        const later = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+        // The real request, so its own time limits count.
+        vi.mocked(api.createProject).mockRestore()
+        const asked = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+          if (options?.method !== 'POST' || !String(url).endsWith('/api/v1/projects')) return Response.json({ comments: [], unread_count: 0 })
+          const project = JSON.parse(String(options.body)) as { title: string; files: SavedProject['files'] }
+          const id = 50 + made.length
+          made.push({ ...inCloud(String(id), 1, project.title), files: project.files })
+          await new Promise((resolve) => { setTimeout(resolve, ANSWERS_AFTER) })
+          return Response.json({ project: { ...project, id, owner: { id: 1, full_name: 'Student 1' }, lock_version: 0, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' } }, { status: 201 })
+        })
+        const update = vi.mocked(api.updateProject).mockReset().mockImplementation(async (sent) => {
+          const saved = { ...sent, lockVersion: sent.lockVersion! + 1 }
+          made.splice(made.findIndex(({ id }) => id === sent.id), 1, saved)
+          return { data: saved, error: null, status: 200, code: null, conflictProject: null }
+        })
+        become(1)
+        const open = render(<App />)
+        await later(0)
+        const type = (text: string) => act(async () => editorHarness.onChange!(text))
+        await type('# my first program')
+        await later(2_000)
+        expect(made).toHaveLength(1)
+        for (let line = 1; line <= 8; line += 1) {
+          await type(`# my first program, line ${line}`)
+          await later(30_000)
+          expect(screen.queryByText(/Saved to cloud/)).toBeNull()
+        }
+        const texts = (projects: SavedProject[]) => projects.map(({ files }) => files[0].content)
+        const creates = () => asked.mock.calls.filter(([url, options]) => options?.method === 'POST' && String(url).endsWith('/api/v1/projects')).length
+        return { open, later, made: () => texts(made), kept: () => texts(readList(1)!.projects), creates, update }
+      }
+
+      it('is sent once, and what was typed meanwhile follows as a save of it', async () => {
+        const { later, made, kept, creates, update } = await openWaiting()
+        expect([creates(), kept()]).toEqual([1, ['# my first program, line 8']])
+        await later(ANSWERS_AFTER)
+        expect([creates(), update.mock.calls.length]).toEqual([1, 1])
+        expect(made()).toEqual(['# my first program, line 8'])
+        expect(kept()).toEqual(['# my first program, line 8'])
+        expect(screen.getByText(/Saved to cloud/)).toBeTruthy()
+      })
+
+      it('is still in this browser after a reload', async () => {
+        const { open, later, kept } = await openWaiting()
+        act(() => { window.dispatchEvent(new Event('pagehide')) })
+        open.unmount()
+        setOpenWorkspace(null)
+        resetArrivalForTests()
+        render(<App />)
+        await later(0)
+        expect(kept()).toEqual(['# my first program, line 8'])
+        expect(screen.getByLabelText<HTMLTextAreaElement>('Code editor').value).toBe('# my first program, line 8')
+      })
+
+      it('waits here for its owner after a sign-out', async () => {
+        const { open, later, kept } = await openWaiting()
+        become(null)
+        open.rerender(<App />)
+        await later(0)
+        expect(everywhere()).not.toContain('my first program')
+        expect(screen.getByText(/1 project has changes that are only on this computer/)).toBeTruthy()
+        expect(kept()).toEqual(['# my first program, line 8'])
+      })
+    })
+
     describe('typing while the account is asked to do something with the project', () => {
       type SaveResult = Awaited<ReturnType<typeof api.updateProject>>
 

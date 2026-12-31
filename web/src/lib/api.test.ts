@@ -236,7 +236,21 @@ describe('a request that changes a project', () => {
     expect(await api.updateProject({ ...createProject('python'), id: '7' })).toMatchObject({ data: null, error: expect.any(String), conflictProject: null })
   })
 
-  it.each(asks())('gives up on %s after a minute without an answer, and does not call it unsaved', async (_name, ask) => {
+  it('waits for a new project as long as it takes, because asking twice would make two', async () => {
+    vi.useFakeTimers()
+    try {
+      const request = vi.spyOn(globalThis, 'fetch').mockReset().mockImplementation(() => new Promise(() => {}))
+      const answered = vi.fn()
+      void api.createProject(createProject('python')).then(answered)
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(answered).not.toHaveBeenCalled()
+      expect(request).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(asks().slice(1))('gives up on %s after a minute without an answer, and does not call it unsaved', async (_name, ask) => {
     vi.useFakeTimers()
     try {
       let signal: AbortSignal | null | undefined
