@@ -10,27 +10,54 @@ function unpack(value: unknown): unknown {
   return value
 }
 
-/** Turns analytics on for this page and keeps what it would have sent. Nothing leaves the computer. */
-async function collectAnalytics(page: Page) {
+/** Every feature that can be switched on from PostHog's side is on, so only our own code can keep it off. */
+const EVERYTHING_ON = {
+  supportedCompression: ['gzip-js'],
+  autocapture_opt_out: false,
+  autocaptureExceptions: true,
+  captureDeadClicks: true,
+  capturePerformance: { network_timing: true, web_vitals: true },
+  conversations: { enabled: true, widgetEnabled: true, token: 'e2e' },
+  hasFeatureFlags: true,
+  heatmaps: true,
+  logs: { captureConsoleLogs: true },
+  productTours: true,
+  sessionRecording: {
+    endpoint: '/s/',
+    recorderVersion: 'v2',
+    consoleLogRecordingEnabled: true,
+    canvasRecording: { enabled: true, fps: 4, quality: '0.4' },
+    masking: { maskAllInputs: false, maskTextSelector: '.nothing' },
+    networkPayloadCapture: { recordBody: true, recordHeaders: true, capturePerformance: { network_timing: true, web_vitals: true } },
+    scriptConfig: { script: 'posthog-recorder' },
+  },
+  surveys: true,
+}
+/** Page views, clicks and recordings. */
+const ALLOWED_EVENTS = ['$autocapture', '$pageleave', '$pageview', '$snapshot']
+
+/** Turns analytics on for this page and keeps all it asks for and would have sent. Nothing leaves the computer. */
+async function collectAnalytics(page: Page, recordings = true) {
   const sent: unknown[] = []
   await page.route('**/src/lib/analytics.ts*', async (route) => {
     const response = await route.fetch()
     const code = await response.text()
     const withKey = code.replace('import.meta.env = {', 'import.meta.env = {"VITE_PUBLIC_POSTHOG_KEY":"phc_e2e","VITE_ENABLE_ANALYTICS_IN_DEV":"true",')
     expect(withKey).not.toBe(code)
-    await route.fulfill({ response, body: withKey })
+    const body = recordings ? withKey : withKey.replace('RECORD_SESSIONS = true', 'RECORD_SESSIONS = false')
+    expect(body).toContain(`RECORD_SESSIONS = ${recordings}`)
+    await route.fulfill({ response, body })
   })
   await page.route('https://*.posthog.com/**', async (route) => {
     const request = route.request()
     const url = new URL(request.url())
     const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' }
+    sent.push(decodeURIComponent(request.url()))
     const script = /^\/static\/(?:[\d.]+\/)?([\w-]+\.js)$/.exec(url.pathname)?.[1]
     if (script) return route.fulfill({ headers, contentType: 'text/javascript', body: readFileSync(`node_modules/posthog-js/dist/${script}`) })
     if (url.pathname.startsWith('/array/')) {
-      const sessionRecording = { endpoint: '/s/', recorderVersion: 'v2', consoleLogRecordingEnabled: true, scriptConfig: { script: 'posthog-recorder' } }
-      const config = { supportedCompression: ['gzip-js'], autocapture_opt_out: false, capturePerformance: { network_timing: true }, hasFeatureFlags: false, sessionRecording }
       if (url.pathname.endsWith('.js')) return route.fulfill({ status: 404, headers, body: '' })
-      return route.fulfill({ headers, json: config })
+      return route.fulfill({ headers, json: EVERYTHING_ON })
     }
     const body = request.postDataBuffer()
     if (body?.length) {
@@ -42,6 +69,15 @@ async function collectAnalytics(page: Page) {
   return sent
 }
 
+function expectOnlyAllowed(sent: unknown[], texts: string[], paths: RegExp, allowed = ALLOWED_EVENTS) {
+  const all = JSON.stringify(sent)
+  const requests = sent.filter((item) => typeof item === 'string').map((url) => new URL(url).pathname)
+  expect.soft([...new Set(requests)].filter((path) => !paths.test(path)), 'other requests').toEqual([])
+  const events = [...all.matchAll(/"event":"([^"]+)"/g)].map(([, name]) => name)
+  expect.soft([...new Set(events)].filter((name) => !allowed.includes(name)), 'other events').toEqual([])
+  for (const text of [...texts, '$el_text', 'attr__']) expect.soft(all.includes(text), text).toBe(false)
+}
+
 /**
  * Adds a mark to the page and waits until it has been sent, so everything before it was recorded as well.
  * Then looks for each text in all of it.
@@ -50,8 +86,7 @@ async function expectNoneSent(page: Page, sent: unknown[], texts: string[]) {
   await page.evaluate(() => { document.body.append(Object.assign(document.createElement('i'), { className: 'end-of-test' })) })
   await expect.poll(() => JSON.stringify(sent).includes('"class":"end-of-test"'), { timeout: 20_000 }).toBe(true)
   await expect.poll(() => JSON.stringify(sent).includes('"$autocapture"'), { timeout: 20_000 }).toBe(true)
-  const all = JSON.stringify(sent)
-  for (const text of [...texts, '$el_text', '"attr__aria-label"', '"attr__title"']) expect.soft(all.includes(text), text).toBe(false)
+  expectOnlyAllowed(sent, texts, /^\/(e|i\/v0\/e|s)\/$|^\/array\/phc_e2e\/config$|\/(logs|posthog-recorder)\.js$/)
 }
 
 test.skip(({ browserName }) => browserName !== 'chromium', 'Reads what the analytics library sends, which is the same in every browser.')
@@ -94,4 +129,52 @@ test('a visitor’s own program and preview stay out of analytics', async ({ pag
   await expect(page.locator('.monaco-editor .view-lines')).toContainText('my-own-words')
   await expect(page.locator('iframe[title="Web preview"]')).toHaveCount(1)
   await expectNoneSent(page, sent, ['my-own-words', 'private boat'])
+})
+
+/** The library holds some events for a few seconds and sends the rest when the page goes away. */
+async function openPage(page: Page, sent: unknown[], address: string) {
+  const before = sent.length
+  await page.goto(address)
+  await expect.poll(() => JSON.stringify(sent.slice(before)).includes('"$pageview"'), { timeout: 20_000 }).toBe(true)
+}
+
+test('a download and a class export keep their file names out of analytics', async ({ page }) => {
+  const sent = await collectAnalytics(page)
+  await openPage(page, sent, '/?e2e_user=teacher')
+  await page.getByLabel('Project name').fill('Harbor of Secrets')
+  await page.getByRole('button', { name: 'More project actions' }).click()
+  let download = page.waitForEvent('download')
+  await page.getByRole('group', { name: 'Project actions' }).getByRole('button', { name: /^(Download|Export)/ }).click()
+  expect((await download).suggestedFilename()).toContain('harbor-of-secrets')
+
+  await page.getByRole('button', { name: 'Workspace and display settings' }).click()
+  await page.getByLabel('Switch workspace').selectOption('92001')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Classroom' }).click()
+  await page.getByRole('tab', { name: 'Settings' }).click()
+  download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Export classroom' }).click()
+  expect((await download).suggestedFilename()).toContain('fdms-web')
+
+  await expectNoneSent(page, sent, ['arbor', 'ecrets', 'fdms', 'FDMS', '-export.json', 'download="'])
+})
+
+test('the codes in invitation, share and project links stay out of analytics', async ({ page }) => {
+  test.slow()
+  const sent = await collectAnalytics(page)
+  for (const address of ['/#invite=private-code-1', '/?invite=private-code-2', '/#share=private-code-3', '/?share=private-code-4&lang=ruby', '/#project=private-code-5', '/?project=private-code-6', '/?email=private-code-7@example.test&anything=private-code-8']) {
+    await openPage(page, sent, address)
+    await page.evaluate(() => { document.querySelector('button')!.click(); console.warn('private-code in the console') })
+  }
+  // Console lines wait three seconds before they go.
+  await page.waitForTimeout(4_000)
+  await expectNoneSent(page, sent, ['private-code'])
+})
+
+test('with recordings off, only page views and clicks are sent, and no settings are fetched', async ({ page }) => {
+  const sent = await collectAnalytics(page, false)
+  await openPage(page, sent, '/?e2e_user=teacher#invite=private-code')
+  await page.getByRole('button', { name: 'Workspace and display settings' }).click()
+  await expect.poll(() => JSON.stringify(sent).includes('"$autocapture"'), { timeout: 20_000 }).toBe(true)
+  expectOnlyAllowed(sent, ['private-code', 'e2e_user', 'settings'], /^\/(e|i\/v0\/e)\/$/, ['$autocapture', '$pageleave', '$pageview'])
 })
