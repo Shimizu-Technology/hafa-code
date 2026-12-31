@@ -24,6 +24,7 @@ import {
   lessonLinksForProjects,
   loadLessonLinks,
   normalizeLessonLinks,
+  replaceLessonProjectId,
   resetLessonLinksCache,
   type LessonLinks,
 } from './lessonLinks'
@@ -176,6 +177,26 @@ export function parseWorkspaceBackup(raw: string, account: number | null = null)
 }
 
 /**
+ * Work that was saved to the account since the backup has a number there now. A project with the same text takes that
+ * number, with its checkpoints, exercise and lesson, so that it comes back only once.
+ */
+export function withAccountNumbers(data: WorkspaceBackup['data'], current: ProjectLibrary, removals: Removals): WorkspaceBackup['data'] {
+  const here = new Map(current.projects.map((project) => [project.id, project]))
+  const saved = new Map(data.library.projects.flatMap((project) => {
+    const inAccount = here.has(project.id) ? undefined : here.get(removals[project.id]?.movedTo ?? '')
+    return inAccount && inAccount.title === project.title && sameProjectContent(inAccount, project) ? [[project.id, inAccount]] : []
+  }))
+  const idNow = (id: string) => saved.get(id)?.id ?? id
+  return {
+    ...data,
+    library: normalizeProjectLibrary({ activeProjectId: idNow(data.library.activeProjectId), projects: data.library.projects.map((project) => saved.get(project.id) ?? project) })!,
+    checkpoints: Object.entries(data.checkpoints).reduce<CheckpointLibrary>((all, [id, checkpoints]) => mergeCheckpointLibraries(all, { [idNow(id)]: checkpoints }), {}),
+    practiceProgress: { ...data.practiceProgress, projectChallenges: Object.fromEntries(Object.entries(data.practiceProgress.projectChallenges).map(([id, challenge]) => [idNow(id), challenge])) },
+    lessonLinks: [...saved].reduce((links, [id, project]) => replaceLessonProjectId(links, id, project.id), data.lessonLinks),
+  }
+}
+
+/**
  * Projects from a backup replace the ones that are here. A project that differs from what is here now, was
  * deleted, or is in storage without being shown (`stored`) gets a new time of change: other tabs know the old
  * version and would not take it for news.
@@ -190,16 +211,11 @@ export function mergeWorkspaceLibraries(current: ProjectLibrary, imported: Proje
   }
   const currentById = new Map(current.projects.map((project) => [project.id, project]))
   const storedById = new Map(stored.projects.map((project) => [project.id, project]))
-  // Work saved to the account since has a number there now. The same text comes back only once.
-  const inAccount = new Map(imported.projects.flatMap((project) => {
-    const saved = currentById.has(project.id) ? undefined : currentById.get(removals[project.id]?.movedTo ?? '')
-    return saved && saved.title === project.title && sameProjectContent(saved, project) ? [[project.id, saved.id]] : []
-  }))
   const importedIds = new Set(imported.projects.map((project) => project.id))
   return {
-    activeProjectId: inAccount.get(imported.activeProjectId) ?? imported.activeProjectId,
+    activeProjectId: imported.activeProjectId,
     projects: [
-      ...imported.projects.filter(({ id }) => !inAccount.has(id)).map(restore),
+      ...imported.projects.map(restore),
       ...current.projects.filter((project) => !importedIds.has(project.id)),
     ],
   }
