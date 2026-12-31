@@ -1,6 +1,7 @@
 import { tabToNextControl } from './keyboard'
 import { expect, test, type Page } from '@playwright/test'
 import { buildStarterLink } from '../src/lib/starterLinks'
+import { addToAccount, storedHere } from './workspace'
 
 const LESSON_URL = 'https://learn.codeschoolofguam.com/lessons/42'
 const STARTER = 'items = [12, 8, 15]\nprint("Total:", sum(items))\n'
@@ -95,13 +96,13 @@ test('a signed-in learner keeps the lesson bar after the project syncs and reloa
   await openLesson(page, '&e2e_user=student')
   expect((await session).status()).toBe(200)
   await expect(page.getByText('Classroom test session')).toBeVisible()
+  // The lesson was opened before this browser knew any account, so it asks whose it is.
+  await addToAccount(page)
+  await expect(page.getByLabel('Project name')).toHaveValue('Expense summary project')
   expect(await page.evaluate(() => window.__HAFA_E2E_EDITOR__?.setValue('print("synced work")\n'))).toBe(true)
   await expect(page.getByText('Saved to cloud + local backup')).toBeVisible({ timeout: 15_000 })
-  await expect.poll(() => page.evaluate(() => {
-    const library = JSON.parse(localStorage.getItem('hafa-code-projects-v2') ?? '{}')
-    return /^\d+$/.test(library.activeProjectId ?? '')
-  })).toBe(true)
-  const links = await page.evaluate(() => JSON.parse(localStorage.getItem('hafa-code-lesson-links-v1') ?? '{}'))
+  await expect.poll(async () => (JSON.parse(await storedHere(page)) as { activeProjectId: string }).activeProjectId).toMatch(/^\d+$/)
+  const links = JSON.parse(await storedHere(page, 'hafa-code-lesson-links-v1')) as { projects: Record<string, unknown> }
   expect(Object.keys(links.projects).every((id) => /^\d+$/.test(id))).toBe(true)
 
   await page.goto('/?e2e_user=student')

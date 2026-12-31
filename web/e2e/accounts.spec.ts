@@ -31,6 +31,7 @@ for (const outage of ['script', 'server'] as ClerkOutage[]) {
     const signIn = page.locator('.app-bar').getByRole('button', { name: /^(Reload to sign|Sign) in$/ })
     await expect(signIn).toBeVisible({ timeout: 30_000 })
     await expect(page.getByText('Autosaved locally').first()).toBeVisible()
+    await expect(page.getByText("We can't check who's signed in. This is the work of the last person signed in here.")).toBeVisible()
 
     await setOutage(page, null)
     await signIn.click()

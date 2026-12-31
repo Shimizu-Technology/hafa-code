@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
-import { openWorkspaceFromFrontPage } from './workspace'
+import { addToAccount, openWorkspaceFromFrontPage, storedHere } from './workspace'
 
 /**
  * A new project gets its cloud ID when it first saves. The learner is usually typing at that
@@ -40,12 +40,10 @@ async function signIn(page: Page) {
 }
 
 /** The active project as this browser saved it. */
-function activeProject(page: Page) {
-  return page.evaluate(() => {
-    const library = JSON.parse(localStorage.getItem('hafa-code-projects-v2')!) as { activeProjectId: string; projects: Array<{ id: string; files: Array<{ path: string; content: string }> }> }
-    const project = library.projects.find(({ id }) => id === library.activeProjectId)!
-    return { id: project.id, files: Object.fromEntries(project.files.map(({ path, content }) => [path, content])) }
-  })
+async function activeProject(page: Page) {
+  const library = JSON.parse(await storedHere(page)) as { activeProjectId: string; projects: Array<{ id: string; files: Array<{ path: string; content: string }> }> }
+  const project = library.projects.find(({ id }) => id === library.activeProjectId)!
+  return { id: project.id, files: Object.fromEntries(project.files.map(({ path, content }) => [path, content])) as Record<string, string> }
 }
 
 async function newProject(page: Page, label = 'JS') {
@@ -224,6 +222,7 @@ test('a project made signed out keeps its place when it is first saved after sig
   await expect.poll(async () => (await activeProject(page)).files['main.js']).toBe(`${starter}\n// signed out`)
 
   await signIn(page)
+  await addToAccount(page)
   await expect(page.locator('.monaco-editor .view-lines')).toContainText('signed out')
   await save.waiting
   await startNewLastLine(page)

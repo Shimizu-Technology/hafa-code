@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
 import { buildStarterLink } from '../src/lib/starterLinks'
-import { openWorkspaceFromFrontPage } from './workspace'
+import { openWorkspaceFromFrontPage, storedHere } from './workspace'
 
 /**
  * Many learners are on slow laptops. There the page can fall behind the keyboard, and the editor
@@ -47,11 +47,9 @@ async function shortcutFast(page: Page, held: string[], key: string, times: numb
 
 const editorText = (page: Page) => page.evaluate(() => window.__HAFA_E2E_EDITOR__?.getValue())
 
-function savedProject(page: Page) {
-  return page.evaluate(() => {
-    const library = JSON.parse(localStorage.getItem('hafa-code-projects-v2')!) as { activeProjectId: string; projects: Array<{ id: string; files: Array<{ path: string; content: string }> }> }
-    return library.projects.find(({ id }) => id === library.activeProjectId)!
-  })
+async function savedProject(page: Page) {
+  const library = JSON.parse(await storedHere(page)) as { activeProjectId: string; projects: Array<{ id: string; files: Array<{ path: string; content: string }> }> }
+  return library.projects.find(({ id }) => id === library.activeProjectId)!
 }
 
 async function savedText(page: Page) {
