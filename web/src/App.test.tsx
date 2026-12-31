@@ -1066,6 +1066,45 @@ describe('App language guide practice projects', () => {
       await waitFor(() => expect(accept).toHaveBeenCalledWith('token'))
     })
 
+    const openInvitation = async (...answers: Array<Awaited<ReturnType<typeof api.acceptInvitation>>>) => {
+      const invitation = { id: 5, role: 'student' as const, organization: { id: 7, name: 'Period 1', slug: 'period-1' }, token: 'token', expires_at: '2027-02-01T00:00:00Z' }
+      window.history.replaceState(null, '', '/#invite=token')
+      vi.spyOn(api, 'getInvitation').mockResolvedValue({ data: invitation as unknown as Awaited<ReturnType<typeof api.getInvitation>>['data'], error: null })
+      const accept = vi.spyOn(api, 'acceptInvitation')
+      answers.forEach((answer) => accept.mockResolvedValueOnce(answer))
+      become(1)
+      render(<App />)
+      await act(async () => {})
+      return accept
+    }
+    const unconfirmed = { data: null, error: "We couldn't confirm your email address right now. Try again in a moment.", status: 503 }
+
+    it('says that an email address could not be confirmed, and joins on the next try without a reload', async () => {
+      const accept = await openInvitation(unconfirmed, unconfirmed, { data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null })
+      const card = screen.getByRole('region', { name: 'Organization invitation' })
+      expect(within(card).getByRole('alert').textContent).toBe(unconfirmed.error)
+      // It waits for the student, and stays when it fails again.
+      expect(accept).toHaveBeenCalledTimes(1)
+      const user = userEvent.setup()
+      await user.click(within(card).getByRole('button', { name: 'Try again' }))
+      expect(within(card).getByRole('alert').textContent).toBe(unconfirmed.error)
+      await user.click(within(card).getByRole('button', { name: 'Try again' }))
+      expect(await screen.findByText('Joined Period 1.')).toBeTruthy()
+      expect(accept).toHaveBeenCalledTimes(3)
+      expect(screen.queryByRole('region', { name: 'Organization invitation' })).toBeNull()
+      expect(window.location.hash).toBe('')
+    })
+
+    it('closes an invitation that is for someone else, and says so', async () => {
+      let refuse!: (answer: Awaited<ReturnType<typeof api.acceptInvitation>>) => void
+      vi.spyOn(api, 'acceptInvitation').mockReturnValueOnce(new Promise((resolve) => { refuse = resolve }))
+      const accept = await openInvitation()
+      await act(async () => refuse({ data: null, error: 'This invitation is for a different account.', status: 403 }))
+      expect(await screen.findByText(/This invitation is for a different account\./)).toBeTruthy()
+      expect(screen.queryByRole('region', { name: 'Organization invitation' })).toBeNull()
+      expect(accept).toHaveBeenCalledTimes(1)
+    })
+
     it('gives a backup that was still being read to nobody else', async () => {
       const own = inCloud('21', 2, 'Page')
       localStorage.setItem(`${STORAGE_KEY}:2`, JSON.stringify({ activeProjectId: '21', projects: [own], confirmed: { 21: fingerprint(own) } }))

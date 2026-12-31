@@ -85,8 +85,32 @@ class SignInTest < ActionDispatch::IntegrationTest
     assert_predicate stored.reload, :student?
 
     post "/api/v1/invitations/#{invitation.token}/accept", headers: headers_for(stored.clerk_id)
-    assert_response :forbidden
+    assert_response :service_unavailable
+    assert_equal "We couldn't confirm your email address right now. Try again in a moment.", response.parsed_body["error"]
     assert_nil invitation.reload.accepted_at
+  end
+
+  test "an invitation can be accepted once Clerk answers again" do
+    student = create_user("invited@example.test")
+    invitation = invite(student.email)
+
+    post "/api/v1/invitations/#{invitation.token}/accept", headers: headers_for(student.clerk_id)
+    assert_response :service_unavailable
+
+    record(student.clerk_id, [ [ student.email, "verified", :primary ] ])
+    post "/api/v1/invitations/#{invitation.token}/accept", headers: headers_for(student.clerk_id)
+    assert_response :success
+    assert_not_nil invitation.reload.accepted_at
+  end
+
+  test "a verified address that was not invited hears that the invitation is for someone else" do
+    student = create_user("student@example.test")
+    invitation = invite("invited@example.test")
+    record(student.clerk_id, [ [ student.email, "verified", :primary ] ])
+
+    post "/api/v1/invitations/#{invitation.token}/accept", headers: headers_for(student.clerk_id)
+    assert_response :forbidden
+    assert_equal "This invitation is for a different account.", response.parsed_body["error"]
   end
 
   test "a known sign-in keeps its account, email and role when Clerk's record can't be read" do

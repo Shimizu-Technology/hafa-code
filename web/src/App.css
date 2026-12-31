@@ -2574,6 +2574,8 @@ textarea {
   padding: var(--space-4);
 }
 
+.invite-accept-panel > button { min-height: 44px; }
+
 .invite-auth-mode .invite-accept-panel-focused {
   position: relative;
   flex-direction: column;

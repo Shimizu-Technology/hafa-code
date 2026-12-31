@@ -7,6 +7,7 @@ import {
   Download,
   Loader2,
   Search,
+  RotateCcw,
   Send,
   ShieldCheck,
   Trash2,
@@ -224,6 +225,8 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   const [pendingInvitationToken, setPendingInvitationToken] = useState(() => readHashParam('invite'))
   const [pendingInvitation, setPendingInvitation] = useState<CloudOrgInvitation | null>(null)
   const [invitationAccepting, setInvitationAccepting] = useState(false)
+  /** The server could not answer just now, so the student may try again. */
+  const [invitationError, setInvitationError] = useState('')
   const [instructorPanelOpen, setInstructorPanelOpen] = useState(false)
   const [reviewProject, setReviewProject] = useState<SavedProject | null>(null)
   const [orgCreateOpen, setOrgCreateOpen] = useState(false)
@@ -915,13 +918,12 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     })
   }, [pendingInvitationToken])
 
-  useEffect(() => {
-    if (!pendingInvitationToken || !isSignedIn || invitationAccepting) return
-    if (acceptingInvitationTokenRef.current === pendingInvitationToken) return
+  const acceptInvitation = useCallback((token: string) => {
+    if (acceptingInvitationTokenRef.current === token) return
 
-    acceptingInvitationTokenRef.current = pendingInvitationToken
+    acceptingInvitationTokenRef.current = token
     queueMicrotask(() => setInvitationAccepting(true))
-    api.acceptInvitation(pendingInvitationToken).then(async (res) => {
+    api.acceptInvitation(token).then(async (res) => {
       if (res.data) {
         await syncSession()
         setActiveOrganizationId(String(res.data.id))
@@ -929,6 +931,8 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
         setPendingInvitation(null)
         clearHashParam('invite')
         setNotice(`Joined ${res.data.name}.`)
+      } else if (res.status === 503) {
+        setInvitationError(res.error || 'Try again in a moment.')
       } else {
         setNotice(`Could not accept invitation: ${res.error || 'unknown error'}`)
         setPendingInvitationToken(null)
@@ -937,7 +941,11 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       acceptingInvitationTokenRef.current = null
       setInvitationAccepting(false)
     })
-  }, [invitationAccepting, isSignedIn, pendingInvitationToken, syncSession])
+  }, [syncSession])
+
+  useEffect(() => {
+    if (pendingInvitationToken && isSignedIn && !invitationAccepting && !invitationError) acceptInvitation(pendingInvitationToken)
+  }, [acceptInvitation, invitationAccepting, invitationError, isSignedIn, pendingInvitationToken])
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -2400,9 +2408,9 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
           <div>
             <p className="eyebrow">Invitation</p>
             <h2>{pendingInvitation.organization?.name || 'Organization'} invited you as {pendingInvitation.role === 'instructor' ? 'an instructor' : 'a student'}</h2>
-            <p className="helper-text">
+            <p className="helper-text" role={invitationError ? 'alert' : undefined}>
               {isSignedIn
-                ? invitationAccepting ? 'Accepting your invitation...' : `Signed in as ${user?.email || 'your account'}.`
+                ? invitationError || (invitationAccepting ? 'Accepting your invitation...' : `Signed in as ${user?.email || 'your account'}.`)
                 : 'Sign in or create your account with the invited email, then this invitation will be accepted here.'}
             </p>
           </div>
@@ -2412,7 +2420,11 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
               <button className="primary" type="button" onClick={cloudAuth.openSignUp}><UserPlus size={16} aria-hidden="true" /> Create account</button>
             </div>
           )}
-          {isSignedIn && invitationAccepting && <Loader2 className="spin" size={20} />}
+          {isSignedIn && invitationError ? (
+            <button className="primary" type="button" aria-disabled={invitationAccepting} onClick={() => acceptInvitation(pendingInvitationToken)}>
+              {invitationAccepting ? <Loader2 className="spin" size={16} aria-hidden="true" /> : <RotateCcw size={16} aria-hidden="true" />} Try again
+            </button>
+          ) : isSignedIn && invitationAccepting && <Loader2 className="spin" size={20} />}
         </section>
       )}
 
