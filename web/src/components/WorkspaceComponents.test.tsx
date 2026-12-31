@@ -274,6 +274,7 @@ describe('workspace presentation components', () => {
     const { rerender } = render(
       <AppBar
         canEditProject
+        projectKey="p"
         guideLabel="Web guide"
         projectTitle={project.title}
         saveLabel="Autosaved locally"

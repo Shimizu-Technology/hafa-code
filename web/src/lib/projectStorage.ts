@@ -1,4 +1,5 @@
 import { COMPRESSED_PAYLOAD_PREFIX, decodeCompressedPayload, encodeBase64Url } from './starterLinks'
+import { isRemoved, readRemovals } from './removedProjects'
 import { defaultEntryPath, inferFileLanguage, isProjectFileLanguage, isProjectKind, starterProject, type ProjectCheckpoint, type ProjectKind, type ProjectSnapshot, type ProjectVisibility, type SavedProject } from './codeRunner'
 
 export const PROJECT_LIBRARY_STORAGE_KEY = 'hafa-code-projects-v2'
@@ -136,10 +137,17 @@ export function loadProjectLibrary(starterKind: ProjectKind = DEFAULT_STARTER_KI
   return loadProjectLibraryWithStatus(starterKind).library
 }
 
+/** A tab on an older version of the site can write a deleted project back. */
+function withoutRemoved(library: ProjectLibrary | null): ProjectLibrary | null {
+  const removals = readRemovals()
+  const projects = library?.projects.filter((project) => !isRemoved(project, removals))
+  return library && projects?.length !== library.projects.length ? normalizeProjectLibrary({ ...library, projects: projects ?? [] }) : library
+}
+
 /** What storage holds now, or no projects when it holds none or cannot be read. */
 export function readStoredLibrary(): ProjectLibrary {
   const read = safeStorageValue(PROJECT_LIBRARY_STORAGE_KEY)
-  return (read.ok && normalizeProjectLibrary(safeParse<ProjectLibrary>(read.value))) || { activeProjectId: '', projects: [] }
+  return (read.ok && withoutRemoved(normalizeProjectLibrary(safeParse<ProjectLibrary>(read.value)))) || { activeProjectId: '', projects: [] }
 }
 
 /** `isNew` means this browser had no saved projects, so the library holds only a fresh starter. */
@@ -147,7 +155,7 @@ export function loadProjectLibraryWithStatus(starterKind: ProjectKind = DEFAULT_
   const currentRead = safeStorageValue(PROJECT_LIBRARY_STORAGE_KEY)
   if (!currentRead.ok) return { library: starterProjectLibrary(starterKind), isNew: true }
 
-  const current = normalizeProjectLibrary(safeParse<ProjectLibrary>(currentRead.value))
+  const current = withoutRemoved(normalizeProjectLibrary(safeParse<ProjectLibrary>(currentRead.value)))
   if (current) return { library: current, isNew: false }
 
   const legacyRead = safeStorageValue(LEGACY_STORAGE_KEY)
@@ -164,36 +172,6 @@ export function loadProjectLibraryWithStatus(starterKind: ProjectKind = DEFAULT_
   const library = starterProjectLibrary(starterKind)
   saveProjectLibrary(library)
   return { library, isNew: true }
-}
-
-/**
- * This tab's library plus what other tabs have saved since it was loaded. The newer copy of a project
- * wins, unless this tab's changes never reached storage and another tab changed the project too: then
- * both stay, this tab's as a conflict copy. `saved` is what this tab last read or wrote; `copies` says
- * which project became which copy.
- */
-export function withStoredProjects(library: ProjectLibrary, saved: ProjectLibrary): { library: ProjectLibrary; copies: ReadonlyMap<string, string> } {
-  const copies = new Map<string, string>()
-  const others = new Map(readStoredLibrary().projects.map((project) => [project.id, project]))
-  let changed = false
-  const projects = library.projects.flatMap((project) => {
-    const other = others.get(project.id)
-    others.delete(project.id)
-    const savedAt = saved.projects.find(({ id }) => id === project.id)?.updatedAt
-    if (!other || other.updatedAt === project.updatedAt || other.updatedAt === savedAt) return project
-    const same = other.title === project.title && sameProjectContent(other, project)
-    if (project.updatedAt === savedAt || same) {
-      if (Date.parse(other.updatedAt) <= Date.parse(project.updatedAt)) return project
-      changed = true
-      return other
-    }
-    changed = true
-    const copy = createConflictCopy(project)
-    copies.set(project.id, copy.id)
-    return [copy, other]
-  })
-  if (!changed && others.size === 0) return { library, copies }
-  return { library: { activeProjectId: copies.get(library.activeProjectId) ?? library.activeProjectId, projects: [...others.values(), ...projects] }, copies }
 }
 
 function starterProjectLibrary(kind: ProjectKind = DEFAULT_STARTER_KIND): ProjectLibrary {

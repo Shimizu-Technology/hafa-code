@@ -4,15 +4,19 @@ import {
   type ColorModePreference,
   type ThemePreference,
 } from '../hooks/usePreferences'
+import { isCloudProjectId } from './cloudProjectId'
 import {
   CHECKPOINT_STORAGE_KEY,
   loadCheckpointLibrary,
   normalizeCheckpointLibrary,
   normalizeProjectLibrary,
   PROJECT_LIBRARY_STORAGE_KEY,
+  sameProjectContent,
   type CheckpointLibrary,
   type ProjectLibrary,
 } from './projectStorage'
+import type { SavedProject } from './projectTypes'
+import type { Removals } from './removedProjects'
 import {
   LESSON_LINKS_STORAGE_KEY,
   emptyLessonLinks,
@@ -145,13 +149,26 @@ export function parseWorkspaceBackup(raw: string): WorkspaceBackup {
   }
 }
 
-export function mergeWorkspaceLibraries(current: ProjectLibrary, imported: ProjectLibrary): ProjectLibrary {
+/**
+ * Projects from a backup replace the ones that are here. A project that differs from what is here now, was
+ * deleted, or is in storage without being shown (`stored`) gets a new time of change: other tabs know the old
+ * version and would not take it for news.
+ */
+export function mergeWorkspaceLibraries(current: ProjectLibrary, imported: ProjectLibrary, removals: Removals = {}, stored: ProjectLibrary = current): ProjectLibrary {
+  const restore = (project: SavedProject): SavedProject => {
+    const here = currentById.get(project.id)
+    if (isCloudProjectId(project.id)) return here ?? project
+    if (here && sameProjectContent(here, project) && here.title === project.title && here.archivedAt === project.archivedAt && here.visibility === project.visibility) return here
+    const before = [(here ?? storedById.get(project.id))?.updatedAt, removals[project.id]?.version].map((at) => Date.parse(at ?? '')).filter(Number.isFinite)
+    return before.length === 0 ? project : { ...project, updatedAt: new Date(Math.max(Date.now(), ...before.map((at) => at + 1))).toISOString() }
+  }
   const currentById = new Map(current.projects.map((project) => [project.id, project]))
+  const storedById = new Map(stored.projects.map((project) => [project.id, project]))
   const importedIds = new Set(imported.projects.map((project) => project.id))
   return {
     activeProjectId: imported.activeProjectId,
     projects: [
-      ...imported.projects.map((project) => /^\d+$/.test(project.id) ? currentById.get(project.id) ?? project : project),
+      ...imported.projects.map(restore),
       ...current.projects.filter((project) => !importedIds.has(project.id)),
     ],
   }

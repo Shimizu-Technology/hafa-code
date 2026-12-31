@@ -26,19 +26,16 @@ const desktop = browserName === 'webkit' ? devices['Desktop Safari'] : {
   channel: process.env.CI ? undefined : 'chromium',
 }
 
-// These files use anonymous browser-local state only. Keep all tests that use
-// seeded classroom personas together on one worker: they mutate shared records.
-const anonymousFiles = /(?:learner-polish|pilot-readiness|rust-lab)\.spec\.ts/
 // Tests that need the production build and its service worker.
-const productionFiles = /(?:browser-back|deferred-sign-in|java-download)\.spec\.ts/
-const parallelCI = Boolean(process.env.CI) && browserName === 'chromium' && !process.env.E2E_SERIAL_CI
+const productionFiles = /(?:browser-back|deferred-sign-in|java-download|shared-computer)\.spec\.ts/
 
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
-  workers: parallelCI ? 2 : 1,
+  // The classroom tests change shared records. CI runs parts of the list side by side, each with its own database.
+  workers: 1,
   reporter: process.env.CI ? [['line'], ['html', { open: 'never' }]] : 'line',
   use: {
     // Exercise settled accessible states without CPU-dependent transition frames.
@@ -51,19 +48,11 @@ export default defineConfig({
   projects: [
     {
       name: browserName,
-      workers: 1,
-      testIgnore: parallelCI ? [anonymousFiles, productionFiles] : browserName === 'webkit' ? /(?:browser-back|deferred-sign-in|java-download|rust-lab)\.spec\.ts/ : productionFiles,
+      testIgnore: browserName === 'webkit' ? /(?:browser-back|deferred-sign-in|java-download|rust-lab|shared-computer)\.spec\.ts/ : productionFiles,
       use: { ...desktop },
     },
-    ...(parallelCI ? [{
-      name: 'chromium-anonymous',
-      testMatch: anonymousFiles,
-      use: { ...desktop },
-    }] : []),
     {
       name: `${browserName}-clerk-build`,
-      // The returning-user case also uses a seeded classroom persona.
-      dependencies: parallelCI ? ['chromium'] : [],
       testMatch: productionFiles,
       // The small headless browser CI uses elsewhere never brings a page back from memory.
       use: { ...desktop, ...(browserName === 'chromium' ? { channel: 'chromium' } : {}), baseURL: clerkWebUrl },

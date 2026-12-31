@@ -225,6 +225,14 @@ function injectConsoleBridge(html: string, hasDocumentShell: boolean, files: Pro
   return html.replace(/<html([^>]*)>/i, `<html$1>\n  <head>\n    ${bridge}\n  </head>`)
 }
 
+/** Stands where the run's name goes. Made anew with every visit, so that no project can hold the same text. */
+const PREVIEW_RUN = crypto.randomUUID()
+
+/** The preview page with its run's name in it, which it sends back once it has loaded. */
+export function previewForRun(html: string, run: string) {
+  return html.replace(`run: '${PREVIEW_RUN}'`, `run: '${run}'`)
+}
+
 function previewBridge(files: ProjectFile[], basePath: string) {
   const assetMap = Object.fromEntries(files.map((file) => [file.path, {
     content: file.content,
@@ -318,6 +326,10 @@ function previewBridge(files: ProjectFile[], basePath: string) {
         window.addEventListener('unhandledrejection', (event) => {
           send('error', [event.reason || 'Unhandled promise rejection'])
         })
+        // The page's scripts have ended. A slow picture counts as loaded after three seconds.
+        const reportLoaded = (delay) => setTimeout(() => consolePort.postMessage({ source: 'hafa-code-preview-loaded', run: '${PREVIEW_RUN}' }), delay)
+        document.addEventListener('DOMContentLoaded', () => reportLoaded(3000))
+        window.addEventListener('load', () => reportLoaded(0))
       })()
     </script>`
 }

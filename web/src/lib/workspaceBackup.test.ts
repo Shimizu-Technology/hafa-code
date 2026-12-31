@@ -83,7 +83,7 @@ describe('workspace backups', () => {
     expect(mergeWorkspaceLibraries(
       { activeProjectId: current.activeProjectId, projects: [matchingCurrent, ...current.projects] },
       imported,
-    ).projects).toEqual([imported.projects[0], current.projects[0]])
+    ).projects).toEqual([{ ...imported.projects[0], updatedAt: expect.any(String) }, current.projects[0]])
 
     const mergedCheckpoints = mergeCheckpointLibraries(
       { p1: [{ id: 'same', title: 'Old', createdAt: '2026-09-01', snapshot: { title: 'Old', kind: 'ruby', entryPath: 'main.rb', files: current.projects[0].files } }] },
@@ -112,6 +112,21 @@ describe('workspace backups', () => {
 
     expect(merged.activeProjectId).toBe('42')
     expect(merged.projects).toEqual([current.projects[0]])
+  })
+
+  it('gives a restored project a new time of change only when it differs from what is here now', () => {
+    const [same, differs] = [library().projects[0], library('java').projects[0]]
+    const current = { activeProjectId: same.id, projects: [{ ...same, updatedAt: '2099-01-01T00:00:00.000Z' }, { ...differs, title: 'Renamed since', updatedAt: '2099-01-01T00:00:00.000Z' }] }
+    const deleted = { ...library().projects[0], id: 'deleted' }
+    const elsewhere = { ...library().projects[0], id: 'from another browser' }
+    const merged = mergeWorkspaceLibraries(current, { activeProjectId: same.id, projects: [same, differs, deleted, elsewhere] }, { deleted: { at: new Date().toISOString(), version: '2099-01-01T00:00:00.000Z' } })
+    const [first, second, third, fourth] = merged.projects
+    expect(first).toBe(current.projects[0])
+    expect(second.title).toBe(differs.title)
+    // Later than the version it replaces, whatever this computer's clock says.
+    expect(Date.parse(second.updatedAt)).toBeGreaterThan(Date.parse('2099-01-01T00:00:00.000Z'))
+    expect(Date.parse(third.updatedAt)).toBeGreaterThan(Date.parse('2099-01-01T00:00:00.000Z'))
+    expect(fourth).toEqual(elsewhere)
   })
 
   it('deduplicates project and checkpoint ids and rejects invalid checkpoint dates', () => {

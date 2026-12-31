@@ -1,5 +1,15 @@
 # CI performance
 
+## December 31, 2026: browser tests in three parts
+
+The browser suite grew from 93 to 159 tests. #86 took about 17 minutes of the job's 20, and the first run of #95 was cancelled at the limit with no failed test. The tests add up to about 26 minutes with one worker.
+
+`classroom-e2e-part` now runs the list as three parts side by side, with Playwright's `--shard`. Whole spec files go to one part. Each part has its own Postgres, servers, fixture reset, report and a single worker, so no two tests share classroom records at the same time. By the test times of #95's first run, the parts need about 9, 8 and 8 minutes of tests.
+
+`classroom-e2e`, the name the Protect Main ruleset requires, is a small job after the parts. It fails unless every part passed: a failed, cancelled or skipped part fails it too. Only a documentation-only change skips it, as before.
+
+This replaces the two workers in one job described below, along with `E2E_SERIAL_CI`. `node scripts/verify-e2e-coverage.mjs 3`, run from `web/`, compares the whole list with the parts and rejects a test that is missing or in two parts. If one part gets close to the limit, raise the number of parts in the matrix. Nothing else counts them.
+
 ## November 22, 2026 change
 
 Hafa Code is a browser coding workspace with Rails classroom persistence. Browser tests cover the learner editor, language runtimes, classroom permissions and mutations, lesson handoff, accessibility, and deferred sign-in. This change alters CI scheduling and setup, not product behavior.
