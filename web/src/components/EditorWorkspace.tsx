@@ -240,7 +240,7 @@ export function EditorWorkspace({
             <div className="file-tab-list">
               {project.files.map((file) => (
                 <button key={file.path} className={file.path === activeFile.path ? 'active' : ''} onClick={() => onSelectFile(file.path)}>
-                  {file.path}
+                  <span className="file-tab-name">{file.path}</span>
                   {showEntry && file.path === project.entryPath && <span className="entry-dot">entry</span>}
                 </button>
               ))}
@@ -321,7 +321,7 @@ export function EditorWorkspace({
         <p className="sr-only" aria-live="polite">{copyStatus === 'copied' ? `${activeFile.path} copied to the clipboard.` : ''}</p>
         {copyStatus === 'failed' && (
           <p className="editor-copy-error" role="alert">
-            Copy was blocked by this browser. Click in the code, press {modifierLabel}+A, then {modifierLabel}+C.
+            Your browser didn’t copy the code. Click in the code, press {modifierLabel}+A, then {modifierLabel}+C.
           </p>
         )}
         {entryBlocksRun && <p className="mobile-run-empty-hint" id={mobileEmptyHintId}>{emptyEntryHint(entryFile.path)}</p>}

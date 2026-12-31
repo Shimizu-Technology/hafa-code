@@ -336,9 +336,13 @@ export function emptyEntryHint(path: string) {
   return `${path} is empty. Type some code in it, then press Run.`
 }
 
+/** False when the browser refuses, and when it never answers: some do neither. */
 export async function writeClipboardText(text: string) {
   try {
-    await navigator.clipboard.writeText(text)
+    await Promise.race([
+      navigator.clipboard.writeText(text),
+      new Promise((_, reject) => { window.setTimeout(reject, 3000) }),
+    ])
     return true
   } catch {
     return false
