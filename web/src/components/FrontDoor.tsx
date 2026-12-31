@@ -20,6 +20,7 @@ import {
   type VoyageReport,
 } from '../lib/sailGuam'
 import { PRACTICE_CHALLENGE_COUNT } from '../lib/practiceTotals'
+import { storageKey } from '../lib/workspaceAccount'
 import { useQuickRun } from '../hooks/useQuickRun'
 import { CodeField, TintedCode, type CodeFieldHandle } from './CodeField'
 import { GuamChart, type GuamChartHandle } from './GuamChart'
@@ -51,7 +52,7 @@ const FIRST = FIRST_PROGRAM.trimEnd()
 
 function savedProgram() {
   try {
-    return localStorage.getItem(DRAFT_KEY) ?? FIRST
+    return localStorage.getItem(storageKey(DRAFT_KEY)) ?? FIRST
   } catch {
     return FIRST
   }
@@ -105,8 +106,8 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
 
   useEffect(() => {
     try {
-      if (source === FIRST) localStorage.removeItem(DRAFT_KEY)
-      else localStorage.setItem(DRAFT_KEY, source)
+      if (source === FIRST) localStorage.removeItem(storageKey(DRAFT_KEY))
+      else localStorage.setItem(storageKey(DRAFT_KEY), source)
     } catch {
       // Storage is blocked: the edits last until the page closes.
     }

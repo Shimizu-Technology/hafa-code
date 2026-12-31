@@ -52,10 +52,10 @@ export function clearAboutAddress() {
 }
 
 /** A starter project nobody has used, as loading the page makes it. Text that was changed and put back has a history. */
-function isUntouchedStarter(project: SavedProject) {
+export function isUntouchedStarter(project: SavedProject, hasCheckpoints = mayHaveCheckpoints) {
   const starter = createProject(project.kind)
   return !project.archivedAt && project.title === starter.title && project.updatedAt === project.createdAt
-    && sameProjectContent(project, starter) && !mayHaveCheckpoints(project.id)
+    && sameProjectContent(project, starter) && !hasCheckpoints(project.id)
 }
 
 /**

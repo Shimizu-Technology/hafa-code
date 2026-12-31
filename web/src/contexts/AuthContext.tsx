@@ -9,6 +9,9 @@ import {
 } from '../lib/clerkSessionHint'
 import { createLazyModule } from '../lib/lazyModule'
 import { holdOptionalDownloadsUntil, runAfterEditor } from '../lib/startupScheduler'
+import { accountOfOlderList } from '../lib/accountLists'
+import { openWorkspace, readLastAccount, rememberLastAccount, type WorkspaceAccount } from '../lib/workspaceAccount'
+import { noteDeparture } from '../lib/workspaceOpening'
 import type { ClerkSnapshot } from './ClerkBridge'
 
 /**
@@ -17,7 +20,7 @@ import type { ClerkSnapshot } from './ClerkBridge'
  * - `checking`: this browser probably has a session; Clerk is loading in the background.
  * - `opening`: the learner pressed Sign in and Clerk is downloading.
  * - `ready`: Clerk is loaded (signed in or out).
- * - `unavailable`: Clerk could not load (offline, blocked, or a bad key).
+ * - `unavailable`: Clerk could not load, or could not reach its server (offline, blocked, or a bad key).
  */
 export type CloudAuthStatus = 'off' | 'signed-out' | 'checking' | 'opening' | 'ready' | 'unavailable'
 
@@ -35,6 +38,11 @@ export interface CloudAuthControls {
 }
 
 interface AuthContextType {
+  /**
+   * Whose workspace to show: the last account signed in here, until Clerk answers that nobody or someone
+   * else is. Null is the browser's own. `isSignedIn` is true only for this account.
+   */
+  account: WorkspaceAccount | null
   isSignedIn: boolean
   isLoading: boolean
   user: CloudUser | null
@@ -52,6 +60,7 @@ const OFFLINE_CLOUD_AUTH: CloudAuthControls = {
 }
 
 const AuthContext = createContext<AuthContextType>({
+  account: null,
   isSignedIn: false,
   isLoading: false,
   user: null,
@@ -63,6 +72,8 @@ const AuthContext = createContext<AuthContextType>({
 export function useAuthContext() {
   return useContext(AuthContext)
 }
+
+const NO_ORGANIZATIONS: CloudOrganization[] = []
 
 const clerkBridge = createLazyModule(() => import('./ClerkBridge'))
 
@@ -91,6 +102,43 @@ class ClerkErrorBoundary extends Component<{ children: ReactNode; onError: () =>
 const SIGN_IN_HOLD_LIMIT_MS = 20_000
 
 let startupPlan: { startup: ClerkStartup; settle: () => void } | null = null
+
+/** The next try to learn from Rails whose account a sign-in is. */
+const SESSION_RETRY_MS = 5_000
+
+/** The account whose workspace is shown, and the one way to change it. */
+function useShownAccount(first: () => WorkspaceAccount | null) {
+  const [account, setAccount] = useState(first)
+  const shownRef = useRef(account)
+  const show = useCallback((next: WorkspaceAccount | null, mistaken = false) => {
+    const left = shownRef.current
+    rememberLastAccount(next)
+    if (left?.id === next?.id && left?.person === next?.person) return
+    if (left && left.id !== next?.id) noteDeparture({ left: left.id, signedIn: next?.id ?? null, mistaken })
+    shownRef.current = next
+    setAccount(next)
+  }, [])
+  // Browser Back can bring this page back from memory after someone signed out or in elsewhere.
+  useEffect(() => {
+    const shown = (event: PageTransitionEvent) => {
+      if (event.persisted && readLastAccount()?.id !== shownRef.current?.id) window.location.reload()
+    }
+    window.addEventListener('pageshow', shown)
+    return () => window.removeEventListener('pageshow', shown)
+  }, [])
+  return { account, shownRef, show }
+}
+
+/** A browser that used an older version of the site has not noted whose list it holds. */
+function lastAccountHere(expectingSession: boolean) {
+  const last = readLastAccount()
+  if (last || !expectingSession) return last
+  const id = accountOfOlderList()
+  if (id === null) return null
+  const account = { id, person: null }
+  rememberLastAccount(account)
+  return account
+}
 
 /** Decided once per page so StrictMode's double render cannot create a second hold. */
 function clerkStartupPlan() {
@@ -128,22 +176,28 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
   const snapshotRef = useRef<ClerkSnapshot | null>(null)
   const pendingOpenRef = useRef<'sign-in' | 'sign-up' | null>(null)
   const { module: bridge, state: bridgeState, retry: retryBridge } = clerkBridge.useModule(requested)
+  const { account, shownRef, show } = useShownAccount(() => lastAccountHere(expectingSession))
   const [user, setUser] = useState<CloudUser | null>(null)
   const [organizations, setOrganizations] = useState<CloudOrganization[]>([])
+  const answeredRef = useRef(false)
   const [firstAnswer, setFirstAnswer] = useState(false)
   const [bridgeCrashed, setBridgeCrashed] = useState(false)
-  const clerkFailed = bridgeState === 'failed' || bridgeCrashed || Boolean(snapshot?.failed)
+  const clerkFailed = bridgeState === 'failed' || bridgeCrashed || Boolean(snapshot?.failed || snapshot?.unsure)
   const isLoaded = Boolean(snapshot?.isLoaded)
+  const unsure = Boolean(snapshot?.unsure)
   // Set after a failed first attempt or a stalled one (SIGN_IN_HOLD_LIMIT_MS). The app has then
   // settled as signed out, and a retry from Sign in does not bring back the neutral state.
   const [gaveUpWaiting, setGaveUpWaiting] = useState(false)
   if (clerkFailed && !gaveUpWaiting) setGaveUpWaiting(true)
-  const isSignedIn = isLoaded && Boolean(snapshot?.isSignedIn)
+  const person = isLoaded && snapshot?.isSignedIn ? snapshot.userId : null
+  const isSignedIn = person !== null && account?.person === person
 
   useEffect(() => {
     setAuthTokenGetter(async () => {
       const current = snapshotRef.current
-      return current?.isLoaded && current.isSignedIn ? current.getToken() : null
+      const { account: open } = openWorkspace()
+      if (!open || !current?.isLoaded || !current.isSignedIn) return null
+      return current.userId === open.person ? current.getToken() : undefined
     })
   }, [])
 
@@ -178,10 +232,13 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
   }, [isSignedIn])
 
   useEffect(() => {
-    if (!isLoaded) return
-    if (!isSignedIn) {
+    if (!isLoaded || unsure) return
+    const mistaken = !answeredRef.current
+    answeredRef.current = true
+    if (person === null) {
       rememberSignedIn(false)
       queueMicrotask(() => {
+        show(null, mistaken)
         setUser(null)
         setOrganizations([])
         setFirstAnswer(true)
@@ -190,8 +247,31 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
     }
 
     rememberSignedIn(true)
-    syncSession().finally(() => queueMicrotask(() => setFirstAnswer(true)))
-  }, [isLoaded, isSignedIn, snapshot?.userId, syncSession])
+    let asking = true
+    let retry = 0
+    const ask = async () => {
+      const res = await api.createSession(await snapshotRef.current?.getToken() ?? null)
+      if (!asking) return
+      if (res.data?.user) {
+        setUser(res.data.user)
+        setOrganizations(res.data.organizations ?? [])
+        show({ id: res.data.user.id, person }, mistaken)
+      } else {
+        console.error('Session sync failed:', res.error)
+        retry = window.setTimeout(() => { void ask() }, SESSION_RETRY_MS)
+      }
+      setFirstAnswer(true)
+    }
+    queueMicrotask(() => {
+      const shown = shownRef.current?.person
+      if (asking && shown && shown !== person) show(null, mistaken)
+    })
+    void ask()
+    return () => {
+      asking = false
+      window.clearTimeout(retry)
+    }
+  }, [isLoaded, person, show, shownRef, unsure])
 
   useEffect(() => {
     if (isLoaded || clerkFailed) setOpening(false)
@@ -211,7 +291,7 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
   const open = useCallback((intent: 'sign-in' | 'sign-up') => {
     rememberSignInIntent()
     const current = snapshotRef.current
-    if (current?.failed) {
+    if (current?.failed || current?.unsure) {
       window.location.reload()
       return
     }
@@ -234,14 +314,14 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
   const status: CloudAuthStatus = clerkFailed
     ? 'unavailable'
     : isLoaded
-      ? 'ready'
+      ? person !== null && !isSignedIn ? 'checking' : 'ready'
       : opening
         ? 'opening'
         : expectingSession && !gaveUpWaiting
           ? 'checking'
           : 'signed-out'
 
-  const retryReloadsPage = Boolean(snapshot?.failed)
+  const retryReloadsPage = Boolean(snapshot?.failed || snapshot?.unsure)
   const cloudAuth = useMemo<CloudAuthControls>(() => ({
     status,
     retryReloadsPage,
@@ -254,7 +334,7 @@ export function CloudAuthProvider({ publishableKey, children }: { publishableKey
   const Bridge = bridge?.default
 
   return (
-    <AuthContext.Provider value={{ isSignedIn, isLoading, user, organizations, syncSession, cloudAuth }}>
+    <AuthContext.Provider value={{ account, isSignedIn, isLoading, user: isSignedIn ? user : null, organizations: isSignedIn ? organizations : NO_ORGANIZATIONS, syncSession, cloudAuth }}>
       {children}
       {Bridge && !bridgeCrashed && (
         <ClerkErrorBoundary onError={handleBridgeCrash}>
@@ -286,29 +366,37 @@ export function configureE2EAuthToken() {
   setAuthTokenGetter(async () => personaId ? `test_token_${personaId}` : null)
 }
 
+const e2ePerson = (personaId: number | undefined) => personaId ? `e2e_${personaId}` : null
+
 const E2E_CLOUD_AUTH: CloudAuthControls = { ...OFFLINE_CLOUD_AUTH, status: 'ready' }
 
 /** Uses Rails' test-only tokens for deterministic browser tests. Never mount outside the guarded E2E Vite mode. */
 export function E2EAuthProvider({ children }: { children: ReactNode }) {
   const personaId = selectedE2EPersonaId()
+  const person = e2ePerson(personaId)
+  const { account, show } = useShownAccount(readLastAccount)
   const [user, setUser] = useState<CloudUser | null>(null)
   const [organizations, setOrganizations] = useState<CloudOrganization[]>([])
   const [isLoading, setIsLoading] = useState(true)
 
   const syncSession = useCallback(async () => {
-    if (!personaId) return
-    const res = await api.createSession()
+    if (!personaId) {
+      show(null)
+      return
+    }
+    const res = await api.createSession(`test_token_${personaId}`)
     if (res.data?.user) setUser(res.data.user)
     if (res.data?.organizations) setOrganizations(res.data.organizations)
+    if (res.data?.user) show({ id: res.data.user.id, person })
     if (res.error) console.error('E2E session sync failed:', res.error)
-  }, [personaId])
+  }, [person, personaId, show])
 
   useEffect(() => {
     syncSession().finally(() => queueMicrotask(() => setIsLoading(false)))
   }, [syncSession])
 
   return (
-    <AuthContext.Provider value={{ isSignedIn: Boolean(personaId), isLoading, user, organizations, syncSession, cloudAuth: E2E_CLOUD_AUTH }}>
+    <AuthContext.Provider value={{ account, isSignedIn: person !== null && account?.person === person, isLoading, user, organizations, syncSession, cloudAuth: E2E_CLOUD_AUTH }}>
       {children}
     </AuthContext.Provider>
   )

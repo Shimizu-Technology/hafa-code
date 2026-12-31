@@ -132,6 +132,8 @@ export function EditorWorkspace({
 
   useEffect(() => () => {
     if (copyResetRef.current) window.clearTimeout(copyResetRef.current)
+    // Monaco keeps every file that was open, with its undo history, for as long as the page lives.
+    monacoRef.current?.editor.getModels?.().forEach((model: { dispose: () => void }) => model.dispose())
   }, [])
 
   useEffect(() => {
