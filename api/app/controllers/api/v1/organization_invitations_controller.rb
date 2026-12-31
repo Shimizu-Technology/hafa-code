@@ -15,7 +15,7 @@ module Api
         if invitation.organization.archived?
           return render json: { errors: [ "This classroom is archived and read-only" ] }, status: :unprocessable_entity
         end
-        if invitation.email != current_user.email.downcase
+        if invitation.email != verified_email.to_s.downcase
           return render_forbidden("This invitation is for a different account.")
         end
 

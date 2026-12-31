@@ -71,6 +71,7 @@ class ClerkAuth
       {
         "sub" => user.clerk_id || "test_clerk_#{user.id}",
         "email" => user.email,
+        "email_verified" => true,
         "first_name" => user.first_name,
         "last_name" => user.last_name
       }
