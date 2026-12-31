@@ -439,7 +439,7 @@ module Api
           delivery_error: e.message.to_s.first(500),
           updated_at: Time.current
         )
-        Rails.logger.error("[OrganizationsController] could not enqueue invitation #{invitation.id}: #{e.class} #{e.message}")
+        Rails.logger.error("[OrganizationsController] could not enqueue invitation #{invitation.id}: #{e.class}")
         false
       end
 
