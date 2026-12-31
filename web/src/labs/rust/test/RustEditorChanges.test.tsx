@@ -61,3 +61,9 @@ it('puts the accepted text back in the editor when a change is refused', async (
   // The cursor goes back to where the refused paste happened, not to the top of the file.
   expect(model.selections).toEqual([{ selectionStartLineNumber: 1, selectionStartColumn: 4, positionLineNumber: 1, positionColumn: 4 }])
 })
+
+it.each([['MacIntel', '⌘'], ['Win32', 'Ctrl']])('names the run shortcut as the workspace does, on %s', (platform, key) => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform)
+  render(<RustEditor value="fn main() {}" theme="hafa-light" diagnostics={[]} onRun={() => {}} onChange={() => {}} />)
+  expect(screen.getByText(key, { selector: 'kbd' })).toBeTruthy()
+})

@@ -64,6 +64,8 @@ const START: VoyageReport = {
   detail: `The boat follows your code from Hagåtña. Can you get it to ${GOAL_NAME}?`,
 }
 
+const RUNNING: VoyageReport = { tone: 'idle', title: 'Running your code…', detail: ' ' }
+
 /** What beginners ask for first comes first; a language added later still shows up. */
 const DOOR_ORDER: readonly ProjectKind[] = ['python', 'javascript', 'java', 'web']
 const DOOR_KINDS = [...DOOR_ORDER, ...PROJECT_KINDS.filter((kind) => !DOOR_ORDER.includes(kind))]
@@ -91,6 +93,8 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
   const sliderRef = useRef<HTMLInputElement>(null)
   const chartRef = useRef<GuamChartHandle>(null)
   const runCountRef = useRef(0)
+  /** JavaScript has loaded once, so a slow program is only a slow program. */
+  const loadedRef = useRef(false)
   /** The program whose last run here ended by itself. */
   const finishedRef = useRef<string | null>(null)
   const { run, warm } = useQuickRun()
@@ -121,16 +125,21 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
     setHasRun(true)
     setPicked(null)
     setReplaced(null)
+    let waited = false
     const slow = window.setTimeout(() => {
-      if (current()) setReport({ tone: 'idle', title: 'Getting JavaScript ready…', detail: 'Only the first run takes this long.' })
+      waited = true
+      if (current()) setReport(loadedRef.current ? RUNNING : { tone: 'idle', title: 'Getting JavaScript ready…', detail: 'Only the first run takes this long.' })
     }, 900)
-    const { stdout, stderr, limited, finished } = await run('route.js', sailProgram(source))
+    const { stdout, stderr, limited, finished } = await run('route.js', sailProgram(source), () => {
+      loadedRef.current = true
+      if (waited && current()) setReport(RUNNING)
+    })
     window.clearTimeout(slow)
     if (!current()) return
     const { legs, problem } = readSailCalls(stdout)
     if (finished && !stderr && !problem) finishedRef.current = source.trimEnd()
     const voyage = plotVoyage(legs)
-    setReport({ tone: 'idle', title: 'Running your code…', detail: legs.length ? `${legs.length} ${legs.length === 1 ? 'command' : 'commands'} for the boat.` : ' ' })
+    setReport({ ...RUNNING, detail: legs.length ? `${legs.length} ${legs.length === 1 ? 'command' : 'commands'} for the boat.` : ' ' })
     await chartRef.current?.sail(voyage.course)
     if (!current()) return
     setBusy(false)
@@ -203,7 +212,7 @@ export function FrontDoor({ account, returning, onLeave, onNewProject, onOpenPra
             language="javascript"
             onChange={setSource}
             onRun={() => { void runProgram() }}
-            numbers={numbers.map(({ start, end, value, direction }) => ({ start, end, label: `Change ${value} miles ${direction}` }))}
+            numbers={numbers.map(({ start, end, value, direction }) => ({ start, end, label: `Change ${value} ${value === 1 ? 'mile' : 'miles'} ${direction}` }))}
             pickedNumber={picked}
             onPickNumber={(index, typing) => {
               setPicked(index)

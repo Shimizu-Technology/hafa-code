@@ -206,7 +206,7 @@
 
 .code-field-numbers button::before { content: ""; position: absolute; inset: 0 -1px; border: 1px solid color-mix(in srgb, var(--door-gold) 45%, transparent); border-radius: 6px; background: color-mix(in srgb, var(--door-gold) 14%, transparent); }
 .code-field-numbers button[aria-pressed="true"]::before { border: 2px solid var(--door-gold); }
-.code-field-numbers button::after { content: ""; position: absolute; inset: -3px -64px -3px -12px; }
+.code-field-numbers button::after { content: ""; position: absolute; inset: -3px -4px; }
 
 .code-field pre,
 .code-field textarea {
@@ -392,7 +392,8 @@
   /* Room for a finger on each line's number. */
   .code-field { line-height: 2.75; }
   .code-field pre { min-height: 2.75em; }
-  .code-field-numbers button::after { inset-block: 0; }
+  /* No wider than a finger needs, so a tap beside the number puts the caret in the code. */
+  .code-field-numbers button::after { inset: 0 auto 0 50%; width: 44px; transform: translateX(-50%); }
   .code-field-numbers button::before { inset-block: 8px; }
   /* Tight enough that the answer and its button fit under Run on a small phone. */
   .door-chart .guam-chart { width: 270px; margin-bottom: -10px; }
@@ -459,6 +460,8 @@
   .front-door .welcome-hero { min-height: 760px; }
   .door-chart { position: absolute; inset: 0 max(0px, calc(50% - 700px)) 0 auto; display: grid; place-items: center end; padding: 0 12px 0 0; }
   .door-chart .guam-chart { width: 640px; margin: 0; }
+  /* The picture's own edges melt into the water around it. */
+  .chart-paper { mask-image: linear-gradient(to right, transparent, black 22% 88%, transparent); }
   .guam-chart { --chart-text: 0.74px; }
   .door-code-name { top: 24px; right: 24px; }
   .chart-place text { stroke-width: 0.14; }

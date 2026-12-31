@@ -32,7 +32,7 @@ scripts and fails the build if any of them do.
   change made in the lab carries back to the workspace.
 - Desktop: projects sidebar, editor, and Output (Run or Stop in its header, then program input,
   the compiler download, rustc's messages, and the program's output). The Rust guide, Practice,
-  and Coach open in the learning sidecar: a column beside the code from 1600px, a drawer below.
+  and Coach open in the learning sidecar: a column beside the code from 1180px, a drawer below.
   A compile error or panic shows **Fix this error**, which opens the Coach.
 - Phones: Projects, Code, Output, Guide, and Practice in the bottom navigation, as in the
   workspace. The Code tab's header is one row, the `main.rs` tab and Run (**Run on a

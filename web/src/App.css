@@ -1539,6 +1539,7 @@ textarea {
 
 .file-row-main {
   display: grid;
+  justify-content: start;
   justify-items: start;
   gap: 2px;
   min-width: 0;
@@ -2272,7 +2273,7 @@ textarea {
 
 .practice-session-loading > span { display: inline-flex; align-items: center; gap: var(--space-2); }
 
-@media (max-width: 1599px) {
+@media (max-width: 1179px) {
   .coding-stage.learning-open { grid-template-columns: minmax(0, 1fr); }
 
   .learning-sidecar-backdrop {
@@ -2300,9 +2301,11 @@ textarea {
   }
 }
 
-/* On laptops the drawer sits beside the code, so keep the code readable behind it. */
-@media (min-width: 1101px) and (max-width: 1599px) {
-  .learning-sidecar-backdrop { background: rgba(11, 17, 34, 0.22); }
+/* On laptops the learning column takes Output's place, the code stays where it is, and Output moves under it. */
+@media (min-width: 1180px) and (max-width: 1599px) {
+  .app-shell:has(> .coding-stage.learning-open) { --editor-height: clamp(280px, 46dvh, 620px); }
+  .coding-stage.learning-open { grid-template-columns: minmax(0, 1fr) clamp(380px, 33vw, 460px); }
+  .coding-stage.learning-open .workspace { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Side-by-side learning help keeps the editor at 480px and the runner at 380px or more. */
@@ -2381,12 +2384,15 @@ textarea {
 /* Color-safe selections are underlined as well as filled. */
 [data-color-mode="colorblind"] button.active,
 [data-color-mode="colorblind"] button[aria-pressed="true"],
-[data-color-mode="colorblind"] .project-card.active,
+[data-color-mode="colorblind"] .project-card.active .project-card-title,
 [data-color-mode="colorblind"] .file-row.active,
 [data-color-mode="colorblind"] .file-tab-list button.active {
   text-decoration: underline;
   text-underline-offset: 0.16em;
 }
+
+/* One line under the title is enough to mark the open project. */
+[data-color-mode="colorblind"] .project-card.active { text-decoration: none; }
 
 [data-color-mode="colorblind"] .preview-console-line.warn,
 [data-color-mode="colorblind"] .preview-console-line.error {
@@ -2517,6 +2523,9 @@ textarea {
   /* Practice is in the bar at the top. The Rust Lab's only button here can be its download. */
   .app-shell:not(.rust-lab) .mobile-code-runbar button:not(.primary) { display: none; }
   .mobile-code-runbar .primary { padding: 0 var(--space-6); border-color: transparent; background: var(--action-on-code); color: var(--action-on-code-ink); }
+  /* One Run is enough. Output keeps its button for Stop, and while the keyboard is still on it. */
+  .editor-panel + .output-panel .primary:is([data-hafa-run-button], [data-lab-run-button]):not(:focus-visible) { display: none; }
+  .output-panel .runner-header { min-height: calc(var(--control-lg) + var(--space-4) + 1px); }
 }
 
 @media (max-width: 980px) {
@@ -3473,10 +3482,9 @@ textarea {
 
 .practice-language-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
-  overflow-x: auto;
   padding: 2px 2px var(--space-2);
-  scrollbar-width: thin;
 }
 
 .practice-language-tabs button {
@@ -4691,14 +4699,7 @@ textarea {
     padding: 0.7rem 0.7rem calc(1rem + env(safe-area-inset-bottom));
   }
 
-  .practice-language-tabs {
-    position: sticky;
-    z-index: 2;
-    top: -0.7rem;
-    margin: -0.1rem -0.7rem 0;
-    padding: var(--space-3) var(--space-3) var(--space-2);
-    background: color-mix(in srgb, var(--surface-panel) 96%, transparent);
-  }
+  .practice-language-tabs button { min-height: var(--control-lg); }
 
   .practice-lab-toolbar {
     align-items: stretch;
@@ -4943,7 +4944,8 @@ textarea {
 
   .mobile-home-resume-title { max-width: 100%; overflow: hidden; font-size: var(--text-lg); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
   .mobile-home-resume small { max-width: 100%; overflow: hidden; color: var(--text-on-code-muted); font-size: var(--text-sm); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
-  .mobile-home-resume code { display: block; width: 100%; margin: var(--space-4) 0; overflow: hidden; font-size: var(--text-sm); font-weight: 400; font-variant-ligatures: none; line-height: 1.65; white-space: pre; }
+  /* A long line fades out instead of being cut through a letter. */
+  .mobile-home-resume code { display: block; width: 100%; margin: var(--space-4) 0; overflow: hidden; mask-image: linear-gradient(to right, black calc(100% - 28px), transparent); font-size: var(--text-sm); font-weight: 400; font-variant-ligatures: none; line-height: 1.65; white-space: pre; }
   .mobile-home-resume code > span { display: block; }
   .mobile-home-resume i { display: inline-block; width: 2.5ch; color: var(--syntax-gutter); font-style: normal; }
   .mobile-home-resume strong { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-base); font-weight: 600; }
@@ -4951,6 +4953,9 @@ textarea {
   .mobile-home-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
   .mobile-home-actions button { width: 100%; min-height: 52px; padding: 0 var(--space-3); font-size: var(--text-base); }
   .mobile-home-actions .primary { grid-column: 1 / -1; }
+  .mobile-home-account { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: var(--space-3); }
+  .mobile-home-account p { margin: 0; font-size: var(--text-sm); }
+  .mobile-home-account button { min-height: var(--control-lg); }
   .mobile-home-create h3 { margin-bottom: var(--space-2); font-size: var(--text-base); font-weight: 600; }
   .mobile-home-create > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
   .mobile-home-create button,
@@ -5022,10 +5027,33 @@ textarea {
   .mobile-tab-code .oss-footer,
   .mobile-tab-output .oss-footer { display: none; }
 
+  /* Output tab: the panel reaches down to the navigation too. */
+  .app-shell.mobile-tab-output { display: flex; flex-direction: column; min-height: 100dvh; }
+  .mobile-tab-output .coding-stage,
+  .mobile-tab-output .layout-grid,
+  .mobile-tab-output .main-workspace,
+  .mobile-tab-output .workspace,
+  .mobile-tab-output :is(.output-panel, .preview-panel) { display: flex; flex: 1 1 auto; flex-direction: column; align-items: stretch; min-height: 0; }
+  .mobile-tab-output .preview-panel :is(iframe, .preview-waiting) { flex: 1 1 auto; }
+
+  /* Room for a finger on every file control. */
+  .file-tabs > button,
+  .file-tab-list button,
+  .file-browser summary,
+  .file-browser-actions button,
+  .file-row-main { min-height: var(--control-lg); }
+  .file-tabs .icon-button { width: var(--control-lg); }
+  .file-row-actions .icon-button { width: var(--control-lg); min-height: var(--control-lg); }
+  .project-view-toggle button,
+  .terminal-footer .runner-copy-button { min-height: var(--control-lg); }
+
   .runner-header { padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3); }
   .runner-title .helper-text { display: none; }
   .terminal { padding: var(--space-3); }
-  .sql-runner-actions { gap: var(--space-1); }
+  /* Both buttons and the title don't fit in one row. */
+  .sql-output-panel .runner-header { flex-wrap: wrap; }
+  .sql-runner-actions { flex: 1 0 auto; gap: var(--space-1); }
+  .sql-runner-actions button { flex: 1 1 auto; }
   .sql-workspace-map { grid-template-columns: 1fr; gap: var(--space-2); }
 
   /* Learning sidecar as a full-screen sheet */
@@ -5058,7 +5086,19 @@ textarea {
   /* An error belongs beside its code; over Home or Projects the button would cover what is there. */
   .app-shell:not(.mobile-tab-code, .mobile-tab-output, .rust-lab) .learning-coach-launcher { display: none; }
 
-  .oss-footer { padding-bottom: var(--space-4); font-size: var(--text-xs); }
+  .oss-footer { gap: 0 var(--space-5); padding: var(--space-3) 0; font-size: var(--text-xs); }
+  .oss-footer a { display: inline-flex; align-items: center; min-height: var(--control-lg); }
+
+  /* What scrolls past ends above the navigation instead of showing in the gap under it. */
+  .app-shell:not(.door-open, .invite-auth-mode)::after {
+    content: "";
+    position: fixed;
+    z-index: 49;
+    inset: auto 0 0;
+    height: calc(var(--nav-height) + var(--space-4) + env(safe-area-inset-bottom));
+    background: linear-gradient(transparent, var(--surface-page) var(--space-2));
+    pointer-events: none;
+  }
 
   .mobile-bottom-nav {
     position: fixed;
@@ -5133,6 +5173,9 @@ textarea {
 
   .mobile-tab-code .app-bar,
   .mobile-tab-output .app-bar { display: none; }
+
+  /* The navigation is a rail at the side here, so nothing scrolls under it. */
+  .app-shell:not(.door-open, .invite-auth-mode)::after { content: none; }
 
   /* Navigation rail */
   .mobile-bottom-nav {

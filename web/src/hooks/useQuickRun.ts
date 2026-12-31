@@ -36,7 +36,8 @@ export function useQuickRun() {
 
   useEffect(() => stop, [stop])
 
-  const run = useCallback((path: string, code: string) => new Promise<QuickRunResult>((resolve) => {
+  /** `onStart`: JavaScript has loaded and the program begins. */
+  const run = useCallback((path: string, code: string, onStart?: () => void) => new Promise<QuickRunResult>((resolve) => {
     if (cancelRef.current) stop()
     const worker = warm()
     if (!worker) {
@@ -64,6 +65,7 @@ export function useQuickRun() {
       if (data.id !== id) return
       if (data.type === 'started') {
         started = true
+        onStart?.()
         window.clearTimeout(timer)
         timer = window.setTimeout(() => giveUp(JSON.stringify({ message: 'interrupted' })), RUNNER_TIMEOUT_MS + 250)
       } else if (data.type === 'output') {

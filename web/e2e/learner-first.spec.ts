@@ -379,12 +379,17 @@ test('runs show success timing, then an error headline, then "Fixed"', async ({ 
 })
 
 test('the runner keeps a usable width beside the editor and sidecar', async ({ page }) => {
-  for (const width of [1280, 1440, 1600, 1920]) {
+  for (const width of [1180, 1280, 1440, 1600, 1920]) {
     await page.setViewportSize({ width, height: 900 })
     await openPython(page)
     await page.locator('.app-bar').getByRole('button', { name: 'Python guide' }).click()
     const runner = await page.locator('.output-panel').boundingBox()
     const editor = await page.locator('.editor-panel').boundingBox()
+    // The code is free: a click puts the caret in it, and the Guide stays open.
+    await page.locator('.editor-panel .view-lines').click()
+    await page.keyboard.type('x')
+    await expect(page.locator('.editor-panel .view-lines')).toContainText('x')
+    await expect(page.getByText('Stays beside your code')).toBeVisible()
     expect(runner!.width, `runner at ${width}`).toBeGreaterThanOrEqual(380)
     expect(editor!.width, `editor at ${width}`).toBeGreaterThanOrEqual(480)
     await page.getByRole('button', { name: 'Close learning sidecar' }).click()
@@ -463,4 +468,107 @@ test('a signed-in phone keeps the code above an empty feedback composer', async 
   expect(run.y + run.height).toBeLessThanOrEqual(editor.y)
   expect(editor.height, 'editor height').toBeGreaterThanOrEqual(400)
   expect(editor.y + editor.height, 'editor ends above the navigation').toBeLessThanOrEqual(nav.y)
+})
+
+test('a phone keeps its links clear of the navigation, its file controls big enough, and Output down to the navigation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/?lang=javascript')
+  await page.locator('.monaco-editor').first().waitFor()
+  const sections = page.getByRole('navigation', { name: 'Workspace sections' })
+  await page.locator('.file-browser summary').click()
+  for (const control of await page.locator('.editor-header :is(button, summary):visible').all()) {
+    const box = (await control.boundingBox())!
+    expect(Math.min(box.width, box.height), await control.innerText()).toBeGreaterThanOrEqual(44)
+  }
+
+  await sections.getByRole('button', { name: 'Output' }).click()
+  const [output, bar] = [(await page.locator('.output-panel').boundingBox())!, (await sections.boundingBox())!]
+  expect(bar.y - (output.y + output.height)).toBeGreaterThanOrEqual(0)
+  expect(bar.y - (output.y + output.height)).toBeLessThanOrEqual(12)
+
+  await sections.getByRole('button', { name: 'Projects' }).click()
+  // Under the navigation there is only the page's own color, wherever the list is.
+  const under = () => page.evaluate(() => getComputedStyle(document.querySelector('.app-shell')!, '::after').height)
+  expect(parseFloat(await under())).toBeGreaterThanOrEqual(844 - bar.y)
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+  const last = (await page.locator('.oss-footer a').last().boundingBox())!
+  expect(last.y + last.height).toBeLessThanOrEqual(bar.y)
+})
+
+test('on a phone the SQL results keep their name and both buttons in view', async ({ page }) => {
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto('/?lang=sql')
+    await page.getByRole('navigation', { name: 'Workspace sections' }).getByRole('button', { name: 'Output' }).click()
+    const panel = page.locator('.sql-output-panel')
+    const boxes = await Promise.all(['Results', 'Reset database', 'Run SQL'].map(async (name) => (await panel.getByText(name, { exact: true }).first().boundingBox())!))
+    for (const box of boxes) {
+      expect(box.x).toBeGreaterThanOrEqual(8)
+      expect(box.x + box.width).toBeLessThanOrEqual(width - 8)
+    }
+    const [title, reset] = boxes
+    expect(title.x + title.width <= reset.x || title.y + title.height <= reset.y, `title clear of the buttons at ${width}`).toBe(true)
+  }
+})
+
+test('a tablet has one Run button, and Stop takes its place in Output', async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 })
+  await page.goto('/?lang=javascript')
+  await page.locator('.monaco-editor').first().waitFor()
+  await expect(page.locator('[data-hafa-run-button]:visible')).toHaveCount(1)
+  expect(await page.evaluate(() => window.__HAFA_E2E_EDITOR__?.setValue('while (true) {}'))).toBe(true)
+  await page.locator('[data-hafa-run-button]:visible').click()
+  await expect(page.locator('.output-panel').getByRole('button', { name: 'Stop' })).toBeVisible()
+  await expect(page.locator('[data-hafa-run-button]:visible')).toHaveCount(1, { timeout: 10_000 })
+})
+
+test('Stop pressed with the keyboard on a tablet keeps the focus on a button that can be seen', async ({ page }) => {
+  await page.setViewportSize({ width: 768, height: 1024 })
+  await page.goto('/?lang=javascript')
+  await page.locator('.monaco-editor').first().waitFor()
+  expect(await page.evaluate(() => window.__HAFA_E2E_EDITOR__?.setValue('while (true) {}'))).toBe(true)
+  await page.locator('[data-hafa-run-button]:visible').press('Enter')
+  await page.locator('.output-panel').getByRole('button', { name: 'Stop' }).press('Enter')
+  const again = page.locator('.output-panel [data-hafa-run-button]')
+  await expect(again).toHaveText(/Run/)
+  await expect(again).toBeFocused()
+  await expect(again).toBeVisible()
+  // It goes once the student has moved on.
+  await page.keyboard.press('Shift+Tab')
+  await expect(again).toBeHidden()
+})
+
+test('a tap beside a number on the front page goes to the code', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  const number = (await page.getByRole('button', { name: 'Change 10 miles west' }).boundingBox())!
+  const under = (x: number) => page.evaluate(([left, top]) => document.elementFromPoint(left, top)!.tagName, [x, number.y + number.height / 2])
+  expect(await under(number.x + number.width / 2 + 20)).toBe('BUTTON')
+  expect(await under(number.x + number.width / 2 + 30)).toBe('TEXTAREA')
+  expect(await under(number.x + number.width / 2 - 30)).toBe('TEXTAREA')
+})
+
+test('every practice language is on screen on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/?lang=javascript')
+  await page.getByRole('navigation', { name: 'Workspace sections' }).getByRole('button', { name: 'Home' }).click()
+  await page.locator('.mobile-home-actions').getByRole('button', { name: 'Practice' }).click()
+  const languages = page.getByRole('navigation', { name: 'Practice languages' }).getByRole('button')
+  await expect(languages.last()).toHaveText(/Web/)
+  expect(await languages.count()).toBeGreaterThanOrEqual(8)
+  for (const button of await languages.all()) await expect(button).toBeInViewport({ ratio: 1 })
+})
+
+test('on a laptop the Guide leaves the code where it was, with Run under it', async ({ page }) => {
+  for (const [width, height] of [[1180, 800], [1280, 720], [1536, 864]]) {
+    await page.setViewportSize({ width, height })
+    await page.goto('/?lang=python')
+    await page.locator('.monaco-editor').first().waitFor()
+    const before = (await page.locator('.editor-panel .view-lines').boundingBox())!
+    await page.locator('.app-bar').getByRole('button', { name: 'Python guide' }).click()
+    await expect(page.getByText('Stays beside your code')).toBeVisible()
+    const after = (await page.locator('.editor-panel .view-lines').boundingBox())!
+    expect([after.x, after.y], `code at ${width}`).toEqual([before.x, before.y])
+    await expect(page.locator('.output-panel').getByRole('button', { name: 'Run Python' })).toBeInViewport({ ratio: 1 })
+  }
 })

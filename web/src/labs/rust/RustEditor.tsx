@@ -152,7 +152,7 @@ export function RustEditor({ value, readOnly, theme, fontSize = 14, canRun = tru
     })
   }
 
-  const modifier = isApplePlatform() ? 'Cmd' : 'Ctrl'
+  const modifier = isApplePlatform() ? '⌘' : 'Ctrl'
   return (
     <>
       <div className="lab-editor-surface">

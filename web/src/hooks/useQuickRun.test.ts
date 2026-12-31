@@ -44,7 +44,9 @@ it('starts a new worker after one that never got JavaScript loaded', async () =>
   act(() => { result.current.warm() })
   expect(workers).toHaveLength(2)
   workers[1].replies = [{ type: 'started' }, { type: 'output', stream: 'stdout', text: 'ok' }, { type: 'result', exitCode: 0 }]
-  expect(await result.current.run('route.js', '')).toEqual({ stdout: 'ok', stderr: '', finished: true })
+  const started = vi.fn()
+  expect(await result.current.run('route.js', '', started)).toEqual({ stdout: 'ok', stderr: '', finished: true })
+  expect(started).toHaveBeenCalledTimes(1)
 })
 
 it('keeps the worker after a program that ran and failed', async () => {
