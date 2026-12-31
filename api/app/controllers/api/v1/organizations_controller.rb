@@ -1,6 +1,8 @@
 module Api
   module V1
     class OrganizationsController < ApplicationController
+      NO_LONGER_PENDING = "Invitation is no longer pending"
+
       before_action :authenticate_user!
       before_action :set_organization, only: [
         :show,
@@ -183,16 +185,9 @@ module Api
         return render_email_domain_error unless invitation_email_domain_allowed?(normalized_email)
         begin
           invitation = create_or_renew_invitation(normalized_email, role)
-          invitation_url = organization_invitation_url(invitation)
-          OrganizationInviteEmailService.deliver(invitation => invitation_url)
-          audit_event!(
-            "organization.invitation.created",
-            organization: @organization,
-            target: invitation,
-            metadata: { role: invitation.role, delivery_status: invitation.delivery_status }
-          )
+          return render_no_longer_pending if deliver_invitations([ invitation ], "organization.invitation.created").empty?
 
-          render json: { invitation: invitation_json(invitation, invitation_url: invitation_url) }, status: :created
+          render json: { invitation: invitation_json(invitation, invitation_url: organization_invitation_url(invitation)) }, status: :created
         rescue ActiveRecord::RecordInvalid => e
           render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -213,7 +208,7 @@ module Api
         return render json: { errors: [ "Enter at least one email address" ] }, status: :unprocessable_entity if emails.empty?
         return render json: { errors: [ "Invite up to 100 people at a time" ] }, status: :unprocessable_entity if emails.length > 100
 
-        links = {}
+        created = []
         errors = []
         emails.each do |email|
           unless invitation_email_domain_allowed?(email)
@@ -222,25 +217,15 @@ module Api
           end
 
           begin
-            invitation = create_or_renew_invitation(email, role)
+            created << create_or_renew_invitation(email, role)
           rescue ActiveRecord::RecordInvalid => e
             errors << { email: email, errors: e.record.errors.full_messages }
-            next
           end
-
-          links[invitation] = organization_invitation_url(invitation)
         end
 
-        OrganizationInviteEmailService.deliver(links) if links.any?
-        invitations = links.map do |invitation, invitation_url|
-          audit_event!(
-            "organization.invitation.created",
-            organization: @organization,
-            target: invitation,
-            metadata: { role: invitation.role, delivery_status: invitation.delivery_status, bulk: true }
-          )
-          invitation_json(invitation, invitation_url: invitation_url)
-        end
+        delivered = created.any? ? deliver_invitations(created, "organization.invitation.created", bulk: true) : []
+        errors.concat((created - delivered).map { |invitation| { email: invitation.email, errors: [ NO_LONGER_PENDING ] } })
+        invitations = delivered.map { |invitation| invitation_json(invitation, invitation_url: organization_invitation_url(invitation)) }
 
         render json: { invitations: invitations, errors: errors }, status: errors.any? ? :multi_status : :created
       end
@@ -248,7 +233,7 @@ module Api
       def invitations
         return render_forbidden unless can_invite_org_member?(current_user, @organization)
 
-        invitations = manageable_invitations.pending.order(created_at: :desc).limit(50)
+        invitations = manageable_invitations.pending.order(created_at: :desc).limit(200)
         render json: {
           email_available: OrganizationInviteEmailService.configured?,
           invitations: invitations.map { |invitation| invitation_json(invitation, invitation_url: organization_invitation_url(invitation, require_configured_origin: false)) }
@@ -259,18 +244,11 @@ module Api
         return render_forbidden unless can_invite_org_member?(current_user, @organization)
         return render_archived_organization_error if @organization.archived?
         return render_forbidden("Only organization owners can resend instructor invitations.") unless can_manage_invitation_role?(@invitation.role)
-        return render json: { errors: [ "Invitation is no longer pending" ] }, status: :unprocessable_entity unless invitation_pending?(@invitation)
+        return render_no_longer_pending unless invitation_pending?(@invitation)
         return render_invitation_url_configuration_error unless frontend_origin
+        return render_no_longer_pending if deliver_invitations([ @invitation ], "organization.invitation.resent").empty?
 
-        invitation_url = organization_invitation_url(@invitation)
-        OrganizationInviteEmailService.deliver(@invitation => invitation_url)
-        audit_event!(
-          "organization.invitation.resent",
-          organization: @organization,
-          target: @invitation,
-          metadata: { role: @invitation.role, delivery_status: @invitation.delivery_status }
-        )
-        render json: { invitation: invitation_json(@invitation, invitation_url: invitation_url) }
+        render json: { invitation: invitation_json(@invitation, invitation_url: organization_invitation_url(@invitation)) }
       end
 
       def destroy_invitation
@@ -432,6 +410,21 @@ module Api
             }
           end
         )
+      end
+
+      def render_no_longer_pending
+        render json: { errors: [ NO_LONGER_PENDING ] }, status: :unprocessable_entity
+      end
+
+      # Returns the invitations that nobody revoked while their emails were sent.
+      def deliver_invitations(invitations, action, **details)
+        delivered = OrganizationInviteEmailService.deliver(invitations.index_with { |invitation| organization_invitation_url(invitation) })
+        delivered.each do |invitation|
+          audit_event!(action, organization: @organization, target: invitation, metadata: { role: invitation.role, delivery_status: invitation.delivery_status, **details })
+        rescue ActiveRecord::ActiveRecordError => e
+          # The email is out by now, so this must not tell the teacher that nothing was sent.
+          Rails.logger.error("[OrgInviteEmail] no audit event for invitation #{invitation.id}: #{e.class}")
+        end
       end
 
       def create_or_renew_invitation(email, role)

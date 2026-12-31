@@ -4,9 +4,12 @@ class OrganizationInviteEmailService
   BRAND_NAME = "Hafa Code"
   DEFAULT_REPLY_TO_EMAIL = "support@shimizu-technology.com"
   NOT_SENT = "The email wasn't sent. Copy the link and send it yourself."
-  NOT_SURE = "We couldn't tell if the email went out. Copy the link and send it yourself to be sure."
+  NOT_SURE = "We can't tell if the email went out. Copy the link and send it yourself to be sure. Sending it again could send it twice."
   # The service said no, or we never reached it. After any other error the email may have gone out.
-  REFUSED = [ Resend::Error, Net::OpenTimeout, SocketError, Errno::ECONNREFUSED, Errno::EHOSTUNREACH, Errno::ENETUNREACH ].freeze
+  REFUSED = [
+    Resend::Error::InvalidRequestError, Resend::Error::RateLimitExceededError,
+    Net::OpenTimeout, SocketError, Errno::ECONNREFUSED, Errno::EHOSTUNREACH, Errno::ENETUNREACH
+  ].freeze
 
   class << self
     def configured?
@@ -14,54 +17,63 @@ class OrganizationInviteEmailService
     end
 
     # Emails each invitation its link, in one request, and notes on each what became of it.
-    # Takes up to 100 invitations as { invitation => link }.
+    # Takes up to 100 invitations as { invitation => link }, and returns those that nobody revoked meanwhile.
     def deliver(links)
-      return unless configured?
-
       invitations = links.keys
-      response = Resend::Batch.send(
-        links.map { |invitation, invitation_url| message(invitation, invitation_url) },
-        options: { batch_validation: "permissive", idempotency_key: idempotency_key(invitations) }
-      )
-      refused, sent = invitations.partition.with_index { |_, index| Array(response[:errors]).any? { |error| error["index"] == index } }
-      sent.zip(Array(response[:data])) { |invitation, email| note_sent(invitation, email) }
-      note_not_sent(refused, "refused address")
-    rescue Resend::Error::InternalServerError => e
-      note_not_sure(invitations, e.class)
-    rescue *REFUSED => e
-      note_not_sent(invitations, e.class)
-    rescue SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError, HTTParty::Error => e
-      note_not_sure(invitations, e.class)
+      return invitations unless configured?
+
+      outcomes = send_all(invitations, links.map { |invitation, invitation_url| message(invitation, invitation_url) })
+      invitations.zip(outcomes).filter_map { |invitation, outcome| invitation if note(invitation, outcome) }
     end
 
     private
+
+    # For each invitation the ID of its email, :refused, or :unclear. An error is logged by its kind only: the message
+    # can quote someone's address.
+    def send_all(invitations, messages)
+      read_answer(Resend::Batch.send(messages, options: { batch_validation: "permissive", idempotency_key: idempotency_key(invitations) }), messages.size)
+    rescue StandardError => e
+      # The library has no class of its own for "forbidden", such as a sender's domain that isn't set up.
+      refused = REFUSED.any? { |kind| e.is_a?(kind) } || (e.is_a?(Resend::Error) && e.instance_variable_get(:@code) == 403)
+      Rails.logger.error("[OrgInviteEmail] #{refused ? "nothing sent" : "no clear answer"}: #{e.class}")
+      messages.map { refused ? :refused : :unclear }
+    end
+
+    # The answer holds an ID for each email that went out, in our order, and the places of the ones that were refused.
+    # When the two don't add up, we can't say which ID belongs to whom.
+    def read_answer(response, count)
+      refused = Array(response[:errors]).map { |error| error["index"] }
+      ids = Array(response[:data]).map { |email| email["id"].presence }
+      places = (0...count).to_a - refused
+      return [ :unclear ] * count unless ids.all? && ids.uniq.size == ids.size && ids.size == places.size && count - refused.size == places.size
+
+      Array.new(count) { |place| refused.include?(place) ? :refused : ids[places.index(place)] }
+    end
 
     # The same until an answer is clear, so that a second try can't send a second email. A renewed link is a new email.
     def idempotency_key(invitations)
       Digest::SHA256.hexdigest(invitations.map { |invitation| [ invitation.id, invitation.token, invitation.send_attempts ] }.to_json)
     end
 
-    # What went wrong is logged by its kind only: the message can quote someone's address.
-    def note_sent(invitation, email)
-      Rails.logger.info("[OrgInviteEmail] sent invitation #{invitation.id}")
-      invitation.update!(
-        delivery_status: "sent", delivery_error: nil, last_sent_at: Time.current,
-        send_attempts: invitation.send_attempts + 1, provider_message_id: email&.fetch("id", nil)
-      )
-    end
-
-    def note_not_sent(invitations, reason)
-      invitations.each do |invitation|
-        Rails.logger.error("[OrgInviteEmail] invitation #{invitation.id} not sent: #{reason}")
-        invitation.update!(delivery_status: "failed", delivery_error: NOT_SENT, send_attempts: invitation.send_attempts + 1)
+    # While we waited, someone may have renewed or revoked the invitation, or the student accepted it. Then this is
+    # about an old link and isn't saved. Returns whether the invitation is still there.
+    def note(invitation, outcome)
+      Rails.logger.info("[OrgInviteEmail] invitation #{invitation.id}: #{outcome.is_a?(Symbol) ? outcome : "sent"}")
+      result = case outcome
+      when :refused then { delivery_status: "failed", delivery_error: NOT_SENT, send_attempts: invitation.send_attempts + 1 }
+      when :unclear then { delivery_status: "unknown", delivery_error: NOT_SURE }
+      else { delivery_status: "sent", delivery_error: nil, last_sent_at: Time.current, send_attempts: invitation.send_attempts + 1, provider_message_id: outcome }
       end
-    end
-
-    def note_not_sure(invitations, reason)
-      invitations.each do |invitation|
-        Rails.logger.error("[OrgInviteEmail] no clear answer for invitation #{invitation.id}: #{reason}")
-        invitation.update!(delivery_status: "unknown", delivery_error: NOT_SURE)
-      end
+      # The teacher hears it even if it can't be saved.
+      invitation.assign_attributes(result)
+      OrganizationInvitation.where(id: invitation.id, token: invitation.token, accepted_at: nil).update_all(result.merge(updated_at: Time.current))
+      invitation.reload
+      true
+    rescue ActiveRecord::RecordNotFound
+      false
+    rescue ActiveRecord::ActiveRecordError => e
+      Rails.logger.error("[OrgInviteEmail] could not save what became of invitation #{invitation.id}: #{e.class}")
+      true
     end
 
     def message(invitation, invitation_url)

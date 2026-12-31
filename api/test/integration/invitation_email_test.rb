@@ -41,6 +41,57 @@ class InvitationEmailTest < ActionDispatch::IntegrationTest
     assert_nil response.parsed_body.dig("invitation", "delivery_error")
   end
 
+  test "a link that was renewed while its email was sent comes back as it is now" do
+    answer do
+      OrganizationInvitation.sole.renew!(invited_by: @teacher, role: "student")
+      { data: [ { "id" => "one" } ] }
+    end
+    ask :post, "invite", email: "ana@example.test", role: "student"
+
+    assert_response :created
+    invitation = response.parsed_body.fetch("invitation")
+    assert_equal "pending", invitation.fetch("delivery_status")
+    assert_equal OrganizationInvitation.sole.token, invitation.fetch("invitation_url")[/#invite=(.+)/, 1]
+  end
+
+  test "an invitation that was revoked while its email was sent has no link to hand out" do
+    revoked = -> { OrganizationInvitation.find_by!(email: "ana@example.test").destroy!; { data: [ { "id" => "one" }, { "id" => "two" } ] } }
+    answer { revoked.call.merge(data: [ { "id" => "one" } ]) }
+    ask :post, "invite", email: "ana@example.test", role: "student"
+    assert_response :unprocessable_entity
+    assert_equal [ "Invitation is no longer pending" ], response.parsed_body.fetch("errors")
+
+    answer { revoked.call }
+    ask :post, "bulk_invite", emails: "ana@example.test ben@example.test"
+    assert_response :multi_status
+    assert_equal [ [ "ben@example.test", "sent" ] ], response.parsed_body.fetch("invitations").map { |invitation| invitation.values_at("email", "delivery_status") }
+    assert_equal [ { "email" => "ana@example.test", "errors" => [ "Invitation is no longer pending" ] } ], response.parsed_body.fetch("errors")
+  end
+
+  test "a failure after the email went out does not say that nothing was sent" do
+    answer { |messages| { data: messages.each_index.map { |index| { "id" => index.to_s } } } }
+    create = AuditEvent.method(:create!)
+    AuditEvent.define_singleton_method(:create!) { |*| raise ActiveRecord::ConnectionNotEstablished }
+    ask :post, "invite", email: "ana@example.test", role: "student"
+    assert_response :created
+    assert_equal "sent", response.parsed_body.dig("invitation", "delivery_status")
+    ask :post, "invitations/#{response.parsed_body.dig("invitation", "id")}/resend"
+    assert_response :success
+    ask :post, "bulk_invite", emails: "ben@example.test cat@example.test"
+    assert_response :created
+    assert_equal %w[sent sent], response.parsed_body.fetch("invitations").pluck("delivery_status")
+  ensure
+    AuditEvent.define_singleton_method(:create!, create)
+  end
+
+  test "the list holds the largest class that can be invited at once" do
+    ENV.delete("RESEND_API_KEY")
+    ask :post, "bulk_invite", emails: Array.new(100) { |index| "student#{index}@example.test" }.join(" ")
+    assert_response :created
+    ask :get, "invitations"
+    assert_equal 100, response.parsed_body.fetch("invitations").size
+  end
+
   test "without a key for email, the page can tell before anyone is invited, and the link works" do
     ENV.delete("RESEND_API_KEY")
     answer { flunk "Nothing should be sent" }

@@ -54,7 +54,7 @@ class OrganizationInviteEmailServiceTest < ActiveSupport::TestCase
   end
 
   test "says that an email was not sent when the service refuses it or can't be reached" do
-    [ Resend::Error::InvalidRequestError.new("first@example.com is not allowed"), Resend::Error.new("domain", 403), Errno::ECONNREFUSED.new, SocketError.new, Net::OpenTimeout.new ].each do |error|
+    [ Resend::Error::InvalidRequestError.new("first@example.com is not allowed"), Resend::Error.new("domain", 403), Resend::Error::RateLimitExceededError.new("slow down", 429), Errno::ECONNREFUSED.new, SocketError.new, Net::OpenTimeout.new ].each do |error|
       answer { raise error }
       deliver @first
 
@@ -63,7 +63,10 @@ class OrganizationInviteEmailServiceTest < ActiveSupport::TestCase
   end
 
   test "says that it can't tell when no clear answer comes, and a second try can't send twice" do
-    [ Resend::Error::InternalServerError.new("unexpected"), Net::ReadTimeout.new, Errno::ECONNRESET.new, EOFError.new ].each do |error|
+    [
+      Resend::Error::InternalServerError.new("unexpected"), *[ 408, 409, 502, 503, 504, nil ].map { |code| Resend::Error.new("no", code) },
+      Net::ReadTimeout.new, Errno::ECONNRESET.new, EOFError.new, Net::HTTPBadResponse.new, Net::ProtocolError.new, Zlib::DataError.new
+    ].each do |error|
       answer { raise error }
       deliver @first
 
@@ -78,6 +81,57 @@ class OrganizationInviteEmailServiceTest < ActiveSupport::TestCase
     @first.renew!(invited_by: @first.invited_by, role: "student")
     deliver @first
     assert_equal 3, keys.uniq.size, "A new link is a new email"
+  end
+
+  test "an email counts as sent only when each one has an ID of its own" do
+    one, two = { "id" => "one" }, { "id" => "two" }
+    [
+      {}, { data: nil }, { data: [] }, { data: [ one ] }, { data: [ one, {} ] }, { data: [ one, one ] }, { data: { "id" => "one" } }, { data: [ one, two, { "id" => "three" } ] },
+      { data: [ one, two ], errors: [ { "index" => 0 } ] }, { data: [ one ], errors: [ { "message" => "no index" } ] }, { data: [ one ], errors: [ { "index" => 2 } ] },
+      { data: [ one ], errors: [ { "index" => "0" } ] }, { data: [], errors: [ { "index" => 0 }, { "index" => 0 } ] }, { data: [ one ], errors: "no" }
+    ].each do |unclear|
+      answer { unclear }
+      deliver @first, @second
+
+      assert_equal %w[unknown unknown], [ @first, @second ].map { |invitation| invitation.reload.delivery_status }, unclear.inspect
+      assert_nil @first.provider_message_id
+    end
+    assert_match(/could send it twice/, @first.delivery_error)
+  end
+
+  test "an answer about an old link is not saved on the new one" do
+    old_link = link(@first)
+    answer do
+      OrganizationInvitation.find(@first.id).renew!(invited_by: @first.invited_by, role: "student")
+      { data: [ { "id" => "one" } ] }
+    end
+
+    assert_equal [ @first ], deliver(@first)
+    assert_equal "pending", @first.delivery_status, "The new link was not in that email"
+    assert_equal [ "pending", nil, 0 ], OrganizationInvitation.find(@first.id).then { |saved| [ saved.delivery_status, saved.provider_message_id, saved.send_attempts ] }
+    assert_not_equal old_link, link(@first)
+  end
+
+  test "an invitation that was accepted or revoked meanwhile stays that way" do
+    answer do
+      OrganizationInvitation.find(@first.id).update!(accepted_at: Time.current)
+      OrganizationInvitation.find(@second.id).destroy!
+      { data: [ { "id" => "one" }, { "id" => "two" } ] }
+    end
+
+    assert_equal [ @first ], deliver(@first, @second)
+    assert @first.accepted?
+    assert_equal "pending", @first.delivery_status
+  end
+
+  test "says what became of an email also when that can't be saved" do
+    answer { { data: [ { "id" => "one" } ] } }
+    OrganizationInvitation.define_singleton_method(:where) { |*| raise ActiveRecord::ConnectionNotEstablished }
+
+    assert_equal [ @first ], deliver(@first)
+    assert_equal "sent", @first.delivery_status
+  ensure
+    OrganizationInvitation.singleton_class.remove_method(:where)
   end
 
   # These two go through the real library, to a stand-in for the service on this computer.

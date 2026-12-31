@@ -119,7 +119,7 @@ module ClerkAuthenticatable
     response = HTTParty.get(
       "https://api.clerk.com/v1/users/#{clerk_id}",
       headers: { "Authorization" => "Bearer #{ENV.fetch('CLERK_SECRET_KEY')}" },
-      timeout: 5
+      timeout: 5, open_timeout: 5, read_timeout: 5
     )
     return {} unless response.success?
 

@@ -2780,15 +2780,15 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
                   </div>
                   {!invitation.accepted_at && (
                     <div className="invite-actions">
-                      <button className="secondary compact" type="button" disabled={workspaceArchived} onClick={() => copyInvitationLink(invitation)}>
+                      <button className="secondary compact" type="button" disabled={workspaceArchived} aria-label={`Copy link for ${invitation.email || 'this person'}`} onClick={() => copyInvitationLink(invitation)}>
                         <Copy size={14} /> Copy link
                       </button>
                       {emailAvailable && (
-                        <button className="secondary compact" type="button" disabled={workspaceArchived || invitationSending !== null} onClick={() => resendInvitation(invitation)}>
+                        <button className="secondary compact" type="button" disabled={workspaceArchived || invitationSending !== null} aria-label={`${invitationSending === invitation.id ? 'Sending…' : 'Resend'} to ${invitation.email || 'this person'}`} onClick={() => resendInvitation(invitation)}>
                           <Send size={14} /> {invitationSending === invitation.id ? 'Sending…' : 'Resend'}
                         </button>
                       )}
-                      <button className="danger-quiet compact" type="button" disabled={workspaceArchived} onClick={() => revokeInvitation(invitation)}>
+                      <button className="danger-quiet compact" type="button" disabled={workspaceArchived} aria-label={`Revoke invitation for ${invitation.email || 'this person'}`} onClick={() => revokeInvitation(invitation)}>
                         <Trash2 size={14} /> Revoke
                       </button>
                     </div>

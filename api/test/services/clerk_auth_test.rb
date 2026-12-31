@@ -37,6 +37,26 @@ class ClerkAuthTest < ActiveSupport::TestCase
     assert_nil verify(token(algorithm: "RS512"))
   end
 
+  # The limits for sending email hold for every HTTParty request that doesn't name its own.
+  test "asks Clerk with limits of five seconds" do
+    limits = []
+    connect = HTTParty::ConnectionAdapter.method(:call)
+    HTTParty::ConnectionAdapter.define_singleton_method(:call) do |uri, options|
+      connect.call(uri, options).then { |connection| limits << [ connection.open_timeout, connection.read_timeout ] }
+      raise Net::OpenTimeout
+    end
+    key_before = ENV["CLERK_SECRET_KEY"]
+    ENV["CLERK_SECRET_KEY"] = "test-only"
+    Rails.cache.clear
+    ClerkAuth.send(:fetch_jwks)
+    ApplicationController.new.send(:fetch_clerk_profile, "user_1")
+
+    assert_equal [ [ 5, 5 ], [ 5, 5 ] ], limits
+  ensure
+    HTTParty::ConnectionAdapter.define_singleton_method(:call, connect)
+    ENV["CLERK_SECRET_KEY"] = key_before
+  end
+
   private
 
   def claims(**changes)

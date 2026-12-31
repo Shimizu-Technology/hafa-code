@@ -18,7 +18,9 @@ describe('what a teacher hears about an invitation', () => {
   })
 
   it('says where the link is when it could not be copied', () => {
-    expect(invitationNotice([invitation('sent')], 0, false)).toBe('Invitation sent. The link is in the classroom panel too.')
+    const text = 'Invitation sent. The link is in the classroom panel too.'
+    expect(invitationNotice([invitation('sent')], 0, false)).toBe(text)
+    expect(noticeTone(text)).toBe('success')
   })
 
   it('counts a class', () => {

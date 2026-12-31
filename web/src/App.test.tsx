@@ -2973,7 +2973,8 @@ describe('App language guide practice projects', () => {
       expect(within(panel).getByRole('button', { name: 'Create link' })).toBeTruthy()
       expect(panel.textContent).toContain('Copy it and send it to them yourself.')
       expect(panel.textContent).not.toMatch(/emails each|send invite|resend/i)
-      expect(within(panel).getAllByRole('button', { name: 'Copy link' })).toHaveLength(9)
+      expect(within(panel).getAllByRole('button', { name: /^Copy link for student\d@example\.test$/ })).toHaveLength(9)
+      expect(within(panel).getByRole('button', { name: 'Revoke invitation for student9@example.test' })).toBeTruthy()
 
       await user.click(within(panel).getByLabelText('Student emails'))
       await user.paste('a@example.test b@example.test')
@@ -2997,7 +2998,7 @@ describe('App language guide practice projects', () => {
       expect(within(panel).getByRole('button', { name: 'Send invite' })).toHaveProperty('disabled', false)
 
       vi.spyOn(api, 'resendOrgInvitation').mockResolvedValue({ data: invited(2, 'sent'), error: null })
-      await user.click(within(panel).getAllByRole('button', { name: 'Resend' })[0])
+      await user.click(within(panel).getByRole('button', { name: 'Resend to student2@example.test' }))
       expect(await screen.findByText('Invitation sent. The link is in the classroom panel too.')).toBeTruthy()
       expect(within(panel).getByText('student · sent')).toBeTruthy()
     })
