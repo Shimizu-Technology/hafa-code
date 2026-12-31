@@ -46,15 +46,20 @@ module ClerkAuthenticatable
   def find_or_create_user(clerk_id:, email:, first_name:, last_name:, fresh: false)
     return nil if clerk_id.blank?
 
+    user = User.find_by(clerk_id: clerk_id)
     if email.blank? && ENV["CLERK_SECRET_KEY"].present?
-      profile = clerk_profile(clerk_id, fresh: fresh)
+      profile = kept_profile(user) unless fresh
+      unless profile
+        profile = fresh ? ClerkProfiles.ask_alone(clerk_id) : ClerkProfiles.ask(clerk_id, wait: user.nil?)
+        # Clerk can take seconds, and the account can have changed meanwhile.
+        user = User.find_by(clerk_id: clerk_id)
+      end
       email = profile[:email]
       first_name ||= profile[:first_name]
       last_name ||= profile[:last_name]
     end
 
     @verified_email = email.presence
-    user = User.find_by(clerk_id: clerk_id)
     if user
       updates = { last_sign_in_at: Time.current }
       updates[:email] = email if email.present? && email != user.email
@@ -97,7 +102,10 @@ module ClerkAuthenticatable
       role: owner_admin_email?(email) ? :admin : :student,
       last_sign_in_at: Time.current
     )
-    user if saved
+    return user if saved
+
+    # Another first request of the same person made the account meanwhile.
+    User.find_by("clerk_id = ? AND LOWER(email) = ?", clerk_id, email.downcase)
   end
 
   # The address or the Clerk ID can belong to another account already. Then this one stays as it is, and the
@@ -118,14 +126,9 @@ module ClerkAuthenticatable
   end
 
   # A kept answer only says who a person we know is. An address that gives an account, a class or a role is asked for now.
-  def clerk_profile(clerk_id, fresh:)
-    return ClerkProfiles.ask_alone(clerk_id) if fresh
-
-    known = User.find_by(clerk_id: clerk_id)
-    kept = ClerkProfiles.kept(clerk_id) if known
-    return kept if kept && (known.admin? || !owner_admin_email?(kept[:email]))
-
-    ClerkProfiles.ask(clerk_id, wait: known.nil?)
+  def kept_profile(user)
+    kept = ClerkProfiles.kept(user.clerk_id) if user
+    kept if kept && (user.admin? || !owner_admin_email?(kept[:email]))
   end
 
   def owner_admin_email?(email)
