@@ -177,10 +177,23 @@ test('teacher can send, resend, revoke, and export from the classroom controls',
 
   await page.getByLabel('Student emails').fill('new.student@example.test')
   const inviteCreated = page.waitForResponse((response) => response.url().endsWith(`/api/v1/organizations/${CLASSROOM_ID}/invite`) && response.status() === 201)
-  await page.getByRole('button', { name: 'Send invite' }).click()
+  // The test server has no key for email, and the page says so.
+  await page.getByRole('button', { name: 'Create link' }).click()
   await inviteCreated
+  await expect(page.getByText(/^Invitation created\. The link/)).toBeVisible()
   const invitation = page.locator('.invite-row').filter({ hasText: 'new.student@example.test' })
   await expect(invitation).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Resend' })).toHaveCount(0)
+
+  await page.route(`**/api/v1/organizations/${CLASSROOM_ID}/invitations`, async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: { ...await response.json(), email_available: true } })
+  })
+  await page.reload()
+  await switchToClassroom(page)
+  await page.getByRole('button', { name: 'Classroom' }).click()
+  await page.getByRole('tab', { name: 'Invitations' }).click()
+  await expect(page.getByRole('button', { name: 'Send invite' })).toBeVisible()
 
   const resent = page.waitForResponse((response) => response.url().includes('/resend') && response.status() === 200)
   await invitation.getByRole('button', { name: 'Resend' }).click()

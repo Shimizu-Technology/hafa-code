@@ -5,6 +5,7 @@ import {
   Copy,
   DatabaseBackup,
   Download,
+  Link as LinkIcon,
   Loader2,
   Search,
   RotateCcw,
@@ -149,6 +150,7 @@ import {
 import { aboutOnArrival, clearAboutAddress, forgetFrontPage, frontPageOnArrival, isUnclaimedStarter } from './lib/frontPage'
 import { isLegacySiteHost, PUBLIC_SITE_URL } from './lib/siteConfig'
 import { LESSON_LINKS_STORAGE_KEY, allowDevReturnOrigins, lessonAllowsHint, lessonReturnForProject, loadLessonLinks, mergeLessonLinks, recordLessonLink, replaceLessonProjectId, saveLessonLinks, type LessonLinks } from './lib/lessonLinks'
+import { deliveryLabel, invitationNotice } from './lib/invitations'
 import { projectKindCanRun } from './lib/languageRegistry'
 import { buildHintHandoffUrl, hintFilesSignature, openHintHandoff, parseHintTarget, type HintRunRecord } from './lib/hintHandoff'
 import { e2eAuthEnabled } from './lib/e2eAuth'
@@ -219,6 +221,10 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   const [orgMembersError, setOrgMembersError] = useState('')
   const [orgMembersReloadRevision, setOrgMembersReloadRevision] = useState(0)
   const [orgInvitations, setOrgInvitations] = useState<CloudOrgInvitation[]>([])
+  /** Whether the server can send email. Until it says so, the page offers links and promises no email. */
+  const [emailAvailable, setEmailAvailable] = useState(false)
+  /** The invitation being sent again, or `new` while new ones are sent. A second click would replace the links. */
+  const [invitationSending, setInvitationSending] = useState<number | 'new' | null>(null)
   const [auditEvents, setAuditEvents] = useState<CloudAuditEvent[]>([])
   const [inviteEmailDraft, setInviteEmailDraft] = useState('')
   const [inviteRoleDraft, setInviteRoleDraft] = useState<CloudOrgInvitation['role']>('student')
@@ -466,6 +472,10 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   const ownsProject = !account || !project.owner || project.owner.id === account.id
   const canEditProject = ownsProject && !workspaceArchived
   const currentProjectOwnerLabel = projectOwnerLabel(project, account?.id)
+  const manyInvited = inviteEmailDraft.split(/[\s,;]+/).filter(Boolean).length > 1
+  const inviteButtonLabel = invitationSending === 'new'
+    ? (emailAvailable ? 'Sending…' : 'Creating…')
+    : `${emailAvailable ? 'Send invite' : 'Create link'}${manyInvited ? 's' : ''}`
   const pendingInvitations = orgInvitations.filter((invitation) => !invitation.accepted_at)
   const memberSearch = memberSearchDraft.trim().toLowerCase()
   const filteredOrgMembers = orgMembers.filter((member) => {
@@ -1053,7 +1063,10 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     if (!isSignedIn || !activeOrganizationId || !canInviteOrgMembers) return
 
     api.getOrgInvitations(activeOrganizationId).then((res) => {
-      if (res.data) setOrgInvitations(res.data)
+      if (res.data) {
+        setOrgInvitations(res.data.invitations)
+        setEmailAvailable(res.data.emailAvailable)
+      }
       if (res.error) setNotice(`Could not load invitations: ${res.error}`)
     })
   }, [activeOrganizationId, canInviteOrgMembers, isSignedIn])
@@ -1452,7 +1465,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
 
   const inviteOrgMember = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!activeOrganizationId) return
+    if (!activeOrganizationId || invitationSending) return
 
     const emails = inviteEmailDraft.split(/[\s,;]+/)
       .map((email) => email.trim().toLowerCase())
@@ -1464,12 +1477,14 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     }
 
     const role = canManageOrgMembers ? inviteRoleDraft : 'student'
+    setInvitationSending('new')
     const res = emails.length === 1
       ? await api.createOrgInvitation(activeOrganizationId, emails[0], role).then((single) => ({
           data: single.data ? { invitations: [single.data], errors: [] } : null,
           error: single.error,
         }))
       : await api.createOrgInvitations(activeOrganizationId, emails, role)
+    setInvitationSending(null)
     if (res.error || !res.data || res.data.invitations.length === 0) {
       setNotice(`Could not create invitation${emails.length === 1 ? '' : 's'}: ${res.error || res.data?.errors.map((error) => `${error.email}: ${error.errors.join(', ')}`).join('; ') || 'unknown error'}`)
       return
@@ -1486,15 +1501,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     setInviteRoleDraft('student')
     setLastInviteUrl(url)
     const copied = await writeClipboardText(url)
-    const failedCount = res.data.errors.length
-    const queuedCount = createdInvitations.filter((invitation) => invitation.email_queued).length
-    if (createdInvitations.length > 1) {
-      setNotice(`${createdInvitations.length} invitation${createdInvitations.length === 1 ? '' : 's'} created${queuedCount ? `; ${queuedCount} email${queuedCount === 1 ? '' : 's'} queued` : ''}${failedCount ? `; ${failedCount} failed` : ''}.`)
-    } else if (latestInvitation.email_queued) {
-      setNotice(copied ? 'Invitation email queued. Backup link copied.' : 'Invitation email queued. Backup link is in the classroom panel.')
-    } else {
-      setNotice(copied ? 'Invitation created. Email is not configured yet, so the link was copied.' : 'Invitation created. Email is not configured yet, so copy the link from the classroom panel.')
-    }
+    setNotice(invitationNotice(createdInvitations, res.data.errors.length, copied))
     setClassroomTab('invitations')
   }
 
@@ -1506,9 +1513,11 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
   }
 
   const resendInvitation = async (invitation: CloudOrgInvitation) => {
-    if (!activeOrganizationId || !invitation.id) return
+    if (!activeOrganizationId || !invitation.id || invitationSending) return
 
+    setInvitationSending(invitation.id)
     const res = await api.resendOrgInvitation(activeOrganizationId, invitation.id)
+    setInvitationSending(null)
     if (res.error || !res.data) {
       setNotice(`Could not resend invitation: ${res.error || 'unknown error'}`)
       return
@@ -1517,7 +1526,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     const url = res.data.invitation_url || invitationUrl(res.data.token)
     setOrgInvitations((current) => current.map((candidate) => candidate.id === res.data!.id ? res.data! : candidate))
     setLastInviteUrl(url)
-    setNotice(res.data.email_queued ? 'Invitation email queued to resend.' : 'Invitation link renewed, but email is not configured yet.')
+    setNotice(invitationNotice([res.data], 0, false))
   }
 
   const revokeInvitation = async (invitation: CloudOrgInvitation) => {
@@ -2738,9 +2747,13 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
                     {canManageOrgMembers && <option value="instructor">Instructor</option>}
                   </select>
                 </label>
-                <button type="submit" disabled={workspaceArchived}><Send size={16} /> Send invite{inviteEmailDraft.split(/[\s,;]+/).filter(Boolean).length > 1 ? 's' : ''}</button>
+                <button type="submit" disabled={workspaceArchived || invitationSending !== null}>
+                  {emailAvailable ? <Send size={16} /> : <LinkIcon size={16} />} {inviteButtonLabel}
+                </button>
               </form>
-              <p className="helper-text">Paste one email or a whole roster separated by lines, commas, or spaces. Hafa Code emails invitations when delivery is configured and keeps each link here as a backup.</p>
+              <p className="helper-text">Paste one email or a whole roster separated by lines, commas, or spaces. {emailAvailable
+                ? 'Hafa Code emails each person a link, and keeps the links here too.'
+                : 'Hafa Code makes a link for each person. Copy it and send it to them yourself.'}</p>
               {lastInviteUrl && (
                 <label className="file-path-field invite-link-field" htmlFor="last-invite-url">
                   <span>Latest invite link</span>
@@ -2755,25 +2768,27 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
                 <strong>Invitations</strong>
                 <small>{pendingInvitations.length} pending</small>
               </div>
-              {orgInvitations.slice(0, 6).map((invitation) => (
+              {orgInvitations.map((invitation) => (
                 <div key={invitation.id ?? invitation.token} className="invite-row">
                   <div>
                     <strong>{invitation.email || 'Invitation'}</strong>
                     <small>
                       {invitation.role}
-                      {invitation.accepted_at ? ' · accepted' : ` · ${invitation.delivery_status || 'pending'}`}
+                      {invitation.accepted_at ? ' · accepted' : ` · ${deliveryLabel(invitation)}`}
                     </small>
                     {invitation.delivery_error && <small className="invite-delivery-error">{invitation.delivery_error}</small>}
                   </div>
                   {!invitation.accepted_at && (
                     <div className="invite-actions">
-                      <button className="secondary compact" type="button" disabled={workspaceArchived} onClick={() => copyInvitationLink(invitation)}>
+                      <button className="secondary compact" type="button" disabled={workspaceArchived} aria-label={`Copy link for ${invitation.email || 'this person'}`} onClick={() => copyInvitationLink(invitation)}>
                         <Copy size={14} /> Copy link
                       </button>
-                      <button className="secondary compact" type="button" disabled={workspaceArchived} onClick={() => resendInvitation(invitation)}>
-                        <Send size={14} /> Resend
-                      </button>
-                      <button className="danger-quiet compact" type="button" disabled={workspaceArchived} onClick={() => revokeInvitation(invitation)}>
+                      {emailAvailable && (
+                        <button className="secondary compact" type="button" disabled={workspaceArchived || invitationSending !== null} aria-label={`${invitationSending === invitation.id ? 'Sending…' : 'Resend'} to ${invitation.email || 'this person'}`} onClick={() => resendInvitation(invitation)}>
+                          <Send size={14} /> {invitationSending === invitation.id ? 'Sending…' : 'Resend'}
+                        </button>
+                      )}
+                      <button className="danger-quiet compact" type="button" disabled={workspaceArchived} aria-label={`Revoke invitation for ${invitation.email || 'this person'}`} onClick={() => revokeInvitation(invitation)}>
                         <Trash2 size={14} /> Revoke
                       </button>
                     </div>

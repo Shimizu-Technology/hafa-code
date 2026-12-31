@@ -2917,7 +2917,7 @@ describe('App language guide practice projects', () => {
     }
     const getProjects = vi.spyOn(api, 'getProjects').mockResolvedValue({ data: [], error: null })
     vi.spyOn(api, 'getOrgMembers').mockResolvedValue({ data: [student], error: null })
-    vi.spyOn(api, 'getOrgInvitations').mockResolvedValue({ data: [], error: null })
+    vi.spyOn(api, 'getOrgInvitations').mockResolvedValue({ data: { emailAvailable: false, invitations: [] }, error: null })
     vi.spyOn(api, 'getOrganizationProjects').mockResolvedValue({ data: [summary], error: null })
     const getProject = vi.spyOn(api, 'getProject').mockResolvedValue({ data: reviewedProject, error: null })
     vi.spyOn(api, 'getProjectComments').mockResolvedValue({ data: { comments: [], unread_count: 0 }, error: null })
@@ -2940,6 +2940,68 @@ describe('App language guide practice projects', () => {
     expect(within(actions).getByRole('button', { name: 'Delete' })).toHaveProperty('disabled', true)
     expect(within(actions).getByRole('button', { name: 'Duplicate' })).toHaveProperty('disabled', false)
     expect(Object.values({ ...localStorage }).join()).not.toContain('student secret')
+  })
+
+  describe('inviting a class', () => {
+    const organization = { id: 20, name: 'Period 1', slug: 'period-1', role: 'owner' as const }
+    const invited = (id: number, delivery_status: 'pending' | 'sent' | 'failed') =>
+      ({ id, token: `token-${id}`, email: `student${id}@example.test`, role: 'student' as const, invitation_url: `https://example.test/#invite=token-${id}`, delivery_status, expires_at: '2027-02-01T00:00:00Z' })
+
+    const openInvitations = async (user: ReturnType<typeof userEvent.setup>, emailAvailable: boolean, invitations = [invited(1, 'pending')]) => {
+      authHarness.value = {
+        isSignedIn: true,
+        isLoading: false,
+        user: { id: 7, email: 'teacher@example.com', first_name: 'Tess', last_name: 'Teacher', full_name: 'Tess Teacher', role: 'user' },
+        organizations: [organization],
+        syncSession: vi.fn(),
+        cloudAuth: TEST_CLOUD_AUTH,
+      }
+      vi.spyOn(api, 'getProjects').mockResolvedValue({ data: [], error: null })
+      vi.spyOn(api, 'getOrgMembers').mockResolvedValue({ data: [], error: null })
+      vi.spyOn(api, 'getOrganizationProjects').mockResolvedValue({ data: [], error: null })
+      vi.spyOn(api, 'getOrgInvitations').mockResolvedValue({ data: { emailAvailable, invitations }, error: null })
+      render(<App />)
+      await user.selectOptions(within(await openSettings(user)).getByLabelText('Switch workspace'), '20')
+      await user.click(await screen.findByRole('button', { name: 'Classroom' }))
+      await user.click(await screen.findByRole('tab', { name: 'Invitations' }))
+      return document.getElementById('classroom-invitations-panel')!
+    }
+
+    it('promises no email when the server can send none, and has every link', async () => {
+      const user = userEvent.setup()
+      const panel = await openInvitations(user, false, Array.from({ length: 9 }, (_, index) => invited(index + 1, 'pending')))
+      expect(within(panel).getByRole('button', { name: 'Create link' })).toBeTruthy()
+      expect(panel.textContent).toContain('Copy it and send it to them yourself.')
+      expect(panel.textContent).not.toMatch(/emails each|send invite|resend/i)
+      expect(within(panel).getAllByRole('button', { name: /^Copy link for student\d@example\.test$/ })).toHaveLength(9)
+      expect(within(panel).getByRole('button', { name: 'Revoke invitation for student9@example.test' })).toBeTruthy()
+
+      await user.click(within(panel).getByLabelText('Student emails'))
+      await user.paste('a@example.test b@example.test')
+      expect(within(panel).getByRole('button', { name: 'Create links' })).toBeTruthy()
+    })
+
+    it('sends once, also when clicked twice, and says what became of the email', async () => {
+      const user = userEvent.setup()
+      const panel = await openInvitations(user, true)
+      let answer!: (value: Awaited<ReturnType<typeof api.createOrgInvitation>>) => void
+      const create = vi.spyOn(api, 'createOrgInvitation').mockReturnValue(new Promise((resolve) => { answer = resolve }))
+      await user.click(within(panel).getByLabelText('Student emails'))
+      await user.paste('student2@example.test')
+      await user.dblClick(within(panel).getByRole('button', { name: 'Send invite' }))
+      expect(within(panel).getByRole('button', { name: 'Sending…' })).toHaveProperty('disabled', true)
+      expect(create).toHaveBeenCalledOnce()
+
+      await act(async () => answer({ data: invited(2, 'failed'), error: null }))
+      expect(await screen.findByText(/^The email could not be sent\. The link/)).toBeTruthy()
+      expect(within(panel).getByText('student · not sent')).toBeTruthy()
+      expect(within(panel).getByRole('button', { name: 'Send invite' })).toHaveProperty('disabled', false)
+
+      vi.spyOn(api, 'resendOrgInvitation').mockResolvedValue({ data: invited(2, 'sent'), error: null })
+      await user.click(within(panel).getByRole('button', { name: 'Resend to student2@example.test' }))
+      expect(await screen.findByText('Invitation sent. The link is in the classroom panel too.')).toBeTruthy()
+      expect(within(panel).getByText('student · sent')).toBeTruthy()
+    })
   })
 
   describe('pilot learner trust', () => {

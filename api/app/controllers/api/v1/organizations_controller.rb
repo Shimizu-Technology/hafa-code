@@ -1,6 +1,8 @@
 module Api
   module V1
     class OrganizationsController < ApplicationController
+      NO_LONGER_PENDING = "Invitation is no longer pending"
+
       before_action :authenticate_user!
       before_action :set_organization, only: [
         :show,
@@ -183,16 +185,9 @@ module Api
         return render_email_domain_error unless invitation_email_domain_allowed?(normalized_email)
         begin
           invitation = create_or_renew_invitation(normalized_email, role)
-          invitation_url = organization_invitation_url(invitation)
-          email_queued = enqueue_invitation_email(invitation, invitation_url)
-          audit_event!(
-            "organization.invitation.created",
-            organization: @organization,
-            target: invitation,
-            metadata: { role: invitation.role, email_queued: email_queued }
-          )
+          return render_no_longer_pending if deliver_invitations([ invitation ], "organization.invitation.created").empty?
 
-          render json: { invitation: invitation_json(invitation, invitation_url: invitation_url, email_queued: email_queued) }, status: :created
+          render json: { invitation: invitation_json(invitation, invitation_url: organization_invitation_url(invitation)) }, status: :created
         rescue ActiveRecord::RecordInvalid => e
           render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -213,7 +208,7 @@ module Api
         return render json: { errors: [ "Enter at least one email address" ] }, status: :unprocessable_entity if emails.empty?
         return render json: { errors: [ "Invite up to 100 people at a time" ] }, status: :unprocessable_entity if emails.length > 100
 
-        invitations = []
+        created = []
         errors = []
         emails.each do |email|
           unless invitation_email_domain_allowed?(email)
@@ -222,22 +217,15 @@ module Api
           end
 
           begin
-            invitation = create_or_renew_invitation(email, role)
+            created << create_or_renew_invitation(email, role)
           rescue ActiveRecord::RecordInvalid => e
             errors << { email: email, errors: e.record.errors.full_messages }
-            next
           end
-
-          invitation_url = organization_invitation_url(invitation)
-          email_queued = enqueue_invitation_email(invitation, invitation_url)
-          audit_event!(
-            "organization.invitation.created",
-            organization: @organization,
-            target: invitation,
-            metadata: { role: invitation.role, email_queued: email_queued, bulk: true }
-          )
-          invitations << invitation_json(invitation, invitation_url: invitation_url, email_queued: email_queued)
         end
+
+        delivered = created.any? ? deliver_invitations(created, "organization.invitation.created", bulk: true) : []
+        errors.concat((created - delivered).map { |invitation| { email: invitation.email, errors: [ NO_LONGER_PENDING ] } })
+        invitations = delivered.map { |invitation| invitation_json(invitation, invitation_url: organization_invitation_url(invitation)) }
 
         render json: { invitations: invitations, errors: errors }, status: errors.any? ? :multi_status : :created
       end
@@ -245,26 +233,22 @@ module Api
       def invitations
         return render_forbidden unless can_invite_org_member?(current_user, @organization)
 
-        invitations = manageable_invitations.pending.order(created_at: :desc).limit(50)
-        render json: { invitations: invitations.map { |invitation| invitation_json(invitation, invitation_url: organization_invitation_url(invitation, require_configured_origin: false)) } }
+        invitations = manageable_invitations.pending.order(created_at: :desc).limit(200)
+        render json: {
+          email_available: OrganizationInviteEmailService.configured?,
+          invitations: invitations.map { |invitation| invitation_json(invitation, invitation_url: organization_invitation_url(invitation, require_configured_origin: false)) }
+        }
       end
 
       def resend_invitation
         return render_forbidden unless can_invite_org_member?(current_user, @organization)
         return render_archived_organization_error if @organization.archived?
         return render_forbidden("Only organization owners can resend instructor invitations.") unless can_manage_invitation_role?(@invitation.role)
-        return render json: { errors: [ "Invitation is no longer pending" ] }, status: :unprocessable_entity unless invitation_pending?(@invitation)
+        return render_no_longer_pending unless invitation_pending?(@invitation)
         return render_invitation_url_configuration_error unless frontend_origin
+        return render_no_longer_pending if deliver_invitations([ @invitation ], "organization.invitation.resent").empty?
 
-        invitation_url = organization_invitation_url(@invitation)
-        email_queued = enqueue_invitation_email(@invitation, invitation_url)
-        audit_event!(
-          "organization.invitation.resent",
-          organization: @organization,
-          target: @invitation,
-          metadata: { role: @invitation.role, email_queued: email_queued }
-        )
-        render json: { invitation: invitation_json(@invitation, invitation_url: invitation_url, email_queued: email_queued) }
+        render json: { invitation: invitation_json(@invitation, invitation_url: organization_invitation_url(@invitation)) }
       end
 
       def destroy_invitation
@@ -391,14 +375,15 @@ module Api
         }
       end
 
-      def invitation_json(invitation, invitation_url: nil, email_queued: nil)
+      def invitation_json(invitation, invitation_url: nil)
         {
           id: invitation.id,
           email: invitation.email,
           role: invitation.role,
           token: invitation.token,
           invitation_url: invitation_url,
-          email_queued: email_queued,
+          # An open page from before `delivery_status` said it all reads this one.
+          email_queued: OrganizationInviteEmailService.configured? && invitation.delivery_status == "sent",
           delivery_status: invitation.delivery_status,
           delivery_error: invitation.delivery_error,
           last_sent_at: invitation.last_sent_at,
@@ -427,20 +412,19 @@ module Api
         )
       end
 
-      def enqueue_invitation_email(invitation, invitation_url)
-        return false unless OrganizationInviteEmailService.configured?
+      def render_no_longer_pending
+        render json: { errors: [ NO_LONGER_PENDING ] }, status: :unprocessable_entity
+      end
 
-        invitation.update!(delivery_status: "queued", delivery_error: nil)
-        OrganizationInviteEmailJob.perform_later(invitation.id, invitation_url)
-        true
-      rescue => e
-        invitation.update_columns(
-          delivery_status: "failed",
-          delivery_error: e.message.to_s.first(500),
-          updated_at: Time.current
-        )
-        Rails.logger.error("[OrganizationsController] could not enqueue invitation #{invitation.id}: #{e.class}")
-        false
+      # Returns the invitations that nobody revoked while their emails were sent.
+      def deliver_invitations(invitations, action, **details)
+        delivered = OrganizationInviteEmailService.deliver(invitations.index_with { |invitation| organization_invitation_url(invitation) })
+        delivered.each do |invitation|
+          audit_event!(action, organization: @organization, target: invitation, metadata: { role: invitation.role, delivery_status: invitation.delivery_status, **details })
+        rescue ActiveRecord::ActiveRecordError => e
+          # The email is out by now, so this must not tell the teacher that nothing was sent.
+          Rails.logger.error("[OrgInviteEmail] no audit event for invitation #{invitation.id}: #{e.class}")
+        end
       end
 
       def create_or_renew_invitation(email, role)
