@@ -122,12 +122,19 @@ jobs:
       - name: Dependency security audit
         run: npm audit --audit-level=high
 
-  classroom-e2e:
+  # One part of the browser tests. Playwright deals whole spec files out to the parts, and each part
+  # has a database, servers and one worker of its own.
+  classroom-e2e-part:
+    name: classroom-e2e (part ${{ matrix.part }} of ${{ strategy.job-total }})
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
     # Pinned: ruby/setup-ruby lacked these 3.3.x builds for ubuntu-latest (26.04).
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     services:
       postgres:
         image: postgres:17@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675 # 17.11
@@ -185,11 +192,11 @@ jobs:
 
       - name: Prove browser test coverage
         working-directory: web
-        run: node scripts/verify-e2e-coverage.mjs
+        run: node scripts/verify-e2e-coverage.mjs ${{ strategy.job-total }}
 
       - name: Test classroom workflows in a browser
         working-directory: web
-        run: npm run test:e2e
+        run: npm run test:e2e -- --shard=${{ matrix.part }}/${{ strategy.job-total }}
 
       - name: Verify fixture reset after workflow mutations
         if: ${{ !cancelled() }}
@@ -203,6 +210,21 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: classroom-playwright-report
+          name: classroom-playwright-report-${{ matrix.part }}
           path: web/playwright-report/
           retention-days: 14
+
+  # Branch protection requires a check with this name. A skipped check counts as passed there, so this
+  # job always runs when the parts should have, and fails unless every one of them passed.
+  classroom-e2e:
+    needs: [changes, classroom-e2e-part]
+    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        env:
+          PARTS: ${{ needs.classroom-e2e-part.result }}
+        run: |
+          echo "Browser test parts: $PARTS"
+          test "$PARTS" = success
