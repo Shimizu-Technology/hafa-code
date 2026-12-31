@@ -28,7 +28,7 @@ class SignInTest < ActionDispatch::IntegrationTest
       asked[url.split("/").last] += 1
       record = records[url.split("/").last]
       raise Net::OpenTimeout if record == :timeout
-      Struct.new(:success?, :parsed_response).new(!record.nil?, record)
+      Struct.new(:success?, :code, :parsed_response).new(!record.nil?, record ? 200 : 404, record)
     end
   end
 
@@ -301,6 +301,24 @@ class SignInTest < ActionDispatch::IntegrationTest
     assert_equal 3, @asked[student.clerk_id]
   end
 
+  test "a known person is looked up once, and once more after waiting for Clerk" do
+    student = create_user("student@example.test")
+    record(student.clerk_id, [ [ student.email, "verified", :primary ] ])
+
+    assert_equal 2, lookups { get "/api/v1/projects", headers: headers_for(student.clerk_id) }
+    assert_equal 1, lookups { get "/api/v1/projects", headers: headers_for(student.clerk_id) }
+    assert_response :success
+  end
+
+  test "a new person whose account another first request makes meanwhile is signed in to it" do
+    first = nil
+    after_query(/SELECT.*users.*LOWER/) { first = User.create!(clerk_id: "new", email: "new@example.test", role: :student) }
+    sign_in("new", [ [ "New@example.test", "verified", :primary ] ])
+
+    assert_response :success
+    assert_equal first.id, response.parsed_body.dig("user", "id")
+  end
+
   test "accepting an invitation asks Clerk for the address as it is now" do
     student = create_user("before@example.test")
     sign_in(student.clerk_id, [ [ "before@example.test", "verified", :primary ] ])
@@ -379,6 +397,14 @@ class SignInTest < ActionDispatch::IntegrationTest
       subscriber = nil
       yield
     end
+  end
+
+  # How often one request looks the person up by their Clerk ID.
+  def lookups
+    count = 0
+    counter = ->(*, payload) { count += 1 if payload[:sql].match?(/SELECT.*"users"\."clerk_id" = /) && payload[:sql].exclude?("1 AS one") }
+    ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { yield }
+    count
   end
 
   # Clerk's record, with nothing kept of an earlier one: a minute has passed.

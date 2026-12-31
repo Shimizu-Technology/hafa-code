@@ -62,6 +62,50 @@ class ClerkProfilesTest < ActiveSupport::TestCase
     assert_equal PROFILE, ClerkProfiles.ask("one", wait: false)
   end
 
+  test "a clear no from Clerk ends a kept answer, and a failure leaves it" do
+    [ PROFILE, {}, { email: nil } ].each { |answer| @answers << answer }
+    ClerkProfiles.ask_alone("one")
+    ClerkProfiles.ask_alone("one")
+    assert_equal PROFILE, ClerkProfiles.kept("one")
+
+    ClerkProfiles.ask_alone("one")
+    assert_nil ClerkProfiles.kept("one")
+  end
+
+  test "an older question that is answered late doesn't replace a newer answer" do
+    newer = PROFILE.merge(email: "newer@example.test")
+    [ newer, { email: nil } ].each do |answer|
+      late = Queue.new
+      ClerkProfiles.define_singleton_method(:fetch) { |_| late.push(:started) && Thread.current[:answer].pop }
+      ask = ->(queue) { Thread.new { Thread.current[:answer] = queue; ClerkProfiles.ask_alone("one") }.tap { late.pop } }
+      older = ask.(first = Queue.new)
+      latest = ask.(second = Queue.new)
+      second << answer
+      latest.join
+      first << PROFILE
+      older.join
+
+      assert_equal [ (answer if answer[:email]) ], [ ClerkProfiles.kept("one") ]
+    end
+  end
+
+  test "Clerk's answers that are clear, and those that are not" do
+    ClerkProfiles.define_singleton_method(:fetch, @fetch_before)
+    get, key = HTTParty.method(:get), ENV["CLERK_SECRET_KEY"]
+    ENV["CLERK_SECRET_KEY"] = "test-only"
+    answer = ->(code, body = nil) do
+      HTTParty.define_singleton_method(:get) { |*, **| Struct.new(:success?, :code, :parsed_response).new(code == 200, code, body) }
+      ClerkProfiles.send(:fetch, "one")
+    end
+
+    assert_equal({ email: nil }, answer.(404))
+    assert_equal({ email: nil }, answer.(200, { "email_addresses" => [ { "email_address" => "a@example.test", "verification" => { "status" => "unverified" } } ] }).slice(:email))
+    [ 401, 429, 500 ].each { |code| assert_equal({}, answer.(code)) }
+  ensure
+    HTTParty.define_singleton_method(:get, get)
+    ENV["CLERK_SECRET_KEY"] = key
+  end
+
   test "an answer belongs to the Clerk instance that gave it" do
     ENV["CLERK_ISSUER"] = "https://before.example.test"
     @answers << PROFILE
