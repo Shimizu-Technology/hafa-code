@@ -12,7 +12,6 @@ class ProjectClientKeyTest < ActionDispatch::IntegrationTest
 
   teardown do
     AuditEvent.where(actor_id: @users).delete_all
-    Project.where(user: @users).update_all(forked_from_id: nil)
     @users.each(&:destroy!)
   end
 
@@ -55,6 +54,14 @@ class ProjectClientKeyTest < ActionDispatch::IntegrationTest
 
     assert_not_equal first["id"], create(key: "draft-1")["id"]
     assert_response :created
+  end
+
+  test "a project that was archived meanwhile comes back as it is" do
+    first = create(key: "draft-1")
+    patch "/api/v1/projects/#{first["id"]}/archive", headers: headers
+
+    assert_predicate create(key: "draft-1")["archived_at"], :present?
+    assert_response :ok
   end
 
   test "creates that arrive together make one project" do

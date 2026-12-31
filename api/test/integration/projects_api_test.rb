@@ -1669,6 +1669,40 @@ class ProjectsApiTest < ActionDispatch::IntegrationTest
     assert_equal "private", personal_copy.visibility
   end
 
+  test "deletes a project with everything that belongs to it, and leaves its copies as they were" do
+    classmate = User.create!(clerk_id: "copy-owner", email: "copy-owner@example.com", first_name: "Copy", last_name: "Owner")
+    classmate_headers = @headers.merge("Authorization" => "Bearer test_token_#{classmate.id}")
+    original = @user.projects.create!(
+      title: "Original", kind: "ruby", visibility: "public",
+      project_files: [ ProjectFile.new(path: "main.rb", language: "ruby", content: "puts 'copy me'") ]
+    )
+    original.project_checkpoints.create!(title: "Before lunch", snapshot: { title: "Original" })
+    original.project_comments.create!(user: classmate, body: "Nice")
+    original.project_comment_reads.create!(user: @user, read_at: Time.current)
+    copies = [ @headers, classmate_headers ].map do |headers|
+      post "/api/v1/projects/#{original.id}/duplicate", params: { organization_id: nil }.to_json, headers: headers
+      assert_response :created
+      response.parsed_body["project"]
+    end
+
+    delete "/api/v1/projects/#{original.id}", headers: @headers
+    assert_response :no_content
+    assert_not Project.exists?(original.id)
+
+    copies.zip([ @headers, classmate_headers ]).each do |copy, headers|
+      get "/api/v1/projects/#{copy["id"]}", headers: headers
+      assert_response :success
+      assert_equal copy.merge("forked_from_id" => nil), response.parsed_body["project"]
+
+      # Typed before the original was gone, so it goes out on the version from then.
+      patch "/api/v1/projects/#{copy["id"]}",
+        params: { title: copy["title"], kind: "ruby", lock_version: copy["lock_version"], files: [ { path: "main.rb", language: "ruby", content: "puts 'mine now'" } ] }.to_json,
+        headers: headers
+      assert_response :success
+      assert_equal "puts 'mine now'", response.parsed_body.dig("project", "files", 0, "content")
+    end
+  end
+
   test "rejects unavailable or archived copy destinations" do
     source_organization = Organization.create!(name: "Source Class", created_by: @user)
     source_organization.organization_memberships.create!(user: @user, role: :student)
