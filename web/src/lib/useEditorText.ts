@@ -12,8 +12,8 @@ type EditorTextOptions = {
   /** Goes up when the app replaces this text on purpose, so that counts even if the text is the same. */
   revision: number
   readOnly: boolean
-  /** A typed change, with the app text it was made on. */
-  onType: (content: string, basedOn: string) => void
+  /** A typed change, with the app text it was made on. `leaving`: the page is closing, so store it before anything is drawn. */
+  onType: (content: string, basedOn: string, leaving?: boolean) => void
 }
 
 /**
@@ -34,6 +34,7 @@ export function useEditorText({ document, content, revision, readOnly, onType }:
   const sentRef = useRef({ document, revision, first: 0, texts: [content] })
   const waitingRef = useRef<{ content: string; onType: EditorTextOptions['onType'] } | null>(null)
   const timerRef = useRef(0)
+  const onTypeRef = useRef(onType)
 
   /** Sends the newest typed text, at most once per browser task: React refuses long runs of updates without a pause. */
   const sendTyped = useCallback(function send() {
@@ -68,6 +69,7 @@ export function useEditorText({ document, content, revision, readOnly, onType }:
 
   // Runs after every render: each one may bring typed text back, or text from elsewhere.
   useEffect(() => {
+    onTypeRef.current = onType
     const sent = sentRef.current
     sent.texts.splice(0, rendered - sent.first)
     sent.first = rendered
@@ -105,13 +107,20 @@ export function useEditorText({ document, content, revision, readOnly, onType }:
   useEffect(() => {
     // Before any button hears the click, including one made from the keyboard.
     window.addEventListener('click', commitTyped, true)
-    // Before the page goes away and the app saves for the last time. No timer runs after this.
+    // Before the page goes away and the app saves for the last time. No timer runs after this, and a slow
+    // computer may not get to draw the page once more, so the text is stored first.
+    const leave = () => {
+      const { texts } = sentRef.current
+      const newest = waitingRef.current?.content ?? texts[texts.length - 1]
+      if (newest !== texts[0]) onTypeRef.current(newest, texts[0], true)
+      commitTyped()
+    }
     const commitWhenHidden = () => { if (window.document.visibilityState === 'hidden') commitTyped() }
-    window.addEventListener('pagehide', commitTyped, true)
+    window.addEventListener('pagehide', leave, true)
     window.addEventListener('visibilitychange', commitWhenHidden, true)
     return () => {
       window.removeEventListener('click', commitTyped, true)
-      window.removeEventListener('pagehide', commitTyped, true)
+      window.removeEventListener('pagehide', leave, true)
       window.removeEventListener('visibilitychange', commitWhenHidden, true)
     }
   }, [commitTyped])

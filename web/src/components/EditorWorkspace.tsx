@@ -58,7 +58,7 @@ type EditorWorkspaceProps = {
   onSelectFile: (path: string) => void
   onSetEntryPath: (file: ProjectFile) => void
   /** `basedOn` is the text the change was typed on; if the file no longer holds it, newer text came from elsewhere. */
-  onUpdateActiveFile: (content: string, basedOn: string) => void
+  onUpdateActiveFile: (content: string, basedOn: string, leaving?: boolean) => void
   onRunnerCancel?: () => void
   onRunnerStart?: (files: SavedProject['files']) => void
   onRunnerComplete?: (outcome: RunnerOutcome) => void
