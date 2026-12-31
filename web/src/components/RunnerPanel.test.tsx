@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { POSTHOG_NO_CAPTURE_CLASS, REPLAY_MASK_OUTPUT_CLASS, REPLAY_MASK_TEXT_SELECTOR } from '../lib/analytics'
 import { PYTHON_STARTUP_TIMEOUT_MS, RUNNER_STARTUP_TIMEOUT_MS, RUNNER_TIMEOUT_MS, projectKindDefinition } from '../lib/codeRunner'
 import { resetRunnerWorkerPool } from '../lib/runnerWorkerPool'
 import type { RunnerRequest, RunnerResponse } from '../workers/runnerProtocol'
@@ -83,9 +84,12 @@ describe('RunnerPanel', () => {
   it('reuses a warm worker and offers a touch-friendly input submit action', async () => {
     const user = userEvent.setup()
     const onRunComplete = vi.fn()
-    const { unmount } = render(<RunnerPanel project={project} entryFile={project.files[0]} onRunComplete={onRunComplete} />)
+    const onRunStart = vi.fn()
+    const { unmount } = render(<RunnerPanel project={project} entryFile={project.files[0]} onRunStart={onRunStart} onRunComplete={onRunComplete} />)
 
     await user.click(screen.getByRole('button', { name: 'Run Python' }))
+    expect(onRunStart).toHaveBeenCalledOnce()
+    expect(onRunStart).toHaveBeenCalledWith(project.files)
     expect(screen.getByText('Downloading Python (first time only)')).toBeTruthy()
     expect(FakeWorker.instances).toHaveLength(1)
 
@@ -111,6 +115,44 @@ describe('RunnerPanel', () => {
 
     unmount()
     await waitFor(() => expect(worker.terminated).toBe(true))
+  })
+
+  it('opens on the explanation after an error, and on the newest line otherwise', () => {
+    render(<RunnerPanel project={javaProject} entryFile={javaProject.files[0]} />)
+    const output = screen.getByRole('region', { name: 'Program output' })
+    const scrolledTo = vi.fn()
+    Object.defineProperties(output, { scrollHeight: { value: 900 }, scrollTo: { value: ({ top }: { top: number }) => scrolledTo(top) } })
+    const finish = (result: { stdout: string; stderr: string; exitCode: number }) => {
+      act(() => window.dispatchEvent(new Event('hafa-code-run-active-project')))
+      const worker = FakeWorker.instances.at(-1)!
+      const { id } = worker.messages.filter((message) => message.type === 'run').at(-1)!
+      act(() => worker.respond({ id, type: 'started' }))
+      act(() => worker.respond({ id, type: 'result', ...result }))
+    }
+    finish({ stdout: 'one\n', stderr: 'Main.java:3: error: cannot find symbol', exitCode: 1 })
+    expect(scrolledTo).toHaveBeenLastCalledWith(0)
+    finish({ stdout: 'one\ntwo\n', stderr: '', exitCode: 0 })
+    expect(scrolledTo).toHaveBeenLastCalledWith(900)
+  })
+
+  it('says the language did not load and starts a new worker when the learner tries again', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<RunnerPanel project={javaProject} entryFile={javaProject.files[0]} />)
+    await user.click(screen.getByRole('button', { name: 'Run Java' }))
+    const failed = FakeWorker.instances.at(-1)!
+    const firstRun = failed.messages.find((message) => message.type === 'run')!
+    act(() => failed.respond({ id: firstRun.id, type: 'result', stdout: '', stderr: 'Java couldn’t load.', exitCode: 1, loadFailed: true }))
+
+    expect(container.querySelector('.run-status-label')?.textContent).toBe('Java did not load')
+    await waitFor(() => expect(failed.terminated).toBe(true))
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+
+    const fresh = FakeWorker.instances.at(-1)!
+    expect(fresh).not.toBe(failed)
+    const secondRun = fresh.messages.find((message) => message.type === 'run')!
+    act(() => fresh.respond({ id: secondRun.id, type: 'started' }))
+    act(() => fresh.respond({ id: secondRun.id, type: 'result', stdout: 'Hafa adai\n', stderr: '', exitCode: 0 }))
+    expect(await screen.findByRole('button', { name: 'Run again' })).toBeTruthy()
   })
 
   it('cancels an overlapping run without leaving a timer that can stop its replacement', () => {
@@ -493,6 +535,7 @@ describe('RunnerPanel', () => {
       expect(announcement).not.toContain('Traceback')
       expect(headline.textContent).toContain("NameError: name 'totl' is not defined. Did you mean: 'total'?")
       expect(headline.textContent).toContain('main.py · line 2')
+      expect(document.querySelector('.run-error-help')?.textContent).toMatch(/^Python does not know that name\. A variable/)
       expect(screen.getByText(/Show full traceback/)).toBeTruthy()
       expect(document.querySelector('.terminal-full-traceback pre')?.textContent).toContain('_pyodide')
     })
@@ -598,5 +641,42 @@ describe('RunnerPanel', () => {
       runOnce({ stdout: '5\n', durationMs: 8 })
       expect(status().textContent).toBe('Ran in 8 ms')
     })
+  })
+
+  it('marks run output, error tracebacks, and run announcements for replay masking and autocapture exclusion', async () => {
+    const user = userEvent.setup()
+    render(<RunnerPanel project={project} entryFile={project.files[0]} />)
+
+    await user.click(screen.getByRole('button', { name: 'Run Python' }))
+    const worker = FakeWorker.instances.at(-1)!
+    const runMessage = worker.messages.find((message) => message.type === 'run')
+    if (!runMessage || runMessage.type !== 'run') throw new Error('Expected a run request')
+
+    act(() => worker.respond({
+      id: runMessage.id,
+      type: 'result',
+      stdout: 'secret student output\n',
+      stderr: 'Traceback (most recent call last):\n  File "main.py", line 2, in <module>\n    print(secret_var)\nNameError: name \'secret_var\' is not defined\n',
+      fullTraceback: 'Traceback (most recent call last):\n  File "/home/pyodide/project/main.py", line 2, in <module>\n    print(secret_var)\nNameError: name \'secret_var\' is not defined\n',
+      durationMs: 12,
+    }))
+
+    const terminal = screen.getByRole('region', { name: 'Program output' })
+    expect(terminal.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+    expect(terminal.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
+    expect(terminal.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+
+    const outputLine = screen.getByText('secret student output')
+    expect(outputLine.closest(REPLAY_MASK_TEXT_SELECTOR)).toBe(terminal)
+    expect(outputLine.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBe(terminal)
+
+    const fullTracebackPre = terminal.querySelector('details.terminal-full-traceback pre')
+    expect(fullTracebackPre?.textContent).toContain('print(secret_var)')
+    expect(fullTracebackPre?.closest(REPLAY_MASK_TEXT_SELECTOR)).toBe(terminal)
+    expect(fullTracebackPre?.closest(`.${POSTHOG_NO_CAPTURE_CLASS}`)).toBe(terminal)
+
+    const announcement = screen.getByTestId('run-announcement')
+    expect(announcement.classList.contains(REPLAY_MASK_OUTPUT_CLASS)).toBe(true)
+    expect(announcement.classList.contains(POSTHOG_NO_CAPTURE_CLASS)).toBe(true)
   })
 })

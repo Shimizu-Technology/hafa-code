@@ -10,14 +10,18 @@ web/src/
   App.css                     App-level styling for the workspace UI
   components/
     AuthControls.tsx          Sign-in button, neutral "checking" state, and Clerk account menu
+    CodeField.tsx             Colored code samples and the small editable field outside Monaco
     BottomNav.tsx             Phone bottom bar / sideways-phone rail (workspace and labs)
     DisplaySettings.tsx       Theme and Color-safe controls (workspace settings and labs)
     EditorWorkspace.tsx       File navigation, Monaco editor, and runner/preview composition
     ErrorCoach.tsx            Plain-language error explanation and guide deep link
+    FrontDoor.tsx             First page for a browser with no work; its styles are in frontDoor.css
+    GuamChart.tsx             The paper map and the boat a program sails
     LanguageGuide.tsx         Searchable, project-aware syntax reference and practice launcher
     LabDestinationLinks.tsx   Experimental lab links listed after the languages (leave the workspace)
     LazyLearningSidecar.tsx   Loads the learning sidecar on first open, with a matching skeleton
     LearningSidecar.tsx       Docked Guide/Practice/Coach shell and responsive mobile drawer (lazy chunk)
+    MobileHome.tsx            Phone Home tab: the learner's own code, Run, guide, practice, new project
     MobileWorkspaceNav.tsx    Touch-friendly navigation between mobile workspace sections
     PracticeLab.tsx           All-language challenge browser and progress overview
     PracticeSessionPanel.tsx  Active challenge instructions, hints, and check results
@@ -32,6 +36,7 @@ web/src/
     ClerkBridge.tsx           Lazy chunk: ClerkProvider beside the app, reporting state to AuthContext
   hooks/
     useOverlaySidecar.ts      Drawer-or-column breakpoint for the learning sidecar
+    useQuickRun.ts            One-off JavaScript runs in the workspace's own runner worker
     usePreferences.ts         Theme, color mode, and editor-size hooks
   lib/
     api.ts                    Rails API client and cloud/local data mapping
@@ -39,11 +44,15 @@ web/src/
     clerkSessionHint.ts       When to load Clerk: on demand, after the editor, or at once
     editorRuntime.ts          Lazy Monaco loader and its loading/failed state
     lazyModule.ts             Retryable dynamic-import wrapper for sidecar chunks
+    codeTint.ts               Colors for short code samples outside Monaco
     codeRunner.ts             Starter-project and web-preview helpers
     errorCoach.ts             Deterministic runtime/preview error classification and next steps
+    frontPage.ts              Who sees the front page: only a browser with no work, at the bare address
+    guamCoast.ts              Guam's coastline in miles, cut from NOAA data by scripts/guam_map.py
     labDestinations.ts        Experimental lab pages (Rust); never project kinds
     languageGuides.ts         Guide topics and complete practice projects for every project kind
     languageRegistry.ts       Supported languages, starters, editor and runner metadata
+    monacoCallColors.ts       Adds function-call colors to Monaco's tokenizers
     practiceLab.ts            Challenge catalog and deterministic source/output checks
     practiceChallenges/       Per-language challenge catalogs
     practiceProgress.ts       Local challenge completion and project-to-challenge links
@@ -51,9 +60,13 @@ web/src/
     startupScheduler.ts       Runs optional downloads after the editor (and any sign-in) is ready
     projectTypes.ts           Shared project, file, and language types
     projectStorage.ts         localStorage, import/export, checkpoints
+    removedProjects.ts        Which local projects were deleted in the last 30 days
     runnerOutcome.ts          Shared runner completion contract for learning tools
     runnerIdentity.ts         Stable runner identity across local-to-cloud project ID changes
+    sailGuam.ts               The front page's first program: routes, endings, messages, and its web project
+    tabLibrary.ts             Signed-out tabs take in each other's saves
     typescriptEnvironment.ts  Deliberately narrow learner-facing TypeScript declarations
+    unfinishedPreviews.ts     Web projects whose page did not finish loading
     workspace.ts              Workspace labels, guards, formatting, path helpers
   workers/
     runnerProtocol.ts         Typed worker request/response contract
@@ -108,7 +121,7 @@ links to it through `lib/labDestinations.ts`; see [Rust Lab](RUST_LAB.md).
 - Route learning entry points through `components/LearningSidecar.tsx`; keep the guide and lab content reusable instead of creating separate desktop and mobile implementations.
 - Keep pure project rules in `lib/workspace.ts` or `lib/codeRunner.ts`.
 - Keep Rails request/response mapping in `lib/api.ts`; UI components should not know API payload casing.
-- Keep browser storage and import/export behavior in `lib/projectStorage.ts`.
+- Keep browser storage and import/export behavior in `lib/projectStorage.ts`. Save the project list through `lib/tabLibrary.ts`, never by writing its entry directly.
 - Keep reusable visual panes in `components/`.
 - Keep hooks that own browser subscriptions or persisted preferences in `hooks/`.
 - Let `App.tsx` remain the composition root, but avoid adding new large panels directly to it.

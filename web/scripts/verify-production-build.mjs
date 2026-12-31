@@ -91,11 +91,25 @@ assert(!/allow-modals|allow-same-origin|allow-forms|allow-popups|allow-top-navig
 
 const applicationScripts = directiveSources(applicationPolicy, 'script-src')
 const applicationConnections = directiveSources(applicationPolicy, 'connect-src')
+const applicationFrames = directiveSources(applicationPolicy, 'frame-src')
 const applicationThirdPartyOrigins = new Set(
   [...applicationScripts, ...applicationConnections].filter((source) => source.startsWith('https://')),
 )
 assert(applicationScripts.includes("'wasm-unsafe-eval'"), 'Application CSP must permit WebAssembly compilation')
 assert(!applicationScripts.includes("'unsafe-eval'"), 'Application CSP must not permit JavaScript string evaluation')
+for (const origin of ['https://clerk.code.shimizu-technology.com', 'https://challenges.cloudflare.com']) {
+  assert(applicationScripts.includes(origin), `Application CSP script-src must allow ${origin}`)
+  assert(applicationConnections.includes(origin), `Application CSP connect-src must allow ${origin}`)
+  assert(applicationFrames.includes(origin), `Application CSP frame-src must allow ${origin}`)
+}
+assert(
+  !applicationConnections.includes('https://*.shimizu-technology.com'),
+  'Application CSP connect-src must use exact Shimizu origins instead of a broad *.shimizu-technology.com wildcard',
+)
+assert(
+  !applicationPolicy.includes('shimizutechnology.com'),
+  'Application CSP must not reference the misspelled shimizutechnology.com domain',
+)
 
 const rubyRunnerScripts = directiveSources(rubyRunnerPolicy, 'script-src')
 assert(rubyRunnerScripts.includes("'wasm-unsafe-eval'"), 'Ruby runner CSP must permit WebAssembly compilation')
@@ -140,8 +154,8 @@ assert(javaRunnerScripts.includes('https://cjrtnc.leaningtech.com'), 'Java runne
 const javaRunnerConnections = directiveSources(javaRunnerPolicy, 'connect-src')
 assert.deepEqual(
   javaRunnerConnections,
-  ['https://cjrtnc.leaningtech.com', 'https://javafiddle.leaningtech.com'],
-  'Java runner CSP connect-src must allow exactly the CheerpJ and JavaFiddle hosts',
+  ['https://cjrtnc.leaningtech.com'],
+  'Java runner CSP connect-src must allow only the CheerpJ host: learner code runs in that worker, so the page fetches the compiler for it',
 )
 for (const applicationOrigin of applicationThirdPartyOrigins) {
   assert(
@@ -209,6 +223,25 @@ const pythonRunnerSource = await readFile(new URL(assetNames.find((name) => /^py
 assert(pythonRunnerSource.includes(pyodidePath.slice(1)), `The Python runner must load Pyodide from ${pyodidePath}`)
 console.log(`Verified self-hosted Pyodide runtime in ${pyodidePath}: ${pyodideAssets.join(', ')}`)
 
+const javaCompiler = JSON.parse(await readFile(new URL('../vendor/openjdk-8/release.json', import.meta.url), 'utf8'))
+const javaCompilerNames = assetNames.filter((name) => name.endsWith('.jar'))
+assert.equal(javaCompilerNames.length, 1, 'Expected exactly one self-hosted Java compiler')
+const javaCompilerPath = `/assets/${javaCompilerNames[0]}`
+assert.equal(
+  createHash('sha256').update(await readFile(new URL(javaCompilerNames[0], ASSETS_DIRECTORY))).digest('hex'),
+  javaCompiler.sha256,
+  'The Java compiler must be the unmodified file from the recorded OpenJDK release',
+)
+assert(!serviceWorker.includes(javaCompilerNames[0]), 'The Java compiler must remain lazy and outside the service-worker app shell')
+const scriptSources = await Promise.all(assetNames.filter((name) => name.endsWith('.js')).map((name) => readFile(new URL(name, ASSETS_DIRECTORY), 'utf8')))
+assert(scriptSources.some((source) => source.includes(javaCompilerNames[0])), `The workspace must load the Java compiler from ${javaCompilerPath}`)
+const javaLicensePage = await readFile(new URL('licenses/java/index.html', DIST_DIRECTORY), 'utf8')
+for (const [, file] of javaLicensePage.matchAll(/href="([A-Z_]+\.txt)"/g)) await readFile(new URL(`licenses/java/${file}`, DIST_DIRECTORY))
+for (const fact of [javaCompiler.release, javaCompiler.sha256, javaCompiler.sourceArchive, javaCompiler.sourceMirror, javaCompiler.sourceArchiveSha256, 'LICENSE.txt', 'NOTICE.txt', 'ASSEMBLY_EXCEPTION.txt', 'THIRD_PARTY_README.txt']) {
+  assert(javaLicensePage.includes(fact), `The published Java license page must name ${fact}`)
+}
+console.log(`Verified self-hosted Java compiler ${javaCompilerPath} (${javaCompiler.release})`)
+
 const productionScriptNames = assetNames.filter((name) => name.endsWith('.js'))
 const productionScripts = await Promise.all(productionScriptNames.map((name) => readFile(new URL(name, ASSETS_DIRECTORY), 'utf8')))
 const productionScriptSource = productionScripts.join('\n')
@@ -238,6 +271,12 @@ const ENTRY_BUDGET_BYTES = 600_000
 assert(entrySource.length < ENTRY_BUDGET_BYTES, `Entry chunk ${entryScript} is ${entrySource.length} bytes; keep it under ${ENTRY_BUDGET_BYTES} by loading heavy modules lazily`)
 assert(!entrySource.includes('editor.contrib.') && !entrySource.includes('MonacoEnvironment'), 'Monaco must load from its own chunk, not the entry chunk')
 console.log(`Verified entry chunk ${entryScript}: ${(entrySource.length / 1024).toFixed(0)} KB (budget ${ENTRY_BUDGET_BYTES / 1000} KB), Monaco lazy`)
+
+// The front page can be opened offline from an app installed at any address.
+const pagePictures = [...new Set(entrySource.match(/\/(?:images|icons)\/[\w.-]+\.(?:webp|png|svg)/g))]
+assert(pagePictures.length >= 3, `Expected the map and the mark in the entry chunk, found ${pagePictures.join(', ')}`)
+for (const picture of pagePictures) assert(serviceWorker.includes(`"${picture}"`), `${picture} must be in the offline app shell`)
+console.log(`Verified the front page's pictures are in the offline app shell: ${pagePictures.join(', ')}`)
 
 const editorChunks = assetNames.filter((name) => /^(monacoSetup|editor\.api)/.test(name) && name.endsWith('.js'))
 assert(editorChunks.length >= 2, `Expected the lazy editor chunks, found ${editorChunks.join(', ')}`)

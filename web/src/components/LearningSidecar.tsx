@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { BookOpen, Bug, Dumbbell, GraduationCap, X } from 'lucide-react'
+import { BookOpen, Bug, Dumbbell } from 'lucide-react'
 import { useModalFocus } from '../hooks/useModalFocus'
 import { useOverlaySidecar } from '../hooks/useOverlaySidecar'
 import type { LearningTab } from '../lib/learningTabs'
@@ -8,6 +8,7 @@ import { languageGuideFor, type LanguageGuideTopic } from '../lib/languageGuides
 import type { PracticeChallenge } from '../lib/practiceLab'
 import type { ProjectKind } from '../lib/projectTypes'
 import { ErrorCoach } from './ErrorCoach'
+import { LearningSidecarHeader } from './LearningSidecarHeader'
 import { LanguageGuideContent } from './LanguageGuide'
 import { PracticeLabContent } from './PracticeLab'
 
@@ -28,6 +29,8 @@ export interface LearningSidecarProps {
   open: boolean
   onActiveTabChange: (tab: LearningTab) => void
   onClose: () => void
+  /** The phone's "Back to code". */
+  onBackToCode: () => void
   onOpenGuideTopic: (topicId: string, kind: ProjectKind) => void
   onStartChallenge: (challenge: PracticeChallenge) => void
   onTryExample: (topic: LanguageGuideTopic, kind: ProjectKind) => void
@@ -50,6 +53,7 @@ export function LearningSidecar({
   open,
   onActiveTabChange,
   onClose,
+  onBackToCode,
   onOpenGuideTopic,
   onStartChallenge,
   onTryExample,
@@ -81,17 +85,14 @@ export function LearningSidecar({
       tabIndex={overlay ? -1 : undefined}
       onClick={(event) => event.stopPropagation()}
     >
-      <header className="learning-sidecar-header">
-        <div className="learning-sidecar-mark" aria-hidden="true"><GraduationCap size={21} /></div>
-        <div>
-          <p className="eyebrow">Stays beside your code</p>
-          <h2 id="learning-sidecar-title">{visibleGuide.label} learning</h2>
-          <p>{visibleGuide.introduction}</p>
-        </div>
-        <button className="ghost icon-button" type="button" onClick={onClose} aria-label="Close learning sidecar" data-modal-initial-focus>
-          <X size={19} />
-        </button>
-      </header>
+      <LearningSidecarHeader
+        titleId="learning-sidecar-title"
+        title={`${visibleGuide.label} learning`}
+        introduction={activeTab === 'coach' ? undefined : visibleGuide.introduction}
+        closeLabel="Close learning sidecar"
+        onClose={onClose}
+        onBackToCode={onBackToCode}
+      />
 
       <nav
         className="learning-sidecar-tabs"

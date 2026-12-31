@@ -5,6 +5,7 @@ import { PROJECT_TITLE_MAX_LENGTH } from '../lib/projectStorage'
 type AppBarProps = {
   canEditProject: boolean
   guideLabel: string
+  projectKey: string
   projectTitle: string
   saveLabel: string
   shareDisabled: boolean
@@ -32,6 +33,7 @@ type AppBarProps = {
 export function AppBar({
   canEditProject,
   guideLabel,
+  projectKey,
   projectTitle,
   saveLabel,
   shareDisabled,
@@ -49,10 +51,12 @@ export function AppBar({
 }: AppBarProps) {
   return (
     <header className="app-bar">
-      <h1 className="wordmark"><span aria-hidden="true" className="wordmark-mark" />Hafa Code</h1>
+      <h1 className="wordmark"><span aria-hidden="true" className="wordmark-mark" /><span className="wordmark-name">Hafa Code</span></h1>
       <div className="app-bar-project">
         <label className="sr-only" htmlFor="project-title">Project name</label>
+        {/* A new field for each project, so letters typed as another tab moves this one on do not rename the next. */}
         <input
+          key={projectKey}
           id="project-title"
           className="project-title-input"
           value={projectTitle}

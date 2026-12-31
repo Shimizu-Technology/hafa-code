@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Check, CircleAlert, CircleCheck, Copy, CornerDownLeft, Loader2, Play, Square, Terminal, TriangleAlert } from 'lucide-react'
+import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import { RUNNER_STARTUP_TIMEOUT_MS, RUNNER_TIMEOUT_MS, projectKindDefinition, type ProjectFile, type SavedProject } from '../lib/codeRunner'
 import type { RunnerOutcome, RunnerStatus } from '../lib/runnerOutcome'
 import { runAfterStartup } from '../lib/startupScheduler'
@@ -30,6 +31,7 @@ interface RunState {
   failurePhase?: RunnerOutcome['failurePhase']
   outputLimited?: boolean
   fullTraceback?: string
+  loadFailed?: true
 }
 
 type TerminalChunk = Omit<TerminalLine, 'id'>
@@ -62,11 +64,13 @@ interface RunnerPanelProps {
   project: SavedProject
   entryFile: ProjectFile
   onRunCancel?: () => void
+  /** Called when a run starts, with the files it was given; editing during the run does not change them. */
+  onRunStart?: (files: SavedProject['files']) => void
   onRunComplete?: (outcome: RunnerOutcome) => void
   onErrorAdviceChange?: (context: ErrorCoachContext) => void
 }
 
-export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, onErrorAdviceChange }: RunnerPanelProps) {
+export function RunnerPanel({ project, entryFile, onRunCancel, onRunStart, onRunComplete, onErrorAdviceChange }: RunnerPanelProps) {
   const runner = projectKindDefinition(project.kind).runner
   const startupTimeoutMs = runner?.startupTimeoutMs ?? RUNNER_STARTUP_TIMEOUT_MS
   const executionTimeoutMs = runner?.executionTimeoutMs ?? RUNNER_TIMEOUT_MS
@@ -99,6 +103,7 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
   const cancelFrameRef = useRef<(() => void) | null>(null)
   const detachWorkerListenersRef = useRef<() => void>(() => {})
   const onRunCancelRef = useRef(onRunCancel)
+  const onRunStartRef = useRef(onRunStart)
   const onRunCompleteRef = useRef(onRunComplete)
   const terminalScrollRef = useRef<HTMLDivElement | null>(null)
   const terminalInputRef = useRef<HTMLInputElement | null>(null)
@@ -106,8 +111,9 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
 
   useEffect(() => {
     onRunCancelRef.current = onRunCancel
+    onRunStartRef.current = onRunStart
     onRunCompleteRef.current = onRunComplete
-  }, [onRunCancel, onRunComplete])
+  }, [onRunCancel, onRunStart, onRunComplete])
 
   const flushTerminal = useCallback(() => {
     cancelFrameRef.current?.()
@@ -178,10 +184,6 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
   }, [runner])
 
   useEffect(() => {
-    terminalScrollRef.current?.scrollTo({ top: terminalScrollRef.current.scrollHeight })
-  }, [terminal, awaitingInput])
-
-  useEffect(() => {
     if (awaitingInput) terminalInputRef.current?.focus()
   }, [awaitingInput])
 
@@ -204,6 +206,7 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
 
     const runId = crypto.randomUUID()
     const startedAt = performance.now()
+    onRunStartRef.current?.(project.files)
     let programStarted = false
     const worker = workerRef.current
       ?? (runner.prewarm ? takeIdleRunnerWorker(runner.language) : null)
@@ -237,9 +240,9 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
     ]))
     setRunState({ status: 'running', stdout: '', stderr: '', durationMs: null })
 
-    const finish = (outcome: RunnerOutcome, fullTraceback?: string) => {
+    const finish = (outcome: RunnerOutcome, details: Pick<RunState, 'fullTraceback' | 'loadFailed'> = {}) => {
       flushTerminal()
-      setRunState(fullTraceback ? { ...outcome, fullTraceback } : outcome)
+      setRunState({ ...outcome, ...details })
       // A project can change id when it first syncs to the cloud; one runner celebrates at most once.
       const firstSuccess = outcome.status === 'success' && !hadSuccessRef.current && claimFirstSuccess(project.id)
       if (outcome.status === 'success') hadSuccessRef.current = true
@@ -356,6 +359,8 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
       runIdRef.current = null
       setAwaitingInput(false)
       setRunPhase('idle')
+      const { fullTraceback, loadFailed } = event.data
+      if (loadFailed) stopWorker()
 
       if (!streamedOutputSeenRef.current.stdout && event.data.stdout) queueTerminal({ kind: 'stdout', text: event.data.stdout })
       if (!streamedOutputSeenRef.current.stderr && event.data.stderr) queueTerminal({ kind: 'stderr', text: event.data.stderr })
@@ -371,7 +376,7 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
         stdout,
         stderr,
         durationMs: event.data.durationMs ?? Math.round(performance.now() - startedAt),
-      }, event.data.fullTraceback)
+      }, { ...(fullTraceback ? { fullTraceback } : {}), ...(loadFailed ? { loadFailed } : {}) })
     }
 
     const handleWorkerError = (event: ErrorEvent) => {
@@ -424,6 +429,11 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
         })
       : null
   ), [entryFile.path, project.kind, runState])
+
+  // Follow the newest line, except that an error starts with its explanation, at the top.
+  useEffect(() => {
+    terminalScrollRef.current?.scrollTo({ top: errorAdvice ? 0 : terminalScrollRef.current.scrollHeight })
+  }, [terminal, awaitingInput, errorAdvice])
 
   const headline = runState.status !== 'error' || runState.failurePhase === 'startup'
     ? null
@@ -481,7 +491,7 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
         : runState.status === 'success'
           ? milestone === 'fixed' ? 'Fixed. It runs now.' : `Ran in ${runState.durationMs ?? 0} ms`
           : runState.status === 'error'
-            ? 'Error'
+            ? runState.loadFailed ? `${runner?.runLabel} did not load` : 'Error'
             : runState.status === 'timeout'
               ? runState.failurePhase === 'startup' ? 'Runtime did not load' : 'Stopped at the time limit'
               : 'Stopped'
@@ -566,7 +576,7 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
           </button>
         ) : (
           <button className="primary" onClick={run} disabled={entryIsEmpty} aria-describedby={entryIsEmpty ? emptyHintId : undefined} data-hafa-run-button>
-            <Play size={16} aria-hidden="true" /> {runState.status === 'idle' ? `Run ${runner?.runLabel}` : 'Run again'}
+            <Play size={16} aria-hidden="true" /> {runState.status === 'idle' ? `Run ${runner?.runLabel}` : runState.loadFailed ? 'Try again' : 'Run again'}
           </button>
         )}
       </div>
@@ -574,12 +584,12 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
         <p className="run-empty-hint" id={emptyHintId}>{emptyEntryHint(entryFile.path)}</p>
       )}
       {/* One polite announcement per run step; the visible status, timer, and output stay silent. */}
-      <p className="sr-only" aria-live="polite" aria-atomic="true" data-testid="run-announcement">{announcement}</p>
+      <p className={`sr-only ${REPLAY_MASK_OUTPUT_CLASSES}`} aria-live="polite" aria-atomic="true" data-testid="run-announcement">{announcement}</p>
       <p className="sr-only" aria-live="polite">{copyStatus === 'copied' ? 'Output copied to the clipboard.' : ''}</p>
       {copyStatus === 'failed' && (
         <p className="runner-copy-error" role="alert">Copy was blocked by this browser. Select the output below and copy it manually.</p>
       )}
-      <div className="terminal" ref={terminalScrollRef} tabIndex={0} role="region" aria-label="Program output">
+      <div className={`terminal ${REPLAY_MASK_OUTPUT_CLASSES}`} ref={terminalScrollRef} tabIndex={0} role="region" aria-label="Program output">
         {headline && (
           <div className="run-error-headline">
             <TriangleAlert size={17} aria-hidden="true" />
@@ -589,6 +599,7 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
             </div>
           </div>
         )}
+        {errorAdvice && <p className="run-error-help"><b>{errorAdvice.title}.</b> {errorAdvice.explanation}</p>}
         {runState.status === 'running' && terminal.lines.length <= 1 && !awaitingInput && (
           <div className="runner-progress">
             <Loader2 className="spin" size={16} />
@@ -609,7 +620,7 @@ export function RunnerPanel({ project, entryFile, onRunCancel, onRunComplete, on
         {runState.status !== 'running' && outputIsEmpty && terminal.lines.length === 0 && (
           <div className="empty-output">
             <p><strong>Press Run</strong> to see what your program prints.</p>
-            <p>It runs privately in your browser. The first run loads the runtime; repeat runs stay warm.</p>
+            <p>It runs privately in your browser. The first run downloads {projectKindDefinition(project.kind).label}. Later runs start faster.</p>
           </div>
         )}
         {terminal.hiddenLineCount > 0 && (

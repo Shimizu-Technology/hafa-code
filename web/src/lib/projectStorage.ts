@@ -1,4 +1,5 @@
 import { COMPRESSED_PAYLOAD_PREFIX, decodeCompressedPayload, encodeBase64Url } from './starterLinks'
+import { isRemoved, readRemovals } from './removedProjects'
 import { defaultEntryPath, inferFileLanguage, isProjectFileLanguage, isProjectKind, starterProject, type ProjectCheckpoint, type ProjectKind, type ProjectSnapshot, type ProjectVisibility, type SavedProject } from './codeRunner'
 
 export const PROJECT_LIBRARY_STORAGE_KEY = 'hafa-code-projects-v2'
@@ -136,12 +137,25 @@ export function loadProjectLibrary(starterKind: ProjectKind = DEFAULT_STARTER_KI
   return loadProjectLibraryWithStatus(starterKind).library
 }
 
+/** A tab on an older version of the site can write a deleted project back. */
+function withoutRemoved(library: ProjectLibrary | null): ProjectLibrary | null {
+  const removals = readRemovals()
+  const projects = library?.projects.filter((project) => !isRemoved(project, removals))
+  return library && projects?.length !== library.projects.length ? normalizeProjectLibrary({ ...library, projects: projects ?? [] }) : library
+}
+
+/** What storage holds now, or no projects when it holds none or cannot be read. */
+export function readStoredLibrary(): ProjectLibrary {
+  const read = safeStorageValue(PROJECT_LIBRARY_STORAGE_KEY)
+  return (read.ok && withoutRemoved(normalizeProjectLibrary(safeParse<ProjectLibrary>(read.value)))) || { activeProjectId: '', projects: [] }
+}
+
 /** `isNew` means this browser had no saved projects, so the library holds only a fresh starter. */
 export function loadProjectLibraryWithStatus(starterKind: ProjectKind = DEFAULT_STARTER_KIND): { library: ProjectLibrary; isNew: boolean } {
   const currentRead = safeStorageValue(PROJECT_LIBRARY_STORAGE_KEY)
   if (!currentRead.ok) return { library: starterProjectLibrary(starterKind), isNew: true }
 
-  const current = normalizeProjectLibrary(safeParse<ProjectLibrary>(currentRead.value))
+  const current = withoutRemoved(normalizeProjectLibrary(safeParse<ProjectLibrary>(currentRead.value)))
   if (current) return { library: current, isNew: false }
 
   const legacyRead = safeStorageValue(LEGACY_STORAGE_KEY)
@@ -227,6 +241,12 @@ export function loadLocalCheckpoints(projectId: string): ProjectCheckpoint[] {
     .filter((checkpoint): checkpoint is ProjectCheckpoint => Boolean(checkpoint))
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     .slice(0, 30)
+}
+
+/** Whether storage mentions checkpoints of this project, or cannot say. */
+export function mayHaveCheckpoints(projectId: string) {
+  const stored = safeStorageValue(CHECKPOINT_STORAGE_KEY)
+  return !stored.ok || Boolean(stored.value?.includes(JSON.stringify(projectId)))
 }
 
 export function createLocalCheckpoint(project: SavedProject, title = 'Checkpoint'): ProjectCheckpoint | null {

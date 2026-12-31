@@ -43,7 +43,7 @@ test('Go runs the starter, reads stdin, and explains compiler errors and panics'
   await expect(page.locator('.terminal')).toContainText('main.go:9:2: declared and not used: total')
   await expect(page.locator('.run-error-headline')).toContainText('main.go:5:2: "strings" imported and not used')
   await page.getByRole('button', { name: 'Fix this error' }).click()
-  await expect(page.getByText('This import is not used')).toBeVisible()
+  await expect(page.locator('.learning-sidecar').getByText('This import is not used')).toBeVisible()
   await page.getByRole('button', { name: 'Close learning sidecar' }).click()
 
   await setCode(page, 'package main\n\nimport "fmt"\n\nfunc pick(items []int, i int) int {\n\treturn items[i]\n}\n\nfunc main() {\n\tfmt.Println("before")\n\tfmt.Println(pick([]int{1}, 3))\n}\n')
@@ -53,7 +53,7 @@ test('Go runs the starter, reads stdin, and explains compiler errors and panics'
   await expect(page.locator('.terminal')).toContainText('exit status 2')
   await expect(page.locator('.output-panel')).toHaveAttribute('data-run-status', 'error')
   await page.getByRole('button', { name: 'Fix this error' }).click()
-  await expect(page.getByText('The index is outside the slice')).toBeVisible()
+  await expect(page.locator('.learning-sidecar').getByText('The index is outside the slice')).toBeVisible()
   await expect(page.locator('.learning-sidecar')).toContainText('main.go · line 6')
   await page.getByRole('button', { name: 'Close learning sidecar' }).click()
 
@@ -61,7 +61,7 @@ test('Go runs the starter, reads stdin, and explains compiler errors and panics'
   await page.getByRole('button', { name: 'Run again' }).click()
   await expect(page.locator('.terminal')).toContainText('fatal error: all goroutines are asleep - deadlock!')
   await page.getByRole('button', { name: 'Fix this error' }).click()
-  await expect(page.getByText('Every goroutine is waiting')).toBeVisible()
+  await expect(page.locator('.learning-sidecar').getByText('Every goroutine is waiting')).toBeVisible()
 })
 
 test('Go stops an endless loop with Stop and at the time limit', async ({ page }) => {

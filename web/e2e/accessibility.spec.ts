@@ -1,3 +1,4 @@
+import { tabToNextControl } from './keyboard'
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 
@@ -69,7 +70,7 @@ async function expectColorSafePalette(page: Page, theme: 'Light' | 'Dark') {
     .toHaveCSS('background-color', theme === 'Dark' ? 'rgb(86, 180, 233)' : 'rgb(0, 114, 178)')
 }
 
-test('personal and classroom workspaces pass automated WCAG checks', async ({ page }) => {
+test('the personal workspace passes automated WCAG checks in both themes', async ({ page }) => {
   await openPersona(page, 'student')
   await expectNoWcagViolations(page)
 
@@ -86,6 +87,10 @@ test('personal and classroom workspaces pass automated WCAG checks', async ({ pa
   await closeSettings(page)
   await expect(page.locator('main.app-shell')).toHaveAttribute('data-theme', 'light')
   await expect(page.locator('main.app-shell')).toHaveAttribute('data-color-mode', 'default')
+})
+
+test('a student’s classroom passes automated WCAG checks in both themes', async ({ page }) => {
+  await openPersona(page, 'student')
   await switchToClassroom(page)
   await expectNoWcagViolations(page)
 
@@ -95,10 +100,12 @@ test('personal and classroom workspaces pass automated WCAG checks', async ({ pa
   await expect(page.locator('main.app-shell')).toHaveAttribute('data-color-mode', 'colorblind')
   await expectColorSafePalette(page, 'Dark')
   await expectNoWcagViolations(page)
+})
 
+test('a teacher’s classroom panels pass automated WCAG checks', async ({ page }) => {
   await openPersona(page, 'teacher')
   await switchToClassroom(page)
-  await setDisplay(page, 'Light')
+  await setDisplay(page, 'Light', false)
   await closeSettings(page)
   await expect(page.locator('main.app-shell')).toHaveAttribute('data-theme', 'light')
   await expect(page.locator('main.app-shell')).toHaveAttribute('data-color-mode', 'default')
@@ -119,8 +126,8 @@ test('project, file, history, sharing, and classroom controls work from the keyb
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog', { name: 'Share a copy of this project?' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Close share dialog' })).toBeFocused()
-  await page.keyboard.press('Tab')
-  await page.keyboard.press('Tab')
+  await tabToNextControl(page)
+  await tabToNextControl(page)
   await expect(page.getByRole('button', { name: 'Create share link' })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(page.getByRole('dialog', { name: 'Copy project link' })).toBeVisible()
@@ -261,25 +268,24 @@ test('zoom-equivalent and mobile layouts keep content and primary targets usable
   await expect(page.locator('.editor-panel')).toBeHidden()
 })
 
-test('light and dark themes keep every mobile workspace destination readable', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 })
-  await openPersona(page, 'student')
+for (const theme of ['Light', 'Dark'] as const) {
+  test(`the ${theme.toLowerCase()} theme keeps every mobile workspace destination readable`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await openPersona(page, 'student')
 
-  const navigation = page.getByRole('navigation', { name: 'Workspace sections' })
-
-  for (const theme of ['Light', 'Dark'] as const) {
+    const navigation = page.getByRole('navigation', { name: 'Workspace sections' })
     await navigation.getByRole('button', { name: 'Projects' }).click()
     await setDisplay(page, theme, false)
     await closeSettings(page)
     await expect(page.locator('main.app-shell')).toHaveAttribute('data-theme', theme.toLowerCase())
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme.toLowerCase())
-    await expect(page.locator('meta[name="theme-color"]').first()).toHaveAttribute('content', theme === 'Dark' ? '#12100e' : '#f7f0e5')
-    await expect(navigation.getByRole('button', { name: 'Home' })).toHaveCSS('color', 'rgb(243, 234, 220)')
+    await expect(page.locator('meta[name="theme-color"]').first()).toHaveAttribute('content', theme === 'Dark' ? '#080c18' : '#f6f1e7')
+    await expect(navigation.getByRole('button', { name: 'Home' })).toHaveCSS('color', 'rgb(230, 235, 247)')
 
     // Selection is a neutral lift inside the track, not a dark fill.
     const selectedProjectView = page.locator('.project-view-toggle button.active:visible')
-    await expect(selectedProjectView).toHaveCSS('background-color', theme === 'Dark' ? 'rgb(26, 22, 18)' : 'rgb(255, 250, 241)')
-    await expect(selectedProjectView).toHaveCSS('color', theme === 'Dark' ? 'rgb(245, 239, 231)' : 'rgb(20, 17, 15)')
+    await expect(selectedProjectView).toHaveCSS('background-color', theme === 'Dark' ? 'rgb(26, 34, 57)' : 'rgb(255, 253, 248)')
+    await expect(selectedProjectView).toHaveCSS('color', theme === 'Dark' ? 'rgb(242, 245, 252)' : 'rgb(19, 26, 46)')
 
     for (const destination of ['Home', 'Projects', 'Code', 'Output', 'History'] as const) {
       await navigation.getByRole('button', { name: destination }).click()
@@ -293,7 +299,7 @@ test('light and dark themes keep every mobile workspace destination readable', a
     await expectNoWcagViolations(page)
     await page.getByRole('tab', { name: 'Practice' }).click()
     await expectNoWcagViolations(page)
-    await page.getByRole('button', { name: 'Close learning sidecar' }).click()
+    await page.getByRole('button', { name: 'Back to code' }).click()
 
     await navigation.getByRole('button', { name: 'Projects' }).click()
     await (await openSettings(page)).getByRole('button', { name: 'Color-safe', exact: true }).click()
@@ -303,8 +309,8 @@ test('light and dark themes keep every mobile workspace destination readable', a
     await (await openSettings(page)).getByRole('button', { name: 'Color-safe', exact: true }).click()
     await expect(page.locator('main.app-shell')).toHaveAttribute('data-color-mode', 'default')
     await closeSettings(page)
-  }
-})
+  })
+}
 
 test('a hovered project card keeps its date readable in both themes', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
@@ -318,7 +324,7 @@ test('a hovered project card keeps its date readable in both themes', async ({ p
     await closeSettings(page)
     await inactive.hover()
     // Wait for the hover background to finish its transition before measuring contrast.
-    await expect(inactive).toHaveCSS('background-color', theme === 'Dark' ? 'rgb(34, 29, 25)' : 'rgb(243, 234, 220)')
+    await expect(inactive).toHaveCSS('background-color', theme === 'Dark' ? 'rgb(26, 34, 57)' : 'rgb(238, 232, 219)')
     const results = await new AxeBuilder({ page }).include('.sidebar-content .project-card:not(.active)').withTags(['wcag2aa']).analyze()
     expect(usefulViolations(results.violations)).toEqual([])
   }

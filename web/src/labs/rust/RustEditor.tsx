@@ -1,6 +1,8 @@
 import { Component, lazy, Suspense, useEffect, useRef, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import type { OnMount } from '@monaco-editor/react'
 import type * as MonacoApi from 'monaco-editor'
+import { REPLAY_MASK_OUTPUT_CLASSES } from '../../lib/analytics'
 import { focusOutside, isApplePlatform } from '../../lib/focusNavigation'
 import type { RustDiagnostic } from './diagnostics'
 
@@ -27,7 +29,7 @@ class EditorBoundary extends Component<{ children: ReactNode; value: string }, {
       <div className="lab-editor-fallback" role="alert">
         <p>The editor could not load. Your code is saved in this browser.</p>
         <button className="secondary sm" type="button" onClick={() => window.location.reload()}>Reload the page</button>
-        <pre aria-label="Code (read-only)">{this.props.value}</pre>
+        <pre className={REPLAY_MASK_OUTPUT_CLASSES} aria-label="Code (read-only)">{this.props.value}</pre>
       </div>
     )
   }
@@ -74,7 +76,7 @@ function Fallback({ value }: { value: string }) {
   return (
     <div className="lab-editor-fallback" aria-busy="true">
       <p className="lab-muted">Loading the editor…</p>
-      <pre aria-label="Code (read-only while the editor loads)">{value}</pre>
+      <pre className={REPLAY_MASK_OUTPUT_CLASSES} aria-label="Code (read-only while the editor loads)">{value}</pre>
     </div>
   )
 }
@@ -88,7 +90,10 @@ export function RustEditor({ value, readOnly, theme, fontSize = 14, canRun = tru
   useEffect(() => { valueRef.current = value }, [value])
 
   const handleChange = (next: string | undefined, event?: MonacoApi.editor.IModelContentChangedEvent) => {
-    if (onChange(next ?? '') !== false) return
+    // Commit the controlled value before the next native EditContext update.
+    // A delayed React echo can otherwise replace newer model text and move
+    // the caret, splitting fast keyboard input across unrelated lines.
+    if (flushSync(() => onChange(next ?? '')) !== false) return
     // The refused change's ranges are in the accepted text's coordinates: put the cursor (or the
     // selection the change replaced) back there, so typing continues where the learner was.
     const selections = event?.changes.map(({ range }) => ({

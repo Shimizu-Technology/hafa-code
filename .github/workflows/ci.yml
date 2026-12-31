@@ -13,9 +13,28 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - name: Test documentation filter
+        run: python3 -m unittest discover -s scripts -p test_ci_changes.py
+      - id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/ci_changes.py >> "$GITHUB_OUTPUT"
+
   backend:
-    # ruby/setup-ruby has no Ruby 3.3.7 build for ubuntu-latest (26.04) yet.
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
+    # Pinned: ruby/setup-ruby lacked these 3.3.x builds for ubuntu-latest (26.04).
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: api
@@ -41,9 +60,9 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b # v1
+      - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
         with:
-          ruby-version: "3.3.7"
+          ruby-version: "3.3.14"
           bundler-cache: true
           working-directory: api
 
@@ -63,7 +82,10 @@ jobs:
         run: bundle exec bundler-audit check --update
 
   frontend:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: web
@@ -100,10 +122,19 @@ jobs:
       - name: Dependency security audit
         run: npm audit --audit-level=high
 
-  classroom-e2e:
-    # ruby/setup-ruby has no Ruby 3.3.7 build for ubuntu-latest (26.04) yet.
+  # One part of the browser tests. Playwright deals whole spec files out to the parts, and each part
+  # has a database, servers and one worker of its own.
+  classroom-e2e-part:
+    name: classroom-e2e (part ${{ matrix.part }} of ${{ strategy.job-total }})
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
+    # Pinned: ruby/setup-ruby lacked these 3.3.x builds for ubuntu-latest (26.04).
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     services:
       postgres:
         image: postgres:17@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675 # 17.11
@@ -124,9 +155,9 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: ruby/setup-ruby@95ef2b042f9d7a56d8268cba8559e2842e2ad01b # v1
+      - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
         with:
-          ruby-version: "3.3.7"
+          ruby-version: "3.3.14"
           bundler-cache: true
           working-directory: api
 
@@ -145,13 +176,27 @@ jobs:
         working-directory: web
         run: npm ci
 
+      - name: Cache Chromium
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-ubuntu24-${{ hashFiles('web/package-lock.json') }}
+
       - name: Install Chromium
         working-directory: web
-        run: npx playwright install --with-deps chromium
+        # ubuntu-24.04 already supplies Chromium's shared libraries. Avoid
+        # install-deps, which upgraded Mesa and installed unused fallback fonts
+        # through apt for eight minutes in run 44644255138. App fonts are local.
+        # Playwright still validates required shared libraries when launching.
+        run: npx playwright install chromium
+
+      - name: Prove browser test coverage
+        working-directory: web
+        run: node scripts/verify-e2e-coverage.mjs ${{ strategy.job-total }}
 
       - name: Test classroom workflows in a browser
         working-directory: web
-        run: npm run test:e2e
+        run: npm run test:e2e -- --shard=${{ matrix.part }}/${{ strategy.job-total }}
 
       - name: Verify fixture reset after workflow mutations
         if: ${{ !cancelled() }}
@@ -165,6 +210,21 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: classroom-playwright-report
+          name: classroom-playwright-report-${{ matrix.part }}
           path: web/playwright-report/
           retention-days: 14
+
+  # Branch protection requires a check with this name. A skipped check counts as passed there, so this
+  # job always runs when the parts should have, and fails unless every one of them passed.
+  classroom-e2e:
+    needs: [changes, classroom-e2e-part]
+    if: ${{ always() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        env:
+          PARTS: ${{ needs.classroom-e2e-part.result }}
+        run: |
+          echo "Browser test parts: $PARTS"
+          test "$PARTS" = success

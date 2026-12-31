@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Check, ChevronDown, CircleAlert, CircleCheck, Copy, Download, Laptop, Loader2, Play, Square, Terminal, TriangleAlert } from 'lucide-react'
+import { REPLAY_MASK_OUTPUT_CLASSES } from '../../lib/analytics'
 import type { RunAvailability } from './capability'
 import { primarySpan } from './diagnostics'
 import { TOOLCHAIN, TOOLCHAIN_DOWNLOAD_BYTES, formatMegabytes, type ToolchainCacheState } from './toolchain'
@@ -119,7 +120,7 @@ export function LabOutputPanel({
           {copyState === 'failed' && <p className="runner-copy-error" role="alert">Copy was blocked by this browser. Select the output below and copy it manually.</p>}
           <div className="terminal lab-terminal" tabIndex={0} role="region" aria-label="Program output and rustc messages">
             {title && (
-              <div className="run-error-headline">
+              <div className={`run-error-headline ${REPLAY_MASK_OUTPUT_CLASSES}`}>
                 <TriangleAlert size={17} aria-hidden="true" />
                 <div>
                   <strong>{title}</strong>
@@ -128,7 +129,7 @@ export function LabOutputPanel({
               </div>
             )}
             {errors.length > 0 && (
-              <ul className="lab-error-list" aria-label="Compile errors">
+              <ul className={`lab-error-list ${REPLAY_MASK_OUTPUT_CLASSES}`} aria-label="Compile errors">
                 {errors.map((diagnostic, index) => {
                   const span = primarySpan(diagnostic)
                   return (
@@ -156,10 +157,10 @@ export function LabOutputPanel({
               </div>
             )}
             {report?.diagnostics?.rendered && (
-              <pre className="lab-rustc-output" aria-label="rustc output">{report.diagnostics.rendered}</pre>
+              <pre className={`lab-rustc-output ${REPLAY_MASK_OUTPUT_CLASSES}`} aria-label="rustc output">{report.diagnostics.rendered}</pre>
             )}
             {output.length > 0 && (
-              <pre className="lab-program-output">
+              <pre className={`lab-program-output ${REPLAY_MASK_OUTPUT_CLASSES}`}>
                 {output.map((line, index) => <span key={index} className={`stream-${line.stream}`}>{line.text}</span>)}
               </pre>
             )}

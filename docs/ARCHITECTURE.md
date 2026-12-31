@@ -92,9 +92,11 @@ files can be cached as immutable like the rest of `/assets/`.
 ### Java
 
 Use CheerpJ 4.3 in a classic Web Worker with its Java 8 runtime. On the first
-run, the worker downloads the hosted CheerpJ runtime and the JavaFiddle Java 8
-compiler archive. The compiler archive is copied into CheerpJ's transient
-`/str` filesystem, so Hafa does not need to proxy or redistribute it.
+run, the worker downloads the hosted CheerpJ runtime, and the page hands it the
+OpenJDK 8 compiler from Hafa Code itself (`web/vendor/openjdk-8/tools.jar`, under
+a content-hashed address, checked by SHA-256 on every use and saved in the
+browser after the first good download). The compiler is copied into CheerpJ's
+transient `/str` filesystem.
 
 - compile `Main.java` and default-package helper classes with `javac`
 - isolate each run's class output in its own browser filesystem directory
@@ -103,7 +105,7 @@ compiler archive. The compiler archive is copied into CheerpJ's transient
 - bridge line-oriented `System.in` reads to the browser terminal
 - keep the initialized worker warm for repeat runs
 - terminate the entire worker for Stop or timeout
-- permit only the CheerpJ and JavaFiddle hosts in the Java worker's production CSP
+- permit connections only to the CheerpJ host in the Java worker's production CSP
 
 The first release targets Java 8 language and library behavior. It does not
 provide packages, Maven/Gradle, external JARs, desktop GUI support, or a general
@@ -230,5 +232,26 @@ These tests exercise the real API client, authorization policies, persistence, c
 Rails enforces a 2,000,000-byte combined-source limit per project. The frontend measures the same UTF-8 source bytes and shows usage in the project toolbar before the server rejects a save. At 80%, the interface gives cleanup and workspace-backup guidance. This is a source-code limit, not a promise about total browser, student, or organization storage; those broader quotas remain an operational policy decision.
 
 Local project and checkpoint writes treat browser-storage rejection as a recoverable state. The workspace stops claiming that a local backup or checkpoint succeeded, keeps the in-memory project available, and directs the learner to free browser storage or download a backup before closing the tab.
+
+### Several tabs, nobody signed in
+
+One browser keeps one project list, `hafa-code-projects-v2`, and every tab writes all of it with every letter. Signed out, there is no cloud to settle what tabs do, so `lib/tabLibrary.ts` takes in what other tabs saved before each save and whenever one of them saves:
+
+- Text this tab typed that another tab had not seen is never dropped. It stays in the project, or in one Conflict Copy.
+- `hafa-code-removed-projects-v1` remembers deleted projects for 30 days, so an open tab does not bring one back. The note names the version that was deleted: a newer one, saved in another tab before or after, stays. For a cloud project it notes only the version that was deleted from this browser, so another tab lets go of that text, and the project still shows for its owner.
+- A tab without this logic (an older version of the site, or a signed-in tab) writes over the list. A signed-out tab puts its own work back a second later, or when it closes.
+- Hearing another tab's save is never a reason to save. Only new work here is, or a save that failed, or work that was written over (after a quiet second).
+- Extra fields in the list say who wrote it: `tabs`, `account` and `apart`. Older versions ignore them. A signed-out tab never takes in a cloud project, newer text for one it still shows, or a local project it first saw from a signed-in tab. Its own saves leave out cloud projects it does not hold.
+- A cloud project left here after sign-out keeps the newest text typed in it: a tab that did not change it saves that text, not its own older one, and still shows the older one. When two tabs both type in it, the second one's text goes to a Conflict Copy, which other open tabs do not show. An old copy coming back is told by its version, never by its text.
+- While sign-in is still being checked, a tab does the same for local projects. It shows no new cloud project, takes none off the list, and does not put back one that another tab took off. Learning that nobody is signed in makes it look at the list again, not save it.
+- A restored backup gives a project that differs from what is here, or from one in the list that this tab does not show, a new time of change, so other tabs take it for news.
+- Every prompt belongs to the project that was open when it opened. It closes, with a notice, when another project takes its place.
+- The stored text is compared with what this tab last read or wrote. Only different text is parsed and merged.
+
+Signed in, a tab writes the list as it is, and the cloud's version check makes the Conflict Copy.
+
+### Web pages that did not finish loading
+
+The preview has no time limit, and in some browsers an endless loop in it freezes the whole tab. `lib/unfinishedPreviews.ts` notes a project's ID and the run in `hafa-code-unfinished-previews-v1` before its page starts, and removes that run when the preview bridge reports that its page loaded. A project with a run still noted waits for Run the next time it opens, and pressing Run settles the earlier ones. A loop that starts after the page has loaded is not caught, and a newly written one can freeze the tab once.
 
 The Playwright gate runs axe against personal and classroom workspaces in default and dark color-safe modes. It also checks every mobile destination plus the Guide and Practice overlays in explicit Light and Dark modes, including selected and transient state contrast. Keyboard activation and focus behavior cover sharing, projects, files, history, and classroom tabs; layout checks cover a 640 CSS-pixel viewport as the equivalent of a 1280-pixel display at 200% browser zoom, horizontal overflow at mobile sizes, and 44-pixel primary mobile targets. These checks reduce regressions, but they do not replace hands-on VoiceOver/other screen-reader testing or validation on the school's actual devices and network.

@@ -1,0 +1,148 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const initMock = vi.fn()
+
+vi.mock('posthog-js', () => ({
+  default: {
+    init: initMock,
+  },
+}))
+
+describe('Håfa Code analytics', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.resetModules()
+    initMock.mockClear()
+  })
+
+  it('redacts sensitive query params, strips #invite fragments, and preserves unrelated params', async () => {
+    const { sanitizeAnalyticsUrl } = await import('./analytics.ts')
+
+    expect(
+      sanitizeAnalyticsUrl('https://code.shimizu-technology.com/?email=learner@example.test&lang=python#invite=SECRET_TOKEN'),
+    ).toBe('https://code.shimizu-technology.com/?email=%5BREDACTED%5D&lang=python')
+
+    expect(sanitizeAnalyticsUrl('/?invitation_token=abc&tab=lab#invite=tok')).toBe(
+      '/?invitation_token=%5BREDACTED%5D&tab=lab',
+    )
+
+    expect(sanitizeAnalyticsUrl('http://[::1')).toBe('http://[::1')
+  })
+
+  it('sanitizes top-level URL properties, nested replay metadata, and network requests', async () => {
+    const { maskReplayNetworkRequest, sanitizeAnalyticsEvent } = await import('./analytics.ts')
+
+    expect(sanitizeAnalyticsEvent(null)).toBeNull()
+
+    const sanitized = sanitizeAnalyticsEvent({
+      uuid: '1',
+      event: '$snapshot',
+      properties: {
+        $current_url: 'https://code.shimizu-technology.com/?email=learner@example.test#invite=tok',
+        $referrer: 'https://code.shimizu-technology.com/?token=secret',
+        $initial_current_url: 'https://code.shimizu-technology.com/?jwt=1',
+        $initial_referrer: 'https://code.shimizu-technology.com/?code=2',
+        $session_entry_url: 'https://code.shimizu-technology.com/?state=3',
+        $session_entry_referrer: 'https://code.shimizu-technology.com/?key=4',
+        lang: 'python',
+        $snapshot_data: [
+          {
+            type: 4,
+            data: { href: 'https://code.shimizu-technology.com/?email=learner@example.test#invite=tok' },
+          },
+        ],
+      },
+    })
+
+    expect(sanitized?.properties.$current_url).toBe('https://code.shimizu-technology.com/?email=%5BREDACTED%5D')
+    expect(sanitized?.properties.lang).toBe('python')
+    expect(sanitized?.properties.$snapshot_data).toEqual([
+      {
+        type: 4,
+        data: { href: 'https://code.shimizu-technology.com/?email=%5BREDACTED%5D' },
+      },
+    ])
+
+    expect(
+      maskReplayNetworkRequest({
+        name: 'https://code.shimizu-technology.com/?email=learner@example.test#invite=tok',
+      }),
+    ).toEqual({
+      name: 'https://code.shimizu-technology.com/?email=%5BREDACTED%5D',
+    })
+  })
+
+  it('redacts hand-off addresses in captured events and keeps Dates and other non-plain objects as they are', async () => {
+    const { REDACTED_HINT_HANDOFF, sanitizeAnalyticsEvent } = await import('./analytics.ts')
+    const when = new Date('2026-12-06T10:15:00.000Z')
+    const tags = new Set(['a'])
+    const sanitized = sanitizeAnalyticsEvent({
+      uuid: 'u',
+      event: 'custom',
+      properties: {
+        when,
+        tags,
+        nested: { when, links: ['https://learn.codeschoolofguam.com/hint-handoff?lesson=1&block=2#handoff=abc', 'fine'] },
+      },
+      timestamp: when,
+    } as unknown as Parameters<typeof sanitizeAnalyticsEvent>[0])
+    expect(sanitized?.properties.when).toBe(when)
+    expect(sanitized?.properties.tags).toBe(tags)
+    expect(sanitized?.properties.nested.when).toBe(when)
+    expect(sanitized?.properties.nested.links).toEqual([REDACTED_HINT_HANDOFF, 'fine'])
+  })
+
+  it('initializes PostHog once in production with a valid key and reuses the promise', async () => {
+    vi.stubEnv('VITE_PUBLIC_POSTHOG_KEY', 'phc_valid_key')
+    vi.stubEnv('PROD', true)
+
+    const { loadPostHog, isAnalyticsEnabled, REPLAY_MASK_TEXT_SELECTOR, REPLAY_MASK_OUTPUT_CLASS, POSTHOG_NO_CAPTURE_CLASS } = await import('./analytics.ts')
+    expect(isAnalyticsEnabled).toBe(true)
+
+    const p1 = loadPostHog()
+    const p2 = loadPostHog()
+    expect(p1).toBe(p2)
+    await p1
+
+    expect(initMock).toHaveBeenCalledTimes(1)
+    expect(initMock).toHaveBeenCalledWith(
+      'phc_valid_key',
+      expect.objectContaining({
+        disable_session_recording: false,
+        session_recording: expect.objectContaining({
+          maskAllInputs: true,
+          maskTextSelector: REPLAY_MASK_TEXT_SELECTOR,
+          recordBody: false,
+          recordHeaders: false,
+        }),
+      }),
+    )
+
+    expect(REPLAY_MASK_TEXT_SELECTOR).toContain('.monaco-editor')
+    expect(REPLAY_MASK_TEXT_SELECTOR).toContain(`.${REPLAY_MASK_OUTPUT_CLASS}`)
+    expect(POSTHOG_NO_CAPTURE_CLASS).toBe('ph-no-capture')
+
+    const editorEl = document.createElement('div')
+    editorEl.className = 'monaco-editor'
+    const outputEl = document.createElement('div')
+    outputEl.className = `terminal ${REPLAY_MASK_OUTPUT_CLASS} ${POSTHOG_NO_CAPTURE_CLASS}`
+    expect(editorEl.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+    expect(outputEl.matches(REPLAY_MASK_TEXT_SELECTOR)).toBe(true)
+  })
+
+  it('skips loading when key is missing, placeholder, or in dev without opt-in', async () => {
+    vi.stubEnv('VITE_PUBLIC_POSTHOG_KEY', 'YOUR_POSTHOG_KEY')
+    vi.stubEnv('PROD', true)
+    const mod1 = await import('./analytics.ts')
+    expect(await mod1.loadPostHog()).toBeNull()
+    expect(initMock).not.toHaveBeenCalled()
+
+    vi.resetModules()
+    vi.stubEnv('VITE_PUBLIC_POSTHOG_KEY', 'phc_valid_key')
+    vi.stubEnv('PROD', false)
+    vi.stubEnv('VITE_ENABLE_ANALYTICS_IN_DEV', 'false')
+    const mod2 = await import('./analytics.ts')
+    expect(await mod2.loadPostHog()).toBeNull()
+    expect(initMock).not.toHaveBeenCalled()
+  })
+})

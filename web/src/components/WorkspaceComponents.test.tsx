@@ -14,9 +14,9 @@ import { WorkspaceDialogs } from './WorkspaceDialogs'
 const monacoHarness = vi.hoisted(() => ({ props: null as null | { theme?: string; options?: { tabSize?: number; fontSize?: number; fontFamily?: string } } }))
 
 vi.mock('@monaco-editor/react', () => ({
-  default: (props: { value?: string; onChange?: (value: string) => void; theme?: string; options?: { tabSize?: number } }) => {
+  default: (props: { defaultValue?: string; onChange?: (value: string) => void; theme?: string; options?: { tabSize?: number } }) => {
     monacoHarness.props = props
-    return <textarea aria-label="Code editor" value={props.value ?? ''} onChange={(event) => props.onChange?.(event.target.value)} />
+    return <textarea aria-label="Code editor" value={props.defaultValue ?? ''} onChange={(event) => props.onChange?.(event.target.value)} />
   },
 }))
 
@@ -213,8 +213,26 @@ describe('workspace presentation components', () => {
     fireEvent.change(screen.getByLabelText('Code editor'), { target: { value: 'console.log("changed")' } })
 
     expect(onOpenGuide).toHaveBeenCalledOnce()
-    expect(onUpdateActiveFile).toHaveBeenCalledWith('console.log("changed")')
+    expect(onUpdateActiveFile).toHaveBeenCalledWith('console.log("changed")', project.files[0].content)
     expect(screen.getByRole('region', { name: 'Runner panel' })).toBeDefined()
+  })
+
+  it('keeps a running web preview when the project gets its cloud ID', () => {
+    const project = createProject('web', 'Page')
+    const props = {
+      activeFile: project.files[0], entryFile: project.files[0], canEditProject: true, editorExpanded: false, editorFontSize: 14,
+      runnerInstanceKey: project.id, onCreateFile: vi.fn(), onDeleteFile: vi.fn(), onDuplicateFile: vi.fn(), onEditorExpandedChange: vi.fn(),
+      onOpenGuide: vi.fn(), onOpenPractice: vi.fn(), onRenameFile: vi.fn(), onRunFromMobileCode: vi.fn(), onSelectFile: vi.fn(),
+      onSetEntryPath: vi.fn(), onUpdateActiveFile: vi.fn(),
+    }
+    const { rerender } = render(<EditorWorkspace {...props} project={project} />)
+    const preview = screen.getByRole('region', { name: 'Web preview' })
+
+    rerender(<EditorWorkspace {...props} project={{ ...project, id: '42' }} />)
+    expect(screen.getByRole('region', { name: 'Web preview' })).toBe(preview)
+
+    rerender(<EditorWorkspace {...props} project={{ ...project, id: '43' }} runnerInstanceKey="43" />)
+    expect(screen.getByRole('region', { name: 'Web preview' })).not.toBe(preview)
   })
 
   it('indents Python with four spaces and other languages with two, on the warm Hafa theme', () => {
@@ -256,6 +274,7 @@ describe('workspace presentation components', () => {
     const { rerender } = render(
       <AppBar
         canEditProject
+        projectKey="p"
         guideLabel="Web guide"
         projectTitle={project.title}
         saveLabel="Autosaved locally"

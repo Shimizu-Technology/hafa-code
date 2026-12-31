@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Circle, Dumbbell, Lightbulb, Loader2, Sparkles } from 'lucide-react'
+import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import type { PracticeChallenge, PracticeCheckResult } from '../lib/practiceLab'
 
 interface PracticeSessionPanelProps {
@@ -67,7 +68,7 @@ export function PracticeSessionPanel({ challenge, checking, completed, nextChall
                 ))}
               </ul>
               {result.expectedOutput !== undefined && !result.passed && (
-                <div className="practice-output-comparison">
+                <div className={`practice-output-comparison ${REPLAY_MASK_OUTPUT_CLASSES}`}>
                   <span>Expected <code>{result.expectedOutput.replace(/\n/g, ' ↵ ')}</code></span>
                   {result.actualOutput !== undefined && <span>Received <code>{result.actualOutput.trim() || '(no output)'}</code></span>}
                 </div>

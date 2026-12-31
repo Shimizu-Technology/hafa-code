@@ -1,16 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { flushSync } from 'react-dom'
 import {
-  BookOpen,
   Bug,
-  Code2,
   Copy,
   DatabaseBackup,
   Download,
-  Dumbbell,
-  Globe,
   Loader2,
-  Play,
-  Plus,
   Search,
   Send,
   ShieldCheck,
@@ -19,7 +14,6 @@ import {
 } from 'lucide-react'
 import './App.css'
 import {
-  PROJECT_KINDS,
   RUNNER_STARTUP_TIMEOUT_MS,
   RUNNER_TIMEOUT_MS,
   defaultEntryPath,
@@ -44,12 +38,13 @@ import {
   projectExportFormat,
   projectExportLabel,
   uniqueProjectTitle,
+  PROJECT_LIBRARY_STORAGE_KEY,
   loadLocalCheckpoints,
   loadCheckpointLibrary,
   parseImportedProject,
-  saveProjectLibrary,
   snapshotToProject,
   type ProjectLibrary,
+  readStoredLibrary,
 } from './lib/projectStorage'
 import { useAuthContext } from './contexts/AuthContext'
 import { api, type CloudAuditEvent, type CloudOrgInvitation, type CloudOrgMember } from './lib/api'
@@ -64,15 +59,16 @@ import { PracticeSessionPanel } from './components/PracticeSessionPanel'
 import { EditorWorkspace } from './components/EditorWorkspace'
 import { MobileWorkspaceNav } from './components/MobileWorkspaceNav'
 import { FloatingDock } from './components/FloatingDock'
+import { ManualCodeCopyDialog } from './components/ManualCodeCopyDialog'
 import { LessonBar } from './components/LessonBar'
-import { LabDestinationLinks } from './components/LabDestinationLinks'
 import { ProjectSidebar } from './components/ProjectSidebar'
 import { AppBar } from './components/AppBar'
 import { CheckpointMenu, CheckpointPage } from './components/CheckpointMenu'
 import { ProjectMenu } from './components/ProjectMenu'
 import { ProjectStatusBanner } from './components/ProjectStatusBanner'
+import { MobileHome } from './components/MobileHome'
 import { Toast } from './components/Toast'
-import { WelcomeHero } from './components/WelcomeHero'
+import { FrontDoor, type DoorProject } from './components/FrontDoor'
 import { WorkspaceSettings } from './components/WorkspaceSettings'
 import { editorThemeFor } from './lib/monacoThemes'
 import { WorkspaceDialogs, type ProjectCopyDestination, type ShareDialogState } from './components/WorkspaceDialogs'
@@ -93,8 +89,11 @@ import {
   type PendingPracticeCheck,
 } from './lib/practiceProgress'
 import type { RunnerOutcome } from './lib/runnerOutcome'
-import { remapRunnerInstanceKey } from './lib/runnerIdentity'
-import type { ErrorCoachContext } from './lib/errorCoach'
+import { projectInstanceKey, remapRunnerInstanceKey } from './lib/runnerIdentity'
+import { errorPlace, type ErrorCoachContext, type ErrorPlace } from './lib/errorCoach'
+import { forgetRemoval, readRemovals, rememberRemoval, removalOf } from './lib/removedProjects'
+import { copyPreviewNote, notePreviewStarted } from './lib/unfinishedPreviews'
+import { createTabLibrary, withTypedSince, type SyncResult } from './lib/tabLibrary'
 import {
   clearProjectPendingCloudSync,
   markProjectPendingCloudSync,
@@ -103,6 +102,7 @@ import {
 } from './lib/cloudSyncStorage'
 import {
   COLOR_MODE_STORAGE_KEY,
+  FRONT_PAGE_THEME_COLOR,
   THEME_COLORS,
   THEME_STORAGE_KEY,
   loadColorModePreference,
@@ -140,9 +140,11 @@ import {
   type FileDialogState,
   type MobileTab,
 } from './lib/workspace'
+import { aboutOnArrival, clearAboutAddress, forgetFrontPage, frontPageOnArrival, isUnclaimedStarter } from './lib/frontPage'
 import { isLegacySiteHost, PUBLIC_SITE_URL } from './lib/siteConfig'
-import { LESSON_LINKS_STORAGE_KEY, lessonReturnForProject, loadLessonLinks, mergeLessonLinks, recordLessonLink, replaceLessonProjectId, saveLessonLinks, type LessonLinks } from './lib/lessonLinks'
+import { LESSON_LINKS_STORAGE_KEY, allowDevReturnOrigins, lessonAllowsHint, lessonReturnForProject, loadLessonLinks, mergeLessonLinks, recordLessonLink, replaceLessonProjectId, saveLessonLinks, type LessonLinks } from './lib/lessonLinks'
 import { projectKindCanRun } from './lib/languageRegistry'
+import { buildHintHandoffUrl, hintFilesSignature, openHintHandoff, parseHintTarget, type HintRunRecord } from './lib/hintHandoff'
 import { e2eAuthEnabled } from './lib/e2eAuth'
 import {
   createWorkspaceBackup,
@@ -156,6 +158,10 @@ import {
 
 type CloudSaveStatus = 'pending' | 'saving' | 'saved' | 'offline' | 'failed' | 'conflict'
 
+/** Long enough for a tab that is being typed in to go quiet, so putting work back never crosses a letter there. */
+const PUT_BACK_DELAY_MS = 1_000
+
+const versionKey = (project: SavedProject) => `${project.id}@${project.lockVersion}`
 const CLOUD_SAVE_RETRY_DELAYS = [1_500, 3_000, 6_000]
 /** Matches --surface-page so the browser chrome blends with the app. */
 
@@ -168,7 +174,9 @@ export default function App() {
   const [lessonLinks, setLessonLinks] = useState<LessonLinks>(() => loadLessonLinks())
   // "Start over" belongs to the welcome-back notice only; any other notice hides it.
   const [lessonReopen, setLessonReopen] = useState(initial.lessonReopen ?? null)
-  const [welcomeVisible, setWelcomeVisible] = useState(initial.firstVisit)
+  const [welcomeVisible, setWelcomeVisible] = useState(() => frontPageOnArrival(initial))
+  // The front page can also be opened on purpose, from its link or the footer.
+  const [aboutOpen, setAboutOpen] = useState(() => aboutOnArrival(initial))
   const [localBackupAvailable, setLocalBackupAvailable] = useState<boolean | null>(null)
   const [showArchived, setShowArchived] = useState(isArchived(initialProject))
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -182,6 +190,7 @@ export default function App() {
   const [fileDialog, setFileDialog] = useState<FileDialogState | null>(null)
   const [fileDialogError, setFileDialogError] = useState('')
   const [shareDialog, setShareDialog] = useState<ShareDialogState>(null)
+  const [promptProject, setPromptProject] = useState<Pick<SavedProject, 'id' | 'title'> | null>(null)
   const [workspaceTransferOpen, setWorkspaceTransferOpen] = useState(false)
   const [activeOrganizationId, setActiveOrganizationId] = useState<string | null>(null)
   const [orgMembers, setOrgMembers] = useState<CloudOrgMember[]>([])
@@ -215,6 +224,7 @@ export default function App() {
   const [languageGuideTopicId, setLanguageGuideTopicId] = useState<string | null>(null)
   const [guideNavigationRevision, setGuideNavigationRevision] = useState(0)
   const [learningCoachContext, setLearningCoachContext] = useState<ErrorCoachContext>(null)
+  const [shownPlace, setShownPlace] = useState<ErrorPlace | null>(null)
   const [practiceResult, setPracticeResult] = useState<PracticeCheckResult | null>(null)
   const [practiceChecking, setPracticeChecking] = useState(false)
   const [completedPracticeIds, setCompletedPracticeIds] = useState(() => completedPracticeChallengeIds())
@@ -228,16 +238,38 @@ export default function App() {
   const skipRestorePersistenceRef = useRef({ library: false, theme: false, colorMode: false })
   const checkpointMenuRef = useRef<HTMLDetailsElement | null>(null)
   const syncTimersRef = useRef<Map<string, number>>(new Map())
-  const syncingProjectIdsRef = useRef<Set<string>>(new Set())
+  // The save or restore each project is waiting on. One at a time: a save that crosses a restore is
+  // refused by the server and would open a conflict copy over the restored text.
+  const projectRequestsRef = useRef<Map<string, Promise<unknown>>>(new Map())
   const syncRetryCountsRef = useRef<Map<string, number>>(new Map())
   const syncedProjectVersionsRef = useRef<Map<string, string>>(new Map())
   const syncCloudProjectRef = useRef<(projectId: string) => Promise<void>>(async () => {})
   const replacingCloudIdRef = useRef(false)
+  /** Local IDs that a first cloud save replaced, for edits made before the page has caught up. */
+  const replacedProjectIdsRef = useRef(new Map<string, string>())
+  /** Project versions the server refused, and the conflict copy that took over their text. */
+  const refusedVersionsRef = useRef(new Map<string, string>())
   const suppressNextCloudLoadNoticeRef = useRef(false)
   const acceptingInvitationTokenRef = useRef<string | null>(null)
   const libraryRef = useRef(library)
+  const [tabLibrary] = useState(() => createTabLibrary())
+  // The library that storage is known to hold, and the one this tab took from other tabs without a change of its own.
+  const savedLibraryRef = useRef<ProjectLibrary | null>(null)
+  const settledLibraryRef = useRef<ProjectLibrary | null>(null)
+  const putBackTimerRef = useRef(0)
+  const accountModeRef = useRef<'account' | 'waiting' | 'guest' | null>(null)
+  const conflictCopiesRef = useRef(new Map<string, string>())
+  // Goes up when another tab has saved.
+  const [storageChanges, setStorageChanges] = useState(0)
+  // The last cloud restore, and how many of them the page shows. Letters typed before it was shown are not kept.
+  const restoreRef = useRef({ projectId: '', count: 0 })
+  const [textRevision, setTextRevision] = useState(0)
   const checkpointRequestIdRef = useRef(0)
   const pendingPracticeCheckRef = useRef<PendingPracticeCheck | null>(null)
+  // The last finished run, for Get a hint. Like the output panel, it lives in memory only.
+  const lastRunRef = useRef<HintRunRecord | null>(null)
+  // The files the running program was given; the learner may edit while it runs.
+  const runStartRef = useRef<{ projectId: string; filesSignature: string } | null>(null)
   const practiceCheckWatchdogRef = useRef<number | null>(null)
   const { isSignedIn, isLoading: authLoading, user, organizations, syncSession, cloudAuth } = useAuthContext()
   // A learner who arrived from a project or lesson link keeps that message (and its Start over) over the cloud-load summary.
@@ -265,6 +297,24 @@ export default function App() {
   const editorFontSize = useResponsiveEditorFontSize()
   const systemDark = useSystemDarkMode()
   const project = reviewProject ?? library.projects.find((candidate) => candidate.id === library.activeProjectId) ?? library.projects[0]
+  const instanceKey = projectInstanceKey(runnerInstanceKeys, project.id)
+  // Every prompt asks about the project that was open when it opened. When another one takes its place,
+  // for instance because another tab deleted it, the prompt goes away with it.
+  const promptOpen = Boolean(confirmAction || fileDialog || shareDialog || copyDialogOpen || projectActionsOpen)
+  const promptIsSettled = copySubmitting || shareDialog?.stage === 'ready'
+  if (!promptOpen && promptProject) setPromptProject(null)
+  if (promptOpen && !promptProject) setPromptProject({ id: project.id, title: project.title })
+  if (promptOpen && promptProject && promptProject.id !== project.id && !promptIsSettled) {
+    setConfirmAction(null)
+    setPendingCheckpoint(null)
+    setFileDialog(null)
+    setFileDialogError('')
+    setShareDialog(null)
+    setCopyDialogOpen(false)
+    setProjectActionsOpen(false)
+    setPromptProject(null)
+    setNotice(`“${promptProject.title}” is no longer open here, so nothing was changed.`)
+  }
   // The guide follows the open project's language; a topic from another language only lasts until the project changes.
   if (languageGuideProjectKind !== project.kind) {
     setLanguageGuideProjectKind(project.kind)
@@ -309,12 +359,11 @@ export default function App() {
     setFileDialog(null)
     setFileDialogError('')
   })
-  // Each time Share opens or closes, earlier share requests become stale.
+  // Each time Share opens or closes, however it closes, earlier share requests become stale.
   const shareSessionRef = useRef(0)
-  const closeShareDialog = useCallback(() => {
-    shareSessionRef.current += 1
-    setShareDialog(null)
-  }, [])
+  const shareIsOpen = Boolean(shareDialog)
+  useLayoutEffect(() => { shareSessionRef.current += 1 }, [shareIsOpen])
+  const closeShareDialog = useCallback(() => setShareDialog(null), [])
   const shareDialogRef = useModalFocus<HTMLElement>(Boolean(shareDialog), closeShareDialog)
   const workspaceTransferDialogRef = useModalFocus<HTMLElement>(workspaceTransferOpen, () => setWorkspaceTransferOpen(false))
   const orgDialogRef = useModalFocus<HTMLElement>(orgCreateOpen, () => setOrgCreateOpen(false))
@@ -344,6 +393,15 @@ export default function App() {
   const changeMobileTab = (nextTab: MobileTab) => {
     setMobileTab(nextTab)
     setCheckpointMenuOpen(nextTab === 'history')
+  }
+  /** On a phone, from the learning tools: to the code, at the line that failed when they were about that. */
+  const backToCode = () => {
+    const place = learningTab === 'coach' || mobileTab !== 'code' ? errorPlace(learningCoachContext?.advice.location) : null
+    setLearningSidecarOpen(false)
+    changeMobileTab('code')
+    if (!place || learningCoachContext?.kind !== project.kind || !project.files.some(({ path }) => path === place.path)) return
+    setActivePath(place.path)
+    setShownPlace(place)
   }
   const openSqlFile = (path: string) => {
     setActivePath(path)
@@ -449,22 +507,29 @@ export default function App() {
       window.clearTimeout(pendingTimer)
       syncTimersRef.current.delete(projectId)
     }
-    if (syncingProjectIdsRef.current.has(projectId)) {
+    if (projectRequestsRef.current.has(projectId)) {
       scheduleCloudSave(projectId, 150)
       return
     }
 
     const projectToSave = libraryRef.current.projects.find((candidate) => candidate.id === projectId)
     if (!projectToSave || (projectToSave.owner && projectToSave.owner.id !== user?.id)) return
+    // The cloud has this version already. Letters typed during a refused save queue another one, and
+    // sending the other tab's version back would get that tab refused in turn.
+    if (syncedProjectVersionsRef.current.get(projectId) === projectToSave.updatedAt) {
+      clearProjectPendingCloudSync(projectId)
+      updateCloudSaveStatus(projectId, 'saved')
+      return
+    }
 
-    syncingProjectIdsRef.current.add(projectId)
     updateCloudSaveStatus(projectId, 'saving')
 
-    const res = isCloudProjectId(projectId)
-      ? await api.updateProject(projectToSave)
-      : await api.createProject(projectToSave)
-
-    syncingProjectIdsRef.current.delete(projectId)
+    const request = isCloudProjectId(projectId)
+      ? api.updateProject(projectToSave)
+      : api.createProject(projectToSave)
+    projectRequestsRef.current.set(projectId, request)
+    const res = await request
+    projectRequestsRef.current.delete(projectId)
 
     if (res.error || !res.data) {
       if (res.code === 'project_conflict') {
@@ -472,19 +537,28 @@ export default function App() {
         const serverProject = res.conflictProject
         if (serverProject) {
           const conflictCopy = createConflictCopy(projectToSave)
-          const currentLibrary = libraryRef.current
           preservePracticeConflictLinks(projectId, conflictCopy.id, serverProject.id)
-          if (currentLibrary.activeProjectId === projectId) clearPendingPracticeCheck()
-          const nextLibrary = {
-            activeProjectId: currentLibrary.activeProjectId === projectId ? conflictCopy.id : currentLibrary.activeProjectId,
-            projects: [
-              conflictCopy,
-              ...currentLibrary.projects.map((candidate) => candidate.id === projectId ? serverProject : candidate),
-            ],
+          copyPreviewNote(projectId, conflictCopy.id)
+          if (libraryRef.current.activeProjectId === projectId) clearPendingPracticeCheck()
+          // The copy takes the learner's newest text, not the text that was sent, and it takes over the
+          // open editor. Letters typed before it is drawn follow it there.
+          refusedVersionsRef.current.set(versionKey(projectToSave), conflictCopy.id)
+          setRunnerInstanceKeys((current) => remapRunnerInstanceKey(current, projectId, conflictCopy.id))
+          const applyConflict = (current: ProjectLibrary): ProjectLibrary => {
+            const newest = current.projects.find((candidate) => candidate.id === projectId) ?? projectToSave
+            // Its own time of change, so the copy's first save can tell if letters came after it.
+            const { updatedAt } = newest
+            const { id, createdAt } = conflictCopy
+            return {
+              activeProjectId: current.activeProjectId === projectId ? conflictCopy.id : current.activeProjectId,
+              projects: [
+                { ...createConflictCopy(newest), id, createdAt, updatedAt },
+                ...current.projects.map((candidate) => candidate.id === projectId ? serverProject : candidate),
+              ],
+            }
           }
-          libraryRef.current = nextLibrary
-          setLibrary(nextLibrary)
-          if (currentLibrary.activeProjectId === projectId) setActivePath(conflictCopy.files[0].path)
+          libraryRef.current = applyConflict(libraryRef.current)
+          setLibrary(applyConflict)
           clearProjectPendingCloudSync(projectId)
           syncedProjectVersionsRef.current.set(serverProject.id, serverProject.updatedAt)
           markProjectPendingCloudSync(conflictCopy.id, conflictCopy.updatedAt)
@@ -521,28 +595,35 @@ export default function App() {
     syncRetryCountsRef.current.delete(projectId)
     const savedProject = res.data
     if (savedProject.id !== projectId) {
+      replacedProjectIdsRef.current.set(projectId, savedProject.id)
+      // Letters typed since it was sent are in the account's project too.
+      rememberRemoval(libraryRef.current.projects.find(({ id }) => id === projectId) ?? projectToSave, savedProject.id)
+      copyPreviewNote(projectId, savedProject.id)
+      setPromptProject((current) => current?.id === projectId ? { ...current, id: savedProject.id } : current)
       setRunnerInstanceKeys((current) => remapRunnerInstanceKey(current, projectId, savedProject.id))
+      if (lastRunRef.current?.projectId === projectId) lastRunRef.current = { ...lastRunRef.current, projectId: savedProject.id }
+      if (runStartRef.current?.projectId === projectId) runStartRef.current = { ...runStartRef.current, projectId: savedProject.id }
     }
     const latestProject = libraryRef.current.projects.find((candidate) => candidate.id === projectId)
     const changedWhileSaving = Boolean(latestProject && latestProject.updatedAt !== projectToSave.updatedAt)
-    const projectNeedingAnotherSave: SavedProject | null = latestProject && changedWhileSaving
-      ? {
-          ...latestProject,
+    // Newer edits win over the copy that was sent, including a letter typed since the last render.
+    const withSavedDetails = (latest: SavedProject): SavedProject => latest.updatedAt === projectToSave.updatedAt
+      ? savedProject
+      : {
+          ...latest,
           id: savedProject.id,
           owner: savedProject.owner,
           organization: savedProject.organization,
           organizationId: savedProject.organizationId,
           lockVersion: savedProject.lockVersion,
         }
-      : null
-    const nextProject = projectNeedingAnotherSave ?? savedProject
-    const currentLibrary = libraryRef.current
-    const nextLibrary = {
-      activeProjectId: currentLibrary.activeProjectId === projectId ? nextProject.id : currentLibrary.activeProjectId,
-      projects: currentLibrary.projects.map((candidate) => candidate.id === projectId ? nextProject : candidate),
-    }
-    libraryRef.current = nextLibrary
-    setLibrary(nextLibrary)
+    const projectNeedingAnotherSave = latestProject && changedWhileSaving ? withSavedDetails(latestProject) : null
+    const applySave = (current: ProjectLibrary): ProjectLibrary => ({
+      activeProjectId: current.activeProjectId === projectId ? savedProject.id : current.activeProjectId,
+      projects: current.projects.map((candidate) => candidate.id === projectId ? withSavedDetails(candidate) : candidate),
+    })
+    libraryRef.current = applySave(libraryRef.current)
+    setLibrary(applySave)
 
     syncedProjectVersionsRef.current.set(savedProject.id, savedProject.updatedAt)
     if (savedProject.id !== projectId) {
@@ -598,14 +679,106 @@ export default function App() {
     setActivePath(fallback.files[0].path)
   }
 
+  /** Shows what a look at storage changed, and says so when it touched this tab's own work. */
+  const takeSyncResult = useCallback((before: ProjectLibrary, { library: next, copies, removed, saved, failed }: SyncResult) => {
+    settledLibraryRef.current = failed ? null : next
+    if (saved) savedLibraryRef.current = next
+    if (next === before) return
+    libraryRef.current = next
+    setLibrary((current) => current === before ? next : withTypedSince(next, before, current, copies))
+    if (next.activeProjectId !== before.activeProjectId) clearPendingPracticeCheck()
+    copies.forEach((copyId, projectId) => {
+      conflictCopiesRef.current.set(projectId, copyId)
+      copyPreviewNote(projectId, copyId)
+      preservePracticeConflictLinks(projectId, copyId, projectId)
+    })
+    // The copy takes over the open editor and its running program.
+    if (copies.size > 0) setRunnerInstanceKeys((current) => [...copies].reduce((keys, [projectId, copyId]) => remapRunnerInstanceKey(keys, projectId, copyId), current))
+    const open = removed.find(({ id }) => id === before.activeProjectId)
+    if (copies.size > 0) setNotice('Another tab changed the same project. Your version is safe in a new Conflict Copy.')
+    else if (open) {
+      const removal = removalOf(open, readRemovals())
+      const inAccount = removal ? removal.movedTo : isCloudProjectId(open.id)
+      setNotice(inAccount ? `“${open.title}” is in an account now. Sign in to open it.` : `“${open.title}” was deleted in another tab.`)
+    }
+  }, [clearPendingPracticeCheck])
+
+  const putBackWork = useCallback(() => {
+    window.clearTimeout(putBackTimerRef.current)
+    putBackTimerRef.current = 0
+    const before = libraryRef.current
+    const result = tabLibrary.putBack(before)
+    takeSyncResult(before, result)
+    if (result.saved || result.failed) setLocalBackupAvailable(result.saved)
+  }, [tabLibrary, takeSyncResult])
+
+  /** Brings in what other tabs have saved, before the caller changes the list. */
+  const takeStoredProjects = useCallback(() => {
+    const before = libraryRef.current
+    takeSyncResult(before, { ...tabLibrary.merge(before), saved: false, failed: true })
+  }, [tabLibrary, takeSyncResult])
+
+  /** Saves the library, and says whether another tab's save still has to be put right. */
+  const saveLibrary = useCallback((current: ProjectLibrary) => {
+    const mode = isSignedIn ? 'account' : authLoading ? 'waiting' : 'guest'
+    const previousMode = accountModeRef.current
+    accountModeRef.current = mode
+    // Signed in, the cloud settles what tabs do.
+    if (mode === 'account') {
+      if (previousMode === 'waiting') {
+        // Another tab's last letters may not have arrived yet.
+        const merged = tabLibrary.merge(current)
+        takeSyncResult(current, { ...merged, saved: false, failed: false })
+        current = merged.library
+      }
+      const saved = tabLibrary.saveForAccount(current, user?.id ?? true)
+      if (saved) savedLibraryRef.current = current
+      setLocalBackupAvailable(saved)
+      return false
+    }
+    if (mode === 'guest' && previousMode !== 'guest') tabLibrary.signedOut(current, previousMode === 'account')
+    // Learning that nobody is signed in is no reason to save. The first save and one that failed start from null.
+    const hasNews = previousMode === 'account' || current !== settledLibraryRef.current
+    const result = tabLibrary.sync(current, hasNews, mode === 'waiting')
+    takeSyncResult(current, result)
+    if (hasNews || result.copies.size > 0) setLocalBackupAvailable(result.saved)
+    return result.behind
+  }, [authLoading, isSignedIn, tabLibrary, takeSyncResult, user?.id])
+
   useEffect(() => {
     libraryRef.current = library
     if (skipRestorePersistenceRef.current.library) {
       skipRestorePersistenceRef.current.library = false
-      return
+      tabLibrary.wroteElsewhere(library)
+      if (isSignedIn) return
     }
-    setLocalBackupAvailable(saveProjectLibrary(library))
-  }, [library])
+    if (!saveLibrary(library)) return
+    // A tab that does not merge first overwrote this one's work. Put it back once that tab is quiet.
+    putBackTimerRef.current = window.setTimeout(putBackWork, PUT_BACK_DELAY_MS)
+    return () => window.clearTimeout(putBackTimerRef.current)
+  }, [isSignedIn, library, putBackWork, saveLibrary, storageChanges, tabLibrary])
+
+  // Signed out, this tab looks again when another one has saved, and when browser Back brings it back from memory.
+  useEffect(() => {
+    if (isSignedIn) return undefined
+    let timer = 0
+    const look = () => { timer = 0; setStorageChanges((count) => count + 1) }
+    const heard = (event: StorageEvent) => {
+      if (event.key === PROJECT_LIBRARY_STORAGE_KEY) timer ||= window.setTimeout(look, 100)
+    }
+    const shown = (event: PageTransitionEvent) => { if (event.persisted) look() }
+    // The last chance to save what another tab has just overwritten.
+    const leaving = () => { if (timer || putBackTimerRef.current) putBackWork() }
+    window.addEventListener('storage', heard)
+    window.addEventListener('pageshow', shown)
+    window.addEventListener('pagehide', leaving)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('storage', heard)
+      window.removeEventListener('pageshow', shown)
+      window.removeEventListener('pagehide', leaving)
+    }
+  }, [isSignedIn, putBackWork])
 
   useEffect(() => () => {
     clearPracticeCheckWatchdog()
@@ -932,6 +1105,48 @@ export default function App() {
     setNotice(`${next.title} created.`)
   }
 
+  /** A new visitor leaves by opening a project, which the caller adds next, so the untouched starter behind the page goes. */
+  const leaveFrontDoor = () => {
+    // The page may have been open for a while.
+    if (!isSignedIn) takeStoredProjects()
+    if (welcomeVisible && !workspaceArchived) {
+      const { activeProjectId, projects } = libraryRef.current
+      libraryRef.current = { activeProjectId, projects: projects.filter((candidate) => {
+        const unclaimed = isUnclaimedStarter(candidate, initial.library)
+        if (unclaimed) rememberRemoval(candidate)
+        return !unclaimed
+      }) }
+      setLibrary(libraryRef.current)
+    }
+    forgetFrontPage()
+    setWelcomeVisible(false)
+    setAboutOpen(false)
+    clearAboutAddress()
+    window.scrollTo(0, 0)
+  }
+
+  /** Loading another page here would drop work that storage could not take, so its link opens a new tab then. */
+  const keepUnsavedWork = (event: MouseEvent<HTMLAnchorElement>) => {
+    event.currentTarget.target = savedLibraryRef.current === libraryRef.current ? '' : '_blank'
+  }
+
+  /** Opens a program from the front page as the learner's own project, like a guide example. */
+  const openDoorProject = ({ title, kind, files, entryPath, openPath, unfinished }: DoorProject) => {
+    leaveFrontDoor()
+    const made: SavedProject = { ...createProject(kind, title), visibility: 'private', entryPath, files }
+    // Browser Back can bring this page back after the same program was opened once: that copy opens again.
+    const { project: next, reused } = addImportedProject(libraryRef.current, made)
+    if (unfinished) notePreviewStarted(next.id, 'front page')
+    clearPendingPracticeCheck()
+    setReviewProject(null)
+    setActiveOrganizationId(null)
+    setLibrary((current) => ({ activeProjectId: next.id, projects: reused ? current.projects : [next, ...current.projects] }))
+    setActivePath(openPath)
+    setShowArchived(false)
+    changeMobileTab('code')
+    setNotice(reused ? `${next.title} is open.` : `${next.title} created.`)
+  }
+
   const tryGuideExample = (topic: LanguageGuideTopic, kind: ProjectKind) => {
     if (workspaceArchived) {
       setNotice('Restore this classroom before creating a practice project.')
@@ -1030,6 +1245,21 @@ export default function App() {
     setPracticeChecking(true)
     changeMobileTab('output')
     window.dispatchEvent(new Event('hafa-code-run-active-project'))
+  }
+
+  const handleRunnerStart = (files: readonly ProjectFile[]) => {
+    const activeProjectId = libraryRef.current.activeProjectId
+    runStartRef.current = activeProjectId ? { projectId: activeProjectId, filesSignature: hintFilesSignature(files) } : null
+  }
+
+  const handleRunnerComplete = (outcome: RunnerOutcome) => {
+    const active = libraryRef.current.projects.find((candidate) => candidate.id === libraryRef.current.activeProjectId)
+    const started = runStartRef.current?.projectId === active?.id ? runStartRef.current : null
+    runStartRef.current = null
+    if (active && !reviewProject) {
+      lastRunRef.current = { projectId: active.id, at: new Date().toISOString(), outcome, filesSignature: started?.filesSignature ?? hintFilesSignature(active.files) }
+    }
+    handlePracticeRunComplete(outcome)
   }
 
   const handlePracticeRunComplete = (outcome: RunnerOutcome) => {
@@ -1279,6 +1509,8 @@ export default function App() {
       setNotice('Keep at least one project in the library.')
       return
     }
+    const target = library.projects.find((candidate) => candidate.id === projectId)
+    if (target) rememberRemoval(target)
     const remaining = library.projects.filter((candidate) => candidate.id !== projectId)
     if (projectId === library.activeProjectId) {
       activateFallbackProject(remaining)
@@ -1492,18 +1724,32 @@ export default function App() {
     if (normalized !== project.title) renameProject(normalized)
   }
 
-  const updateActiveFile = (content: string) => {
+  const updateActiveFile = (content: string, basedOn: string) => {
     if (!canEditProject) return
-    setLibrary((current) => ({
-      ...current,
-      projects: current.projects.map((candidate) => candidate.id === project.id
-        ? {
-            ...candidate,
-            files: candidate.files.map((file) => file.path === activeFile.path ? { ...file, content } : file),
-            updatedAt: new Date().toISOString(),
-          }
-        : candidate),
-    }))
+    if (restoreRef.current.projectId === project.id && restoreRef.current.count !== textRevision) return
+    const updatedAt = new Date().toISOString()
+    setLibrary((current) => {
+      const has = (id: string | undefined) => current.projects.some((candidate) => candidate.id === id)
+      const conflictCopyId = refusedVersionsRef.current.get(versionKey(project))
+      const projectId = has(conflictCopyId) ? conflictCopyId : has(project.id) ? project.id : replacedProjectIdsRef.current.get(project.id)
+      // Text from elsewhere (a restored checkpoint, for one) that the editor had not shown yet wins
+      // over a letter typed on the text it replaced.
+      const textIn = (id: string | undefined) => current.projects.find((candidate) => candidate.id === id)?.files.find((candidate) => candidate.path === activeFile.path)?.content
+      // A letter typed just as this project's text moved to a Conflict Copy follows it there.
+      const copyId = conflictCopiesRef.current.get(project.id)
+      const targetId = textIn(projectId) !== basedOn && textIn(copyId) === basedOn ? copyId : projectId
+      if (textIn(targetId) !== basedOn) return current
+      return {
+        ...current,
+        projects: current.projects.map((candidate) => candidate.id === targetId
+          ? {
+              ...candidate,
+              files: candidate.files.map((file) => file.path === activeFile.path ? { ...file, content } : file),
+              updatedAt,
+            }
+          : candidate),
+      }
+    })
   }
 
   const updateCurrentProject = (updater: (currentProject: SavedProject) => SavedProject) => {
@@ -1540,6 +1786,10 @@ export default function App() {
   const submitFileDialog = () => {
     if (!fileDialog) return
 
+    if (fileDialog.sourcePath && !project.files.some((file) => file.path === fileDialog.sourcePath)) {
+      setFileDialogError(`${fileDialog.sourcePath} is no longer in this project.`)
+      return
+    }
     const nextPath = normalizeWorkspacePath(fileDialog.path)
     const error = validateWorkspacePath(nextPath, project, fileDialog.mode === 'rename' ? fileDialog.sourcePath : undefined)
     if (error) {
@@ -1695,14 +1945,27 @@ export default function App() {
   const restoreCheckpoint = async (checkpoint: ProjectCheckpoint) => {
     if (!canEditProject) return
     if (isSignedIn && isCloudProjectId(project.id) && isCloudProjectId(checkpoint.id)) {
-      const res = await api.restoreCheckpoint(project.id, checkpoint.id)
+      const projectId = project.id
+      while (projectRequestsRef.current.has(projectId)) await projectRequestsRef.current.get(projectId)
+      const request = api.restoreCheckpoint(projectId, checkpoint.id)
+      projectRequestsRef.current.set(projectId, request)
+      const res = await request
       if (res.data) {
+        const restored = res.data
         clearPendingPracticeCheck()
-        setLibrary((current) => ({
-          activeProjectId: res.data!.id,
-          projects: current.projects.map((candidate) => candidate.id === res.data!.id ? res.data! : candidate),
-        }))
-        setActivePath(res.data.files[0].path)
+        restoreRef.current = { projectId: restored.id, count: restoreRef.current.count + 1 }
+        // Drawn before the next save may go out; otherwise that save could still send the older text.
+        flushSync(() => {
+          setTextRevision(restoreRef.current.count)
+          setLibrary((current) => ({
+            activeProjectId: restored.id,
+            projects: current.projects.map((candidate) => candidate.id === restored.id ? restored : candidate),
+          }))
+          setActivePath(restored.files[0].path)
+        })
+      }
+      projectRequestsRef.current.delete(projectId)
+      if (res.data) {
         setShowArchived(isArchived(res.data))
         changeMobileTab('code')
         setNotice(`Restored ${checkpoint.title}.`)
@@ -1734,7 +1997,6 @@ export default function App() {
       setNotice('External snapshot sharing is disabled for classroom projects. Use Teacher only or Class visibility instead.')
       return
     }
-    shareSessionRef.current += 1
     setShareDialog({ stage: 'confirm', creating: false })
   }
 
@@ -1773,15 +2035,29 @@ export default function App() {
 
   // The lesson link stays with this browser's copy of the project; it is never part of Share or cloud saves.
   const lessonReturn = reviewProject ? null : lessonReturnForProject(lessonLinks, project.id)
+  const hintTarget = lessonReturn && lessonAllowsHint(lessonLinks, project.id)
+    ? parseHintTarget(lessonReturn.url, { allowDevOrigins: allowDevReturnOrigins })
+    : null
 
-  const copyCodeForLearn = async () => {
+  // Built at the tap and opened at once, so no link or text on the page ever holds the code.
+  const getHint = () => {
+    if (!hintTarget) return
+    const run = lastRunRef.current?.projectId === project.id ? lastRunRef.current : null
+    const { url } = buildHintHandoffUrl({ target: hintTarget, files: project.files, entryPath: project.entryPath, run, allowDevOrigins: allowDevReturnOrigins })
+    openHintHandoff(url)
+  }
+
+  const [manualCopy, setManualCopy] = useState<{ text: string; opener: HTMLButtonElement } | null>(null)
+
+  const copyCodeForLearn = async (opener: HTMLButtonElement) => {
     const text = project.files.length === 1
       ? project.files[0].content
       : project.files.map((file) => `----- ${file.path} -----\n${file.content}`).join('\n\n')
     const copied = await writeClipboardText(text)
+    if (!copied) setManualCopy({ text, opener })
     setNotice(copied
       ? 'Code copied. Paste it into the lesson’s submission box.'
-      : 'Clipboard blocked. Select the code in the editor, copy it, then paste it into the lesson.')
+      : 'Clipboard blocked. Your code is ready to select and copy.')
     return copied
   }
 
@@ -1808,6 +2084,7 @@ export default function App() {
       return recordLessonLink(current, fresh.id, {
         returnTarget: previous?.returnUrl ? { url: previous.returnUrl, label: previous.returnLabel } : null,
         starterKey: previous?.starterKey ?? null,
+        hintHelper: previous?.hintHelper,
       })
     })
     setLessonReopen(null)
@@ -1867,7 +2144,8 @@ export default function App() {
     if (!file) return
     try {
       const backup = parseWorkspaceBackup(await file.text())
-      const nextLibrary = mergeWorkspaceLibraries(libraryRef.current, backup.data.library)
+      if (!isSignedIn) takeStoredProjects()
+      const nextLibrary = mergeWorkspaceLibraries(libraryRef.current, backup.data.library, readRemovals(), readStoredLibrary())
       const nextCheckpoints = mergeCheckpointLibraries(loadCheckpointLibrary(), backup.data.checkpoints)
       const nextPracticeProgress = mergePracticeProgress(loadPracticeProgress(), backup.data.practiceProgress)
       const nextLessonLinks = mergeLessonLinks(loadLessonLinks(), backup.data.lessonLinks, nextLibrary.projects.map((candidate) => candidate.id))
@@ -1881,6 +2159,8 @@ export default function App() {
         theme: backup.data.preferences.theme,
         colorMode: backup.data.preferences.colorMode,
       })
+      if (localRestoreAvailable) savedLibraryRef.current = nextLibrary
+      forgetRemoval(...nextLibrary.projects)
       setLocalBackupAvailable(localRestoreAvailable)
       skipRestorePersistenceRef.current.library = true
       skipRestorePersistenceRef.current.theme = themePreference !== backup.data.preferences.theme
@@ -1904,16 +2184,71 @@ export default function App() {
     }
   }
 
+  // Another student signed in while this tab stayed open. The first one's cloud projects leave it.
+  const lastUserIdRef = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (!isSignedIn || user?.id === undefined) return
+    const switched = lastUserIdRef.current !== undefined && lastUserIdRef.current !== user.id
+    lastUserIdRef.current = user.id
+    if (!switched) return
+    const pendingIds = pendingCloudProjectIds()
+    queueMicrotask(() => {
+      setReviewProject(null)
+      setLibrary((current) => {
+        const projects = current.projects.filter(({ id, owner }) => !isCloudProjectId(id) || !owner || owner.id === user.id || pendingIds.has(id))
+        if (projects.length === 0) projects.push(createProject('ruby'))
+        const active = projects.find(({ id }) => id === current.activeProjectId) ?? projects[0]
+        return { activeProjectId: active.id, projects }
+      })
+      setHasLoadedCloudProjects(false)
+    })
+  }, [isSignedIn, user?.id])
+
+  // Signing in opens the learner's own work, and that browser goes straight there from then on.
+  useEffect(() => {
+    if (!isSignedIn) return
+    forgetFrontPage()
+    queueMicrotask(() => setWelcomeVisible(false))
+  }, [isSignedIn])
+
+  // A returning signed-in learner sees neither the front page nor sign-in prompts while their session is checked.
+  const frontDoorOpen = (aboutOpen || (welcomeVisible && !isSignedIn && !workspaceIsSettling)) && !inviteRequiresAuth
+  useEffect(() => {
+    if (!frontDoorOpen) return
+    const metas = [...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')]
+    metas.forEach((meta) => meta.setAttribute('content', FRONT_PAGE_THEME_COLOR))
+    return () => metas.forEach((meta) => meta.setAttribute('content', THEME_COLORS[resolvedTheme]))
+  }, [frontDoorOpen, resolvedTheme])
+
   return (
     <main
-      className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${editorExpanded ? 'editor-expanded' : ''} ${inviteRequiresAuth ? 'invite-auth-mode' : ''} mobile-tab-${mobileTab}`}
+      className={`app-shell ${frontDoorOpen ? 'door-open' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${editorExpanded ? 'editor-expanded' : ''} ${inviteRequiresAuth ? 'invite-auth-mode' : ''} mobile-tab-${mobileTab}`}
       data-theme={resolvedTheme}
       data-color-mode={colorModePreference}
     >
+      {frontDoorOpen && (
+        <FrontDoor
+          account={cloudEnabled ? <AuthControls cloudEnabled sessionLoading={authLoading} /> : null}
+          returning={!welcomeVisible}
+          onLeave={leaveFrontDoor}
+          onNewProject={(kind) => {
+            leaveFrontDoor()
+            addProject(kind)
+          }}
+          onOpenPractice={() => {
+            leaveFrontDoor()
+            if (welcomeVisible) addProject('python')
+            else changeMobileTab('code')
+            openPracticeLab()
+          }}
+          onOpenProject={openDoorProject}
+        />
+      )}
       <button className="skip-link" type="button" onClick={skipToEditor}>Skip to code editor</button>
       <AppBar
         canEditProject={canEditProject}
         guideLabel={`${projectKindDefinition(project.kind).shortLabel} guide`}
+        projectKey={instanceKey}
         projectTitle={project.title}
         saveLabel={workspaceSaveLabel}
         shareDisabled={Boolean(project.organizationId)}
@@ -1997,22 +2332,9 @@ export default function App() {
         </section>
       )}
 
-      {/* A returning signed-in learner sees neither welcome nor sign-in prompts while their session is checked. */}
-      {welcomeVisible && !isSignedIn && !workspaceIsSettling && !inviteRequiresAuth && (
-        <WelcomeHero
-          starterLabel={projectKindDefinition(project.kind).shortLabel}
-          canRunStarter={projectKindCanRun(project.kind) && project.kind !== 'python'}
-          onDismiss={() => setWelcomeVisible(false)}
-          onNewPythonProject={() => addProject('python')}
-          onRunStarter={() => {
-            setWelcomeVisible(false)
-            window.setTimeout(() => window.dispatchEvent(new Event('hafa-code-run-active-project')), 0)
-          }}
-        />
-      )}
-
       {pendingInvitationToken && pendingInvitation && (
         <section className={`invite-accept-panel panel${inviteRequiresAuth ? ' invite-accept-panel-focused' : ''}`} aria-label="Organization invitation">
+          {inviteRequiresAuth && <img className="invite-map" src="/images/guam-paper-1116.webp" width="1116" height="1185" alt="" />}
           <div>
             <p className="eyebrow">Invitation</p>
             <h2>{pendingInvitation.organization?.name || 'Organization'} invited you as {pendingInvitation.role === 'instructor' ? 'an instructor' : 'a student'}</h2>
@@ -2338,46 +2660,16 @@ export default function App() {
       </>
       )}
 
-      <section className="mobile-home-panel panel" aria-labelledby="mobile-home-title">
-        <div>
-          <p className="eyebrow">Hafa adai</p>
-          <h2 id="mobile-home-title">{welcomeVisible ? 'Write code, press Run, see what happens.' : `Pick up ${project.title || 'your project'}`}</h2>
-          <p className="helper-text">
-            {welcomeVisible
-              ? 'Everything runs in your browser. No setup or account needed.'
-              : 'Continue where you left off, start something new, or practice.'}
-          </p>
-        </div>
-        <div className="mobile-home-actions">
-          {welcomeVisible ? (
-            <button className="primary" type="button" onClick={() => addProject('python')}><Plus size={16} aria-hidden="true" /> New Python project</button>
-          ) : (
-            <button className="primary" type="button" onClick={() => changeMobileTab('code')}><Code2 size={16} aria-hidden="true" /> Continue coding</button>
-          )}
-          <button type="button" onClick={runFromMobileCode}>
-            {project.kind === 'web' ? <Globe size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
-            {project.kind === 'web' ? 'Open preview' : 'Run project'}
-          </button>
-          <button type="button" onClick={() => openLanguageGuide()}><BookOpen size={16} aria-hidden="true" /> {projectKindDefinition(project.kind).shortLabel} guide</button>
-          <button type="button" onClick={openPracticeLab}><Dumbbell size={16} aria-hidden="true" /> Practice lab</button>
-        </div>
-        <div className="mobile-home-create" aria-label="Create new project">
-          <p className="menu-heading">New project</p>
-          <div>
-            {PROJECT_KINDS.map((kind) => (
-              <button key={kind} className="compact" onClick={() => addProject(kind)}>
-                <Plus size={14} aria-hidden="true" /> {projectKindDefinition(kind).shortLabel}
-              </button>
-            ))}
-            <LabDestinationLinks className="compact" />
-          </div>
-        </div>
-        <p className="mobile-home-stats" aria-label="Project summary">
-          <span><strong>{activeContextProjects.length}</strong> active</span>
-          <span><strong>{archivedContextProjects.length}</strong> archived</span>
-          <span><strong>{checkpoints.length}</strong> {checkpoints.length === 1 ? 'checkpoint' : 'checkpoints'}</span>
-        </p>
-      </section>
+      <MobileHome
+        active={mobileTab === 'home'}
+        file={activeFile}
+        project={project}
+        onContinue={() => changeMobileTab('code')}
+        onNewProject={addProject}
+        onOpenGuide={() => openLanguageGuide()}
+        onOpenPractice={openPracticeLab}
+        onRun={runFromMobileCode}
+      />
 
       <div className={`coding-stage${learningSidecarOpen ? ' learning-open' : ''}`}>
         <div className="layout-grid">
@@ -2412,7 +2704,7 @@ export default function App() {
               onRestore={() => { void restoreProject() }}
             />
 
-            {lessonReturn && <LessonBar key={project.id} lesson={lessonReturn} onCopyForLearn={copyCodeForLearn} />}
+            {lessonReturn && <LessonBar key={`lesson:${instanceKey}`} lesson={lessonReturn} onCopyForLearn={copyCodeForLearn} onGetHint={hintTarget ? getHint : undefined} />}
 
             {mobileTab === 'history' && (
               <CheckpointPage
@@ -2424,7 +2716,7 @@ export default function App() {
             )}
 
             {canAccessProjectFeedback && (
-              <ProjectFeedback key={project.id} projectId={project.id} files={project.files} currentUserId={user?.id} />
+              <ProjectFeedback key={`feedback:${project.id}`} projectId={project.id} files={project.files} currentUserId={user?.id} />
             )}
 
             {currentPracticeChallengeId && !currentPracticeChallenge && practiceLabState !== 'ready' && (
@@ -2442,7 +2734,7 @@ export default function App() {
 
             {currentPracticeChallenge && (
               <PracticeSessionPanel
-                key={`${project.id}:${currentPracticeChallenge.id}`}
+                key={`${instanceKey}:${currentPracticeChallenge.id}`}
                 challenge={currentPracticeChallenge}
                 checking={practiceChecking}
                 completed={completedPracticeIds.includes(currentPracticeChallenge.id)}
@@ -2464,7 +2756,9 @@ export default function App() {
               editorTheme={editorThemeFor(resolvedTheme)}
               entryFile={entryFile}
               project={project}
-              runnerInstanceKey={runnerInstanceKeys.get(project.id) ?? project.id}
+              runnerInstanceKey={instanceKey}
+              textRevision={textRevision}
+              showPlace={shownPlace}
               onCreateFile={openCreateFileDialog}
               onDeleteFile={deleteFile}
               onDuplicateFile={openDuplicateFileDialog}
@@ -2475,7 +2769,8 @@ export default function App() {
               onErrorAdviceChange={handleErrorAdviceChange}
               onRenameFile={openRenameFileDialog}
               onRunnerCancel={clearPendingPracticeCheck}
-              onRunnerComplete={handlePracticeRunComplete}
+              onRunnerStart={handleRunnerStart}
+              onRunnerComplete={handleRunnerComplete}
               onRunFromMobileCode={runFromMobileCode}
               onRunShortcut={() => {
                 // Match the Run button: a blank entry file cannot run.
@@ -2500,6 +2795,7 @@ export default function App() {
           open={learningSidecarOpen}
           onActiveTabChange={setLearningTab}
           onClose={() => setLearningSidecarOpen(false)}
+          onBackToCode={backToCode}
           onOpenGuideTopic={openLanguageGuide}
           onStartChallenge={startPracticeChallenge}
           onTryExample={tryGuideExample}
@@ -2542,6 +2838,7 @@ export default function App() {
         />
       )}
 
+      {manualCopy !== null && <ManualCodeCopyDialog text={manualCopy.text} returnFocusTo={manualCopy.opener} onClose={() => setManualCopy(null)} />}
       <WorkspaceDialogs
         activeProjectCount={activeContextProjects.length}
         canEditProject={canEditProject}
@@ -2606,14 +2903,23 @@ export default function App() {
         onSubmitFileDialog={submitFileDialog}
       />
 
-      <footer className="oss-footer" aria-label="Open source project" data-dock-avoid>
-        <span>Hafa Code is open source.</span>
+      <footer className="oss-footer" aria-label="About and support" data-dock-avoid>
+        <a href="/?about" rel="noopener" onClick={keepUnsavedWork}>About Hafa Code</a>
+        <span aria-hidden="true">·</span>
         <a href="https://github.com/Shimizu-Technology/hafa-code" target="_blank" rel="noreferrer">
-          View the code on GitHub
+          Code on GitHub
         </a>
         <span aria-hidden="true">·</span>
         <a href="https://cheerpj.com/" target="_blank" rel="noreferrer">
           Java powered by CheerpJ
+        </a>
+        <span aria-hidden="true">·</span>
+        <a href="/licenses/java/" target="_blank" rel="noreferrer">
+          Java licenses
+        </a>
+        <span aria-hidden="true">·</span>
+        <a href="mailto:support@shimizu-technology.com">
+          Help &amp; Contact: support@shimizu-technology.com
         </a>
       </footer>
     </main>

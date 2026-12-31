@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, BookOpen, Bug, Check, Copy, Dumbbell, ExternalLink, GraduationCap, Lightbulb, MapPin, Play, TriangleAlert, X } from 'lucide-react'
+import { ArrowRight, BookOpen, Bug, Check, Copy, Dumbbell, ExternalLink, Lightbulb, MapPin, Play, TriangleAlert } from 'lucide-react'
+import { REPLAY_MASK_OUTPUT_CLASSES } from '../../lib/analytics'
 import { useModalFocus } from '../../hooks/useModalFocus'
 import { useOverlaySidecar } from '../../hooks/useOverlaySidecar'
+import { LearningSidecarHeader } from '../../components/LearningSidecarHeader'
 import { RUST_CHALLENGES, type RustChallenge } from './challenges'
 import type { RustCoaching } from './errorCoach'
 import { RUST_GUIDE, guideTopic, type RustGuideTopic, type RustGuideTopicId } from './guide'
@@ -26,6 +28,7 @@ type LabLearningProps = {
   onTabChange: (tab: LabLearningTab) => void
   onTopicChange: (topic: RustGuideTopicId) => void
   onClose: () => void
+  onBackToCode: () => void
   onTryExample: (topic: RustGuideTopic) => void
   onStartChallenge: (challenge: RustChallenge) => void
 }
@@ -46,6 +49,7 @@ export function LabLearning({
   onTabChange,
   onTopicChange,
   onClose,
+  onBackToCode,
   onTryExample,
   onStartChallenge,
 }: LabLearningProps) {
@@ -71,17 +75,14 @@ export function LabLearning({
       tabIndex={overlay ? -1 : undefined}
       onClick={(event) => event.stopPropagation()}
     >
-      <header className="learning-sidecar-header">
-        <div className="learning-sidecar-mark" aria-hidden="true"><GraduationCap size={21} /></div>
-        <div>
-          <p className="eyebrow">Stays beside your code</p>
-          <h2 id="lab-learning-title">Rust learning</h2>
-          <p>Five short topics, five challenges, and coaching for rustc's error codes.</p>
-        </div>
-        <button className="ghost icon-button" type="button" onClick={onClose} aria-label="Close Rust learning" data-modal-initial-focus>
-          <X size={19} aria-hidden="true" />
-        </button>
-      </header>
+      <LearningSidecarHeader
+        titleId="lab-learning-title"
+        title="Rust learning"
+        introduction={tab === 'coach' ? undefined : 'Five short topics, five challenges, and coaching for rustc\'s error codes.'}
+        closeLabel="Close Rust learning"
+        onClose={onClose}
+        onBackToCode={onBackToCode}
+      />
 
       <nav
         className="learning-sidecar-tabs"
@@ -281,10 +282,10 @@ export function LabCoach({ coaching, onOpenTopic }: { coaching: RustCoaching; on
         <span><Lightbulb size={16} aria-hidden="true" /> Error coach</span>
         {coaching.location && <small><MapPin size={13} aria-hidden="true" /> {coaching.location}</small>}
       </div>
-      <h3 id="lab-coach-title">
+      <h3 id="lab-coach-title" className={REPLAY_MASK_OUTPUT_CLASSES}>
         {coaching.code && <span className="lab-code-badge">{coaching.code}</span>} {coaching.title}
       </h3>
-      {coaching.detail && <p className="lab-coach-detail">rustc says: <code>{coaching.detail}</code></p>}
+      {coaching.detail && <p className={`lab-coach-detail ${REPLAY_MASK_OUTPUT_CLASSES}`}>rustc says: <code>{coaching.detail}</code></p>}
       <p>{coaching.explanation}</p>
       <ol>{coaching.steps.map((step) => <li key={step}>{step}</li>)}</ol>
       <div className="lab-coach-links">

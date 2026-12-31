@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Database, Loader2, Play, RotateCcw, Square } from 'lucide-react'
+import { REPLAY_MASK_OUTPUT_CLASSES } from '../lib/analytics'
 import { RUNNER_STARTUP_TIMEOUT_MS, RUNNER_TIMEOUT_MS, type ProjectFile, type SavedProject } from '../lib/codeRunner'
 import { coachRunnerError, type ErrorCoachContext } from '../lib/errorCoach'
 import type { RunnerOutcome } from '../lib/runnerOutcome'
@@ -14,6 +15,8 @@ interface SqlRunnerPanelProps {
   entryFile: ProjectFile
   onOpenFile?: (path: string) => void
   onRunCancel?: () => void
+  /** Called when a run starts, with the files it was given; editing during the run does not change them. */
+  onRunStart?: (files: SavedProject['files']) => void
   onRunComplete?: (outcome: RunnerOutcome) => void
   onErrorAdviceChange?: (context: ErrorCoachContext) => void
 }
@@ -27,7 +30,7 @@ function resultAsText(result: SqlQueryResult) {
   return [result.columns.join(' | '), ...result.rows.map((row) => row.map(displayCell).join(' | '))].join('\n')
 }
 
-export function SqlRunnerPanel({ project, entryFile, onOpenFile, onRunCancel, onRunComplete, onErrorAdviceChange }: SqlRunnerPanelProps) {
+export function SqlRunnerPanel({ project, entryFile, onOpenFile, onRunCancel, onRunStart, onRunComplete, onErrorAdviceChange }: SqlRunnerPanelProps) {
   const [status, setStatus] = useState<SqlStatus>('idle')
   const [result, setResult] = useState<SqlQueryResult | null>(null)
   const [error, setError] = useState('')
@@ -44,12 +47,14 @@ export function SqlRunnerPanel({ project, entryFile, onOpenFile, onRunCancel, on
   const detachWorkerListenersRef = useRef<() => void>(() => {})
   const runRef = useRef<() => void>(() => {})
   const onRunCancelRef = useRef(onRunCancel)
+  const onRunStartRef = useRef(onRunStart)
   const onRunCompleteRef = useRef(onRunComplete)
 
   useEffect(() => {
     onRunCancelRef.current = onRunCancel
+    onRunStartRef.current = onRunStart
     onRunCompleteRef.current = onRunComplete
-  }, [onRunCancel, onRunComplete])
+  }, [onRunCancel, onRunStart, onRunComplete])
 
   const clearTimer = useCallback(() => {
     if (timerRef.current) window.clearTimeout(timerRef.current)
@@ -152,6 +157,7 @@ export function SqlRunnerPanel({ project, entryFile, onOpenFile, onRunCancel, on
     const requestId = crypto.randomUUID()
     requestIdRef.current = requestId
     actionRef.current = action
+    if (action === 'run') onRunStartRef.current?.(project.files)
     setAction(action)
     startedAtRef.current = performance.now()
     setStatus('loading')
@@ -205,9 +211,9 @@ export function SqlRunnerPanel({ project, entryFile, onOpenFile, onRunCancel, on
     if (cancelled) onRunCancelRef.current?.()
   }, [destroyWorker])
 
-  const advice = useMemo(() => error
+  const advice = useMemo(() => error && status !== 'stopped'
     ? coachRunnerError('sql', entryFile.path, { status: 'error', stdout: '', stderr: error, durationMs: durationMs ?? 0, failurePhase })
-    : null, [durationMs, entryFile.path, error, failurePhase])
+    : null, [durationMs, entryFile.path, error, failurePhase, status])
 
   useEffect(() => {
     onErrorAdviceChange?.(advice ? { advice, kind: 'sql' } : null)
@@ -256,14 +262,14 @@ export function SqlRunnerPanel({ project, entryFile, onOpenFile, onRunCancel, on
         </div>
       </div>
 
-      <div className="sql-result-stage" aria-live="polite">
+      <div className={`sql-result-stage ${REPLAY_MASK_OUTPUT_CLASSES}`} aria-live="polite">
         {busy && (
           <div className="runner-progress" role="status">
             <Loader2 className="spin" size={18} />
-            <div><strong>{status === 'loading' ? 'Preparing SQLite…' : action === 'reset' ? 'Resetting database…' : `Running ${entryFile.path}…`}</strong><span>The first run may take a few seconds. Later queries stay warm.</span></div>
+            <div><strong>{status === 'loading' ? 'Preparing SQLite…' : action === 'reset' ? 'Resetting database…' : `Running ${entryFile.path}…`}</strong><span>The first run downloads SQLite. Later queries start faster.</span></div>
           </div>
         )}
-        {!busy && error && <div className="sql-message error" role="alert"><strong>SQLite could not run this SQL.</strong><pre>{error}</pre></div>}
+        {!busy && error && <div className="sql-message error" role="alert"><strong>SQLite could not run this SQL.</strong><pre>{error}</pre>{advice && <p><b>{advice.title}.</b> {advice.explanation}</p>}</div>}
         {!busy && resetNotice && <p className="sql-message success">{resetNotice}</p>}
         {!busy && result && result.columns.length > 0 && (
           <div className="sql-table-region" role="region" aria-label={`Query result, ${rowLabel}`} tabIndex={0}>

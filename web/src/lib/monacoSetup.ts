@@ -33,14 +33,16 @@ import jsonWorker from 'monaco-editor/esm/vs/language/json/json.worker.js?worker
 import cssWorker from 'monaco-editor/esm/vs/language/css/css.worker.js?worker'
 import htmlWorker from 'monaco-editor/esm/vs/language/html/html.worker.js?worker'
 import tsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker.js?worker'
+import './monacoCallColors'
 import { e2eAuthEnabled } from './e2eAuth'
-import { runE2EEditorAction, setE2EEditorValue } from './e2eEditorBridge'
+import { getE2EEditorValue, runE2EEditorAction, setE2EEditorValue } from './e2eEditorBridge'
 import { HAFA_TYPESCRIPT_DECLARATIONS } from './typescriptEnvironment'
 
 declare global {
   interface Window {
     __HAFA_E2E_EDITOR__?: {
       runAction: (actionId: string) => Promise<boolean>
+      getValue: () => string | null
       setValue: (value: string) => Promise<boolean>
       getMarkers: () => Array<{ code: string; message: string; path: string; line: number; column: number }>
     }
@@ -86,6 +88,9 @@ if (e2eAuthEnabled) {
   window.__HAFA_E2E_EDITOR__ = {
     async runAction(actionId) {
       return runE2EEditorAction(monaco.editor.getEditors(), actionId)
+    },
+    getValue() {
+      return getE2EEditorValue(monaco.editor.getEditors())
     },
     async setValue(value) {
       const updated = setE2EEditorValue(monaco.editor.getEditors(), value)

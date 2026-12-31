@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PROJECT_KINDS } from './codeRunner'
-import { evaluatePracticeChallenge, nextIncompletePracticeChallenge, practiceChallengeById, practiceChallengesFor } from './practiceLab'
+import { PRACTICE_CHALLENGE_COUNT } from './practiceTotals'
+import { PRACTICE_CHALLENGES, evaluatePracticeChallenge, nextIncompletePracticeChallenge, practiceChallengeById, practiceChallengesFor } from './practiceLab'
 import { ADDITIONAL_STARTER_CHALLENGES } from './practiceChallenges/starter'
 import { ADDITIONAL_BUILDER_CHALLENGES } from './practiceChallenges/builder'
 import { ADDITIONAL_STRETCH_CHALLENGES } from './practiceChallenges/stretch'
@@ -22,6 +23,10 @@ import {
 afterEach(() => vi.restoreAllMocks())
 
 describe('practice challenge catalog', () => {
+  it('has as many challenges as the front page says', () => {
+    expect(PRACTICE_CHALLENGES).toHaveLength(PRACTICE_CHALLENGE_COUNT)
+  })
+
   it('offers five exercises at every difficulty for every supported project kind', () => {
     PROJECT_KINDS.forEach((kind) => {
       const challenges = practiceChallengesFor(kind)
