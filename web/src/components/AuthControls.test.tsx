@@ -2,11 +2,12 @@ import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AuthControls } from './AuthControls'
-import type { CloudAuthControls, CloudAuthStatus } from '../contexts/AuthContext'
+import type { CloudAuthControls, CloudAuthStatus, UnconfirmedSignIn } from '../contexts/AuthContext'
 
 const auth = vi.hoisted(() => ({
   isSignedIn: false,
   cloudAuth: null as unknown as CloudAuthControls,
+  unconfirmed: null as UnconfirmedSignIn | null,
 }))
 
 vi.mock('../contexts/AuthContext', () => ({
@@ -45,6 +46,23 @@ describe('AuthControls', () => {
     render(<AuthControls cloudEnabled />)
     expect(screen.getByRole('status').textContent).toContain('Checking your account')
     expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull()
+  })
+
+  it('offers Sign out where the account menu would be, while the account can’t open', async () => {
+    setStatus('checking')
+    const signOut = vi.fn(async () => {})
+    auth.unconfirmed = { message: 'Not confirmed.', retry: vi.fn(async () => {}), signOut }
+    render(<AuthControls cloudEnabled />)
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(signOut).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('status').textContent).toContain('Checking…')
+    cleanup()
+
+    auth.unconfirmed = { ...auth.unconfirmed, message: 'Could not sign out.', signOutFailed: true }
+    render(<AuthControls cloudEnabled />)
+    expect(screen.getByRole('status').textContent).toBe('Still signed in')
+    expect(screen.getByRole('status').title).toBe('Could not sign out.')
+    auth.unconfirmed = null
   })
 
   it('mounts the account menu for a signed-in learner and offers a retry when Clerk is unavailable', () => {

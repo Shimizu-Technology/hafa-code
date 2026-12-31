@@ -1098,8 +1098,8 @@ describe('App language guide practice projects', () => {
     it('says so before the account of a new student can open, keeps the work here usable, and joins by itself afterwards', async () => {
       const accept = await openInvitation()
       become(null)
-      const retry = vi.fn(async () => {})
-      authHarness.value = { ...authHarness.value, cloudAuth: { ...TEST_CLOUD_AUTH, status: 'checking' }, unconfirmed: { message: unconfirmed.error, retry } }
+      const [retry, signOut] = [vi.fn(async () => {}), vi.fn(async () => {})]
+      authHarness.value = { ...authHarness.value, cloudAuth: { ...TEST_CLOUD_AUTH, status: 'checking' }, unconfirmed: { message: unconfirmed.error, retry, signOut } }
       cleanup()
       accept.mockReset().mockResolvedValue({ data: { id: 7, name: 'Period 1', slug: 'period-1', role: 'student' }, error: null, status: 200 })
       const open = render(<App />)
@@ -1110,6 +1110,8 @@ describe('App language guide practice projects', () => {
       await userEvent.setup().click(within(card).getByRole('button', { name: 'Try again' }))
       expect(retry).toHaveBeenCalledTimes(1)
       expect(accept).not.toHaveBeenCalled()
+      await userEvent.setup().click(within(card).getByRole('button', { name: 'Sign out' }))
+      expect(signOut).toHaveBeenCalledTimes(1)
 
       become(1)
       open.rerender(<App />)

@@ -61,6 +61,7 @@ function snapshot(overrides: Partial<ClerkSnapshot> = {}): ClerkSnapshot {
     getToken: async () => 'clerk-token',
     openSignIn: vi.fn(),
     openSignUp: vi.fn(),
+    signOut: vi.fn(async () => {}),
     mountUserButton: () => () => {},
     ...overrides,
   }
@@ -81,6 +82,7 @@ async function renderProvider() {
         <button type="button" onClick={auth.cloudAuth.openSignIn}>Sign in</button>
         <p data-testid="unconfirmed">{auth.unconfirmed?.message}</p>
         <button type="button" onClick={() => { void auth.unconfirmed?.retry() }}>Ask again</button>
+        <button type="button" onClick={() => { void auth.unconfirmed?.signOut() }}>Sign out</button>
       </div>
     )
   }
@@ -173,6 +175,89 @@ describe('CloudAuthProvider', () => {
     // The first refusal's own next try did not come on top.
     expect(api.createSession).toHaveBeenCalledTimes(3)
   }, 10_000)
+
+  describe('while the email address can’t be confirmed', () => {
+    const refused = { data: null, error: 'Not confirmed.', status: 503, code: 'email_unconfirmed' } as never
+    const welcome = (name: string) => ({ data: { user: { id: 7, email: 'learner@example.com' }, organizations: [{ id: 3, name }] } })
+    const passed = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    const press = (name: string) => act(async () => screen.getByRole('button', { name }).click())
+    const asked = () => api.createSession.mock.calls.length
+    async function refuseFirst(overrides: Partial<ClerkSnapshot> = {}) {
+      api.createSession.mockResolvedValueOnce(refused)
+      await renderProvider()
+      await press('Sign in')
+      await waitFor(() => expect(bridge.props).not.toBeNull())
+      vi.useFakeTimers()
+      act(() => bridge.props!.onSnapshot(snapshot({ isSignedIn: true, userId: 'user_1', ...overrides })))
+      await passed(0)
+      expect(screen.getByTestId('unconfirmed').textContent).toBe('Not confirmed.')
+    }
+    /** The server's next answer, when it is told to give it. */
+    function nextAnswer() {
+      let give!: (answer: ReturnType<typeof welcome>) => void
+      api.createSession.mockReturnValueOnce(new Promise((resolve) => { give = resolve }))
+      return (answer: ReturnType<typeof welcome>) => act(async () => give(answer))
+    }
+    afterEach(() => { vi.useRealTimers() })
+
+    it('asks once when told to just before it would have asked by itself', async () => {
+      await refuseFirst()
+      const answer = nextAnswer()
+      await passed(4_900)
+      await press('Ask again')
+      await press('Ask again')
+      await passed(200)
+      expect(asked()).toBe(2)
+      await answer(welcome('Period 1'))
+      expect(state()).toBe('ready|settled|in|learner@example.com')
+      await passed(20_000)
+      expect(asked()).toBe(2)
+    })
+
+    it('can sign out, and no answer or next try opens the account after that', async () => {
+      const signOut = vi.fn(async () => {})
+      await refuseFirst({ signOut })
+      const answer = nextAnswer()
+      await press('Ask again')
+      await press('Sign out')
+      expect(signOut).toHaveBeenCalledTimes(1)
+      // Clerk has not said yet that nobody is signed in.
+      await press('Ask again')
+      await answer(welcome('Period 1'))
+      await passed(20_000)
+      expect(asked()).toBe(2)
+      expect([state(), screen.getByTestId('account').textContent]).toEqual(['checking|settled|out|-', 'browser'])
+      act(() => bridge.props!.onSnapshot(snapshot()))
+      await passed(20_000)
+      expect(asked()).toBe(2)
+      expect([state(), screen.getByTestId('unconfirmed').textContent]).toEqual(['ready|settled|out|-', ''])
+      expect(localStorage.getItem('hafa-code-last-account-v1')).toBeNull()
+    })
+
+    it('says that signing out failed, and opens the account only when told to try again', async () => {
+      const signOut = vi.fn(async () => {}).mockRejectedValueOnce(new Error('offline'))
+      await refuseFirst({ signOut })
+      const answer = nextAnswer()
+      await press('Ask again')
+      await press('Sign out')
+      expect(screen.getByTestId('unconfirmed').textContent).toBe("We couldn't sign you out. Check your connection and try again.")
+      await answer(welcome('Period 1'))
+      await passed(20_000)
+      expect([asked(), state()]).toEqual([2, 'checking|settled|out|-'])
+      await press('Sign out')
+      expect(signOut).toHaveBeenCalledTimes(2)
+    })
+
+    it('leaves the next student alone when the last one’s sign-out fails late', async () => {
+      let fail!: () => void
+      await refuseFirst({ signOut: () => new Promise((_, reject) => { fail = () => reject(new Error('gone already')) }) })
+      await press('Sign out')
+      nextAnswer()
+      act(() => bridge.props!.onSnapshot(snapshot({ isSignedIn: true, userId: 'user_2' })))
+      await act(async () => fail())
+      expect(screen.getByTestId('unconfirmed').textContent).not.toContain('sign you out')
+    })
+  })
 
   it('forgets the marker when a likely session turns out to be signed out', async () => {
     localStorage.setItem('hafa-code-signed-in-hint-v1', '1')

@@ -53,7 +53,7 @@ import {
 import { useAuthContext } from './contexts/AuthContext'
 import { api, type CloudAuditEvent, type CloudOrgInvitation, type CloudOrgMember } from './lib/api'
 import { hasClerkPublishableKey } from './lib/clerk'
-import { AuthControls, SignInButton } from './components/AuthControls'
+import { AuthControls, SignInButton, SignOutButton } from './components/AuthControls'
 import { ClassroomReviewPanel } from './components/ClassroomReviewPanel'
 import { ProjectFeedback } from './components/ProjectFeedback'
 import { LEARNING_SIDECAR_OVERLAY_QUERY } from './hooks/useOverlaySidecar'
@@ -2431,9 +2431,12 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
             </div>
           )}
           {invitationProblem ? (
-            <button className="primary" type="button" aria-disabled={invitationAccepting} onClick={() => tryInvitationAgain(pendingInvitationToken)}>
-              {invitationAccepting ? <Loader2 className="spin" size={16} aria-hidden="true" /> : <RotateCcw size={16} aria-hidden="true" />} Try again
-            </button>
+            <div className="invite-auth-actions">
+              {!isSignedIn && unconfirmed && <SignOutButton signOut={unconfirmed.signOut} />}
+              <button className="primary" type="button" aria-disabled={invitationAccepting} onClick={() => tryInvitationAgain(pendingInvitationToken)}>
+                {invitationAccepting ? <Loader2 className="spin" size={16} aria-hidden="true" /> : <RotateCcw size={16} aria-hidden="true" />} Try again
+              </button>
+            </div>
           ) : isSignedIn && invitationAccepting && <Loader2 className="spin" size={20} />}
         </section>
       )}

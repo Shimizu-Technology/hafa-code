@@ -59,7 +59,7 @@ module ClerkAuthenticatable
       updates[:first_name] = first_name if first_name.present?
       updates[:last_name] = last_name if last_name.present?
       updates[:role] = :admin if owner_admin_email?(email) && !user.admin?
-      update_or_leave(user, updates)
+      save_or_leave(user, updates)
       return user
     end
 
@@ -68,20 +68,23 @@ module ClerkAuthenticatable
 
     user = User.find_by("LOWER(email) = ?", email.downcase)
     if user
-      user.update(
+      linked = save_or_leave(
+        user,
         clerk_id: clerk_id,
         first_name: first_name,
         last_name: last_name,
         last_sign_in_at: Time.current,
         role: owner_admin_email?(email) ? :admin : user.role
       )
-      return user
+      return (user if linked)
     end
 
     invited_to_organization = OrganizationInvitation.pending.exists?(email: email.downcase)
     return nil if Rails.env.production? && !allow_open_signup? && !invited_to_organization
 
-    User.create(
+    user = User.new
+    saved = save_or_leave(
+      user,
       clerk_id: clerk_id,
       email: email,
       first_name: first_name,
@@ -89,17 +92,24 @@ module ClerkAuthenticatable
       role: owner_admin_email?(email) ? :admin : :student,
       last_sign_in_at: Time.current
     )
+    user if saved
   end
 
-  # An address can belong to another account already. Then this one stays as it is, for this request too.
-  def update_or_leave(user, updates)
-    return if user.update(updates)
+  # The address or the Clerk ID can belong to another account already. Then this one stays as it is, and the
+  # address counts for nothing in this request: it can't say whose account this is.
+  def save_or_leave(user, updates)
+    return true if user.update(updates)
 
-    Rails.logger.warn("Sign-in left user #{user.id} unchanged: #{user.errors.attribute_names.join(", ")} can't be saved")
-    user.restore_attributes
+    leave_unchanged(user, user.errors.attribute_names.join(", "))
   rescue ActiveRecord::RecordNotUnique
-    Rails.logger.warn("Sign-in left user #{user.id} unchanged: email taken meanwhile")
+    leave_unchanged(user, "taken meanwhile")
+  end
+
+  def leave_unchanged(user, reason)
+    Rails.logger.warn("Sign-in left user #{user.id || "(new)"} unchanged: #{reason}")
     user.restore_attributes
+    @verified_email = nil
+    false
   end
 
   def fetch_clerk_profile(clerk_id)

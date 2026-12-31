@@ -191,6 +191,54 @@ class SignInTest < ActionDispatch::IntegrationTest
     assert_not_includes log, OWNER
   end
 
+  test "a verified address that belongs to another account accepts no invitation and gives no role in its class" do
+    other = create_user("invited@example.test")
+    student = create_user("student@example.test")
+    invitation = invite(other.email)
+    invitation.update!(role: :instructor)
+    membership = OrganizationMembership.create!(organization: invitation.organization, user: student, role: :student)
+    record(student.clerk_id, [ [ other.email, "verified", :primary ] ])
+
+    post "/api/v1/invitations/#{invitation.token}/accept", headers: headers_for(student.clerk_id)
+
+    assert_unconfirmed
+    assert_nil invitation.reload.accepted_at
+    assert_predicate membership.reload, :student?
+  end
+
+  # Another request can take the Clerk ID after this one looked: before its own check, or between the check and the write.
+  { "before the check" => /LOWER\(email\)/, "after the check" => /SELECT 1 AS one.*"clerk_id"/ }.each do |moment, query|
+    test "a sign-in whose Clerk ID was taken #{moment} is not signed in as the matched account" do
+      student = create_user("student@example.test")
+      first = nil
+      log = logged do
+        after_query(query) { first = User.create!(clerk_id: "new", email: "first@example.test", role: :student) }
+        sign_in("new", [ [ student.email, "verified", :primary ] ])
+      end
+
+      assert_not_nil first
+      assert_unconfirmed
+      assert_equal "clerk_student@example.test", student.reload.clerk_id
+      assert_not_includes log, student.email
+
+      # Here both requests share one transaction, so a refused write takes the other request's account back too.
+      next if moment == "after the check"
+      sign_in("new")
+      assert_response :success
+      assert_equal first.id, response.parsed_body.dig("user", "id")
+    end
+
+    test "a new student whose Clerk ID was taken #{moment} is not signed in to an account that was not saved" do
+      first = nil
+      after_query(query) { first = User.create!(clerk_id: "new", email: "first@example.test", role: :student) }
+      sign_in("new", [ [ "new@example.test", "verified", :primary ] ])
+
+      assert_unconfirmed
+      assert_not_nil first
+      assert_nil User.find_by(email: "new@example.test")
+    end
+  end
+
   test "an entry without an address does not hide the one that has it" do
     [ nil, " " ].each_with_index do |blank, index|
       sign_in("new#{index}", [ [ blank, "verified", :primary ], [ "usable#{index}@example.test", "verified" ] ])
@@ -234,6 +282,16 @@ class SignInTest < ActionDispatch::IntegrationTest
     output.string
   ensure
     Rails.logger = before
+  end
+
+  # Runs once, right after the first query that matches: what another request does at that moment.
+  def after_query(pattern)
+    subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") do |*, payload|
+      next unless subscriber && payload[:sql].match?(pattern)
+      ActiveSupport::Notifications.unsubscribe(subscriber)
+      subscriber = nil
+      yield
+    end
   end
 
   def record(clerk_id, addresses, names = {})
