@@ -25,8 +25,15 @@ class Project < ApplicationRecord
   validate :organization_external_sharing_requires_policy
 
   before_validation :set_default_entry_path
+  before_destroy :let_go_of_copies, prepend: true
 
   private
+
+  # As SQL text, because `dependent: :nullify` and a hash also raise the copies' lock_version. The next save
+  # of a copy that is open somewhere would then be refused.
+  def let_go_of_copies
+    Project.where(forked_from_id: id).update_all("forked_from_id = NULL")
+  end
 
   def set_default_entry_path
     files = project_files.reject(&:marked_for_destruction?)

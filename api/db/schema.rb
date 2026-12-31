@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_07_25_000006) do
+ActiveRecord::Schema[8.1].define(version: 2027_01_01_000001) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -152,6 +152,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_25_000006) do
 
   create_table "projects", force: :cascade do |t|
     t.datetime "archived_at"
+    t.string "client_key"
     t.datetime "created_at", null: false
     t.string "entry_path"
     t.bigint "forked_from_id"
@@ -167,6 +168,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_07_25_000006) do
     t.index [ "organization_id", "user_id", "updated_at" ], name: "index_projects_on_org_user_updated"
     t.index [ "organization_id" ], name: "index_projects_on_organization_id"
     t.index [ "user_id", "archived_at" ], name: "index_projects_on_user_id_and_archived_at"
+    t.index [ "user_id", "client_key" ], name: "index_projects_on_user_id_and_client_key", unique: true
     t.index [ "user_id", "updated_at" ], name: "index_projects_on_user_id_and_updated_at"
     t.index [ "user_id" ], name: "index_projects_on_user_id"
     t.index [ "visibility" ], name: "index_projects_on_visibility"
