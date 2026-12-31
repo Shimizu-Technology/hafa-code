@@ -1019,6 +1019,41 @@ describe('App language guide practice projects', () => {
         await waitFor(() => expect(api.createProject).toHaveBeenCalled(), { timeout: 3_000 })
       })
 
+      it.each([
+        ['nothing else in it, and makes one', [], 'Python Playground'],
+        ['a project of that language', [inCloud('31', 1, 'My loops')], 'My loops'],
+      ])('opens the language, not other work that is added, in an account with %s', async (_name, inAccount, title) => {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: 'r', projects: [{ ...withText(createProject('ruby', 'Ruby work'), '# ruby'), id: 'r' }] }))
+        getProjects.mockResolvedValue({ data: inAccount, error: null })
+        window.history.replaceState(null, '', '/?lang=python')
+        become(null)
+        const open = render(<App />)
+        await act(async () => {})
+        become(1)
+        open.rerender(<App />)
+        await act(async () => {})
+        await userEvent.setup().click(screen.getByRole('button', { name: 'Add to my account' }))
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe(title)
+        expect(names()).toEqual(expect.arrayContaining(['Ruby work', title]))
+        expect(names()).toHaveLength(2)
+      })
+
+      it('opens the added work of that language, when there is other work too', async () => {
+        const made = (kind: 'python' | 'ruby', title: string) => ({ ...withText(createProject(kind, title), `# ${title}`), id: title })
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ activeProjectId: 'Ruby work', projects: [made('ruby', 'Ruby work'), made('python', 'Python work')] }))
+        getProjects.mockResolvedValue({ data: [{ ...inCloud('31', 1, 'My loops'), updatedAt: new Date(Date.now() + 60_000).toISOString() }], error: null })
+        window.history.replaceState(null, '', '/?lang=python')
+        become(null)
+        const open = render(<App />)
+        await act(async () => {})
+        become(1)
+        open.rerender(<App />)
+        await act(async () => {})
+        await userEvent.setup().click(screen.getByRole('button', { name: 'Choose all' }))
+        await userEvent.setup().click(screen.getByRole('button', { name: 'Add to my account' }))
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Python work')
+      })
+
       it('is no link for the next student, when the first one never answered', async () => {
         const open = await start('/?lang=ruby')
         getProjects.mockResolvedValue({ data: [inCloud('21', 2, 'Page')], error: null })

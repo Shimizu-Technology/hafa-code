@@ -2296,21 +2296,23 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     rememberOffer(account.id, offered)
     const kind = takeLanguageLink()
     const others = (current: ProjectLibrary) => current.projects.filter((project) => project !== initial.spare && !moved.some(({ id }) => id === project.id))
-    if (moved.length === 0) {
-      if (kind) {
-        const { library: next } = openRequestedKind({ ...libraryRef.current, projects: others(libraryRef.current) }, kind)
-        setLibrary(next)
-        setActivePath(next.projects.find(({ id }) => id === next.activeProjectId)!.files[0].path)
-        changeMobileTab('code')
-      } else if (initial.spare) scheduleCloudSave(initial.spare.id)
+    if (moved.length === 0 && !kind) {
+      if (initial.spare) scheduleCloudSave(initial.spare.id)
       return
     }
-    const next = moved.find(({ id }) => id === openThere) ?? moved[0]
+    // The link names a language: added work of that language opens first, then the account's own, then a new project.
+    const wanted = kind ? moved.filter((project) => project.kind === kind) : moved
+    const first = wanted.find(({ id }) => id === openThere) ?? wanted[0] ?? moved[0]
+    const merged = { activeProjectId: first?.id ?? libraryRef.current.activeProjectId, projects: [...moved, ...others(libraryRef.current)] }
+    const next = kind ? openRequestedKind(merged, kind).library : merged
+    const opened = next.projects.find(({ id }) => id === next.activeProjectId)!
     clearPendingPracticeCheck()
     setReviewProject(null)
-    setLibrary((current) => ({ activeProjectId: next.id, projects: [...moved, ...others(current)] }))
-    setActivePath(next.entryPath)
-    setShowArchived(isArchived(next))
+    setLibrary(next)
+    setActivePath(opened.entryPath)
+    setShowArchived(isArchived(opened))
+    if (kind) changeMobileTab('code')
+    if (moved.length === 0) return
     setLessonLinks(loadLessonLinks())
     setCompletedPracticeIds(completedPracticeChallengeIds())
     moved.forEach(({ id }) => scheduleCloudSave(id))
