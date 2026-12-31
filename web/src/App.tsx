@@ -99,7 +99,7 @@ import { forgetRemoval, readRemovals, rememberRemoval, removalOf } from './lib/r
 import { copyPreviewNote, notePreviewStarted } from './lib/unfinishedPreviews'
 import { createTabLibrary, withTypedSince, type SyncResult } from './lib/tabLibrary'
 import { createAccountLibrary } from './lib/accountLibrary'
-import { forgetSent, noteSent, wasSent } from './lib/sentTexts'
+import { forgetSent, noteSent, showsAccountText, wasSent } from './lib/sentTexts'
 import { WORK_IN_ACCOUNT, WORK_NOT_KEPT, WORK_STAYS_HERE, WORK_WAITS_HERE } from './lib/whereWorkIs'
 import { fingerprint, moveProjects, projectsToOffer, readList, rememberOffer, sameText } from './lib/accountLists'
 import { accountLeft, openWorkspace, setOpenWorkspace, storageKey, type WorkspaceAccount } from './lib/workspaceAccount'
@@ -573,7 +573,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       const res = await request
       // Another tab, or a save whose answer never arrived, may have saved this very text already, or an earlier one of this tab.
       const savedProject = res.data ?? (res.conflictProject && isOurs(res.conflictProject) ? res.conflictProject : null)
-      if (res.status) forgetSent(projectId)
+      if (showsAccountText(res)) forgetSent(projectId)
       if (!savedProject) {
         if (res.code === 'project_conflict') {
           syncRetryCountsRef.current.delete(projectId)
@@ -1667,7 +1667,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
       if (conflictProject && sameText(conflictProject, newest)) return { ...saved, data: conflictProject, error: null }
       return conflictProject && wasSent(newest.id, conflictProject) ? api.updateProject({ ...newest, lockVersion: conflictProject.lockVersion }) : saved
     })
-    if (res.status) forgetSent(projectToFlush.id)
+    if (showsAccountText(res)) forgetSent(projectToFlush.id)
     if (res.error || !res.data) {
       updateCloudSaveStatus(projectToFlush.id, res.code === 'project_conflict' ? 'conflict' : 'pending')
       say(res.code === 'project_conflict'

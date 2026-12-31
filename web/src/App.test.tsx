@@ -1646,6 +1646,24 @@ describe('App language guide practice projects', () => {
         expect(readList(1)!.projects.filter(({ title }) => title.includes('Conflict'))).toEqual([])
       }, 15_000)
 
+      it.each([[401, 'the next save'], [429, 'the next save'], [500, 'the next save'], [401, 'a checkpoint'], [500, 'a checkpoint']] as const)('still knows its own earlier text after a %s in between, for %s', async (status, finder) => {
+        const { user, type, answer, server } = await openLoops()
+        await type('# typed first')
+        await answer('save', false)
+        const before = vi.mocked(api.updateProject).mock.calls.length
+        // Says nothing about what the account has.
+        vi.mocked(api.updateProject).mockResolvedValueOnce({ data: null, error: 'Not now', status, code: null, conflictProject: null })
+        await type('# typed since')
+        if (finder === 'a checkpoint') await user.click(screen.getAllByRole('button', { name: 'Save' })[0])
+        await waitFor(() => expect(api.updateProject).toHaveBeenCalledTimes(before + 1), { timeout: 5_000 })
+        await type('# typed last')
+        await answer('save')
+        await answer('save')
+        await waitFor(() => expect(server().files[0].content).toBe('# typed last'))
+        await screen.findByText('Saved to cloud + local backup')
+        expect(readList(1)!.projects.filter(({ title }) => title.includes('Conflict'))).toEqual([])
+      }, 15_000)
+
       it('asks for the same copy again when nobody knows if it was made, and for a new one after that', async () => {
         const { user, answer } = await openLoops()
         const lost = { data: null, error: "No answer came back, so we can't tell if this went through", status: 0, code: 'no_answer', conflictProject: null }

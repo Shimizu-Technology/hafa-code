@@ -38,7 +38,11 @@ export function wasSent(projectId: string, inAccount: SavedProject) {
   return Boolean(read()[projectId]?.includes(textOf(inAccount)))
 }
 
-/** The account answered, so it is known again what it has. */
+/** Whether an answer says what the account has. A 401, 429 or 500 does not. A 404 says that it has nothing. */
+export const showsAccountText = (answer: { data: unknown; conflictProject: unknown; status: number }) =>
+  Boolean(answer.data || answer.conflictProject) || answer.status === 404
+
+/** It is known again what the account has. */
 export function forgetSent(projectId: string) {
   const { [projectId]: known, ...others } = read()
   if (known) write(others)
