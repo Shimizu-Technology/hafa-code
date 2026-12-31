@@ -1114,6 +1114,48 @@ describe('App language guide practice projects', () => {
       expect(contents()).toEqual(['# typed here', '# typed there'])
     })
 
+    it('keeps the letters of two tabs that close at once, one on top of the other', async () => {
+      const own = inCloud('11', 1, 'Loops', '# loops')
+      localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [own], confirmed: { 11: fingerprint(own) } }))
+      getProjects.mockResolvedValue({ data: [own], error: null })
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+      become(1)
+      render(<App />)
+      await act(async () => {})
+      const other = createAccountLibrary(1)
+      await act(async () => {
+        editorHarness.onChange?.('# typed her')
+        editorHarness.onChange?.('# typed here')
+        other.save({ activeProjectId: '11', projects: [{ ...withText(own, '# typed there'), updatedAt: new Date().toISOString() }] }, false)
+        // A browser runs what a handler has queued before it tells the page that it is hidden.
+        window.dispatchEvent(new Event('pagehide'))
+        await Promise.resolve()
+        vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+        document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+        const contents = readList(1)!.projects.map(({ files }) => files[0].content)
+        expect(contents.sort()).toEqual(['# typed here', '# typed there'])
+      })
+      expect(readList(1)!.projects.map(({ files }) => files[0].content).sort()).toEqual(['# typed here', '# typed there'])
+    })
+
+    it('leaves a letter typed in the same moment as the sign-out with the account', async () => {
+      const own = inCloud('11', 1, 'Loops', '# loops')
+      getProjects.mockResolvedValue({ data: [own], error: null })
+      become(1)
+      const open = render(<App />)
+      await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Loops'))
+      act(() => {
+        editorHarness.onChange?.('# typed her')
+        editorHarness.onChange?.('# typed here')
+        become(null)
+        open.rerender(<App />)
+      })
+      await act(async () => {})
+      expect(readList(1)!.projects.map(({ files }) => files[0].content)).toContain('# typed here')
+      expect(localStorage.getItem(STORAGE_KEY) ?? '').not.toContain('typed')
+      expect(everywhere()).not.toContain('typed here')
+    })
+
     it('hands a project that another tab made meanwhile to nobody, when it learns that someone else is here', async () => {
       const theirs = inCloud('11', 1, 'Private loops')
       localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: fingerprint(theirs) } }))
@@ -1366,13 +1408,28 @@ describe('App language guide practice projects', () => {
         await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
         await act(async () => editorHarness.onChange!('abc'))
         let kept = { content: '', unsent: false }
+        const saves: Array<{ drawn: string; stored: string; at: string }> = []
+        const setItem = Storage.prototype.setItem
         act(() => {
           deleteTwice()
+          const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+            const stored = key.startsWith(STORAGE_KEY) && (JSON.parse(value) as ProjectLibrary).projects.find(({ id }) => id === '42')
+            if (stored) saves.push({ drawn: editor().value, stored: stored.files[0].content, at: stored.updatedAt })
+            setItem.call(this, key, value)
+          })
           leave()
           // Read before any timer can run, as when the page is gone.
           const project = storedLibrary().projects.find(({ id }) => id === '42')!
           kept = { content: project.files[0].content, unsent: createAccountLibrary(7).isUnsent(project) }
+          // A page that stays in memory is drawn a moment later.
+          vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+          document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+          storage.mockRestore()
         })
+        // A browser gives a closing page about half a second. On a slow computer, drawing it takes longer.
+        if (name.startsWith('the page closes')) expect(saves[0]).toMatchObject({ drawn: 'abc', stored: 'a' })
+        // One edit has one time, however often it is stored.
+        expect(new Set(saves.filter(({ stored }) => stored === 'a').map(({ at }) => at)).size).toBe(1)
         expect(kept.content).toBe('a')
         expect(kept.unsent).toBe(true)
         if (name.startsWith('the page closes')) {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type * as MonacoApi from 'monaco-editor'
 
@@ -100,21 +100,22 @@ export function useEditorText({ document, content, revision, readOnly, onType }:
     if (sentRef.current.texts.length > 1) flushSync(() => setCommit((count) => count + 1))
   }, [sendTyped])
 
-  useEffect(() => sendTyped, [sendTyped])
+  // Before the app lets go of the text.
+  useLayoutEffect(() => sendTyped, [sendTyped])
 
   useEffect(() => {
     // Before any button hears the click, including one made from the keyboard.
     window.addEventListener('click', commitTyped, true)
-    // Before the page goes away and the app saves for the last time. No timer runs after this.
+    // Before the page goes away and the app saves for the last time. No timer runs after this. Drawing can wait.
     const commitWhenHidden = () => { if (window.document.visibilityState === 'hidden') commitTyped() }
-    window.addEventListener('pagehide', commitTyped, true)
+    window.addEventListener('pagehide', sendTyped, true)
     window.addEventListener('visibilitychange', commitWhenHidden, true)
     return () => {
       window.removeEventListener('click', commitTyped, true)
-      window.removeEventListener('pagehide', commitTyped, true)
+      window.removeEventListener('pagehide', sendTyped, true)
       window.removeEventListener('visibilitychange', commitWhenHidden, true)
     }
-  }, [commitTyped])
+  }, [commitTyped, sendTyped])
 
   return { commitTyped, handleChange, handleMount }
 }

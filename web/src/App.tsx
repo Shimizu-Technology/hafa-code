@@ -766,18 +766,20 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     return result.behind
   }, [accountLibrary, authLoading, isSignedIn, scheduleCloudSave, tabLibrary, takeSyncResult])
 
+  // Stored before anything is drawn: a slow computer may not get to draw a closing page once more.
   useEffect(() => {
-    if (!accountLibrary) return undefined
-    const leave = () => accountLibrary.leave(libraryRef.current)
-    window.addEventListener('pagehide', leave)
-    return () => {
-      window.removeEventListener('pagehide', leave)
-      leave()
+    const leave = () => {
+      if (libraryRef.current !== library) saveLibrary(libraryRef.current)
+      accountLibrary?.leave(libraryRef.current)
     }
-  }, [accountLibrary])
+    window.addEventListener('pagehide', leave)
+    return () => window.removeEventListener('pagehide', leave)
+  }, [accountLibrary, library, saveLibrary])
+  useEffect(() => () => accountLibrary?.leave(libraryRef.current), [accountLibrary])
 
+  // With the drawing, so that a letter typed right after it stays.
+  useLayoutEffect(() => { libraryRef.current = library }, [library])
   useEffect(() => {
-    libraryRef.current = library
     noteShown(library.projects)
     if (skipRestorePersistenceRef.current.library) {
       skipRestorePersistenceRef.current.library = false
@@ -1761,7 +1763,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     if (!canEditProject) return
     if (restoreRef.current.projectId === project.id && restoreRef.current.count !== textRevision) return
     const updatedAt = new Date().toISOString()
-    setLibrary((current) => {
+    const typed = (current: ProjectLibrary) => {
       const has = (id: string | undefined) => current.projects.some((candidate) => candidate.id === id)
       const conflictCopyId = refusedVersionsRef.current.get(versionKey(project))
       const projectId = has(conflictCopyId) ? conflictCopyId : has(project.id) ? project.id : replacedProjectIdsRef.current.get(project.id)
@@ -1782,7 +1784,10 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
             }
           : candidate),
       }
-    })
+    }
+    // A page that closes, or its account, may leave before this is drawn.
+    libraryRef.current = typed(libraryRef.current)
+    setLibrary(typed)
   }
 
   const updateCurrentProject = (updater: (currentProject: SavedProject) => SavedProject) => {
