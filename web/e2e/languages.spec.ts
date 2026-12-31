@@ -111,13 +111,14 @@ test('Python stops an output flood and points errors at the learner file without
 test('Python runtime download failure explains startup recovery and can retry', async ({ page }) => {
   test.setTimeout(60_000)
   await page.clock.install()
-  await openStudent(page)
-  await page.locator('.sidebar-content').getByRole('button', { name: 'Python', exact: true }).click()
+  // Before the page opens: the student's newest project may be a Python one, which starts Python at once.
   let abortedRuntime = false
   await page.route('**/assets/pyodide/*/pyodide.asm.wasm', async (route) => {
     abortedRuntime = true
     await route.abort('failed')
   })
+  await openStudent(page)
+  await page.locator('.sidebar-content').getByRole('button', { name: 'Python', exact: true }).click()
   await page.getByRole('button', { name: 'Run Python' }).click()
   await expect.poll(() => abortedRuntime).toBe(true)
   // Pyodide can stay initializing after this fetch fails. Exercise the real
