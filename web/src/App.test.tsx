@@ -972,10 +972,10 @@ describe('App language guide practice projects', () => {
 
     // One about storage and one about the cloud.
     await screen.findAllByRole('alert')
+    // The label it settles on. "Checking cloud save" shows only for a moment before it.
     await waitFor(() => expect(
-      [...document.querySelectorAll('.save-status')]
-        .some((element) => element.textContent?.includes('Checking cloud save · local backup unavailable')),
-    ).toBe(true))
+      [...document.querySelectorAll('.save-status')].map((element) => element.textContent),
+    ).toContain('Waiting to save · local backup unavailable'))
   })
 
   it('keeps the active runner mounted when a local project receives its cloud id', async () => {

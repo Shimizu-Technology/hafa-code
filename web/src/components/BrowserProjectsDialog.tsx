@@ -27,7 +27,7 @@ export function BrowserProjectsDialog({ projects, onAdd, onLeave }: BrowserProje
       <section ref={dialogRef} tabIndex={-1} className="modal-sheet copy-project-sheet" role="dialog" aria-modal="true" aria-labelledby="browser-projects-title" aria-describedby="browser-projects-help">
         <div className="modal-header">
           <div><p className="eyebrow">On this computer</p><h2 id="browser-projects-title">{one ? 'Is this project yours?' : 'Are these projects yours?'}</h2></div>
-          <button className="ghost icon-button" type="button" aria-label={`Close and leave ${them} here`} onClick={onLeave}><X size={18} /></button>
+          <button className="ghost icon-button" type="button" aria-label="Close" onClick={onLeave}><X size={18} /></button>
         </div>
         <p id="browser-projects-help" className="helper-text">{one ? 'It was' : 'They were'} made here without signing in. Add only your own work. {one ? 'If you leave it, it' : 'The rest'} stays on this computer.</p>
         <fieldset className="copy-destination-list">
