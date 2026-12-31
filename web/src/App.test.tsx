@@ -647,8 +647,8 @@ describe('App language guide practice projects', () => {
         const [restored] = storedLibrary().projects
         expect(restored.files[0].content).not.toBe('# changed since')
         expect(Date.parse(restored.updatedAt)).toBeGreaterThan(Date.parse(updatedAt))
-        // Written as a tab that merges, so the others take it.
-        expect((storedLibrary() as ProjectLibrary & { tabs?: object }).tabs).toBeTruthy()
+        // Written, a moment later, as a tab that merges, so the others take it.
+        await waitFor(() => expect((storedLibrary() as ProjectLibrary & { tabs?: object }).tabs).toBeTruthy())
       })
 
       it('answers no save with one of its own while other tabs go on typing, and leaves an account’s projects in the list', async () => {
