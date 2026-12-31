@@ -285,13 +285,14 @@ for (const both of [false, true]) {
     expect(settled).toContain('typed in the first tab')
     // Neither shows what was typed in the other one.
     await expect(editor(b)).not.toContainText('typed in the first tab')
-    await expect(projects(a)).not.toContainText('Conflict Copy')
+    // Other tests leave Conflict Copies in the same account.
+    await expect(projects(a)).not.toContainText(`${title} Conflict Copy`)
     await b.close()
     await a.reload()
     await projects(a).getByRole('button', { name: new RegExp(`${title}(?! Conflict)`) }).click()
     await expect(editor(a)).toContainText('typed in the first tab')
     if (!both) return
-    await projects(a).getByRole('button', { name: /Conflict Copy/ }).click()
+    await projects(a).getByRole('button', { name: new RegExp(`${title} Conflict Copy`) }).click()
     await expect(editor(a)).toContainText('typed in the second tab')
   })
 }
