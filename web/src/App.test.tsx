@@ -1283,6 +1283,8 @@ describe('App language guide practice projects', () => {
       become(1)
       const open = render(<App />)
       await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Loops'))
+      // Drawn is not yet ready: nobody can type and sign out before the page has finished opening the project.
+      await act(async () => {})
       act(() => {
         editorHarness.onChange?.('# typed her')
         editorHarness.onChange?.('# typed here')
