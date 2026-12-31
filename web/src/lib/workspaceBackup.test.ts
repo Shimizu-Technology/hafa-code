@@ -9,6 +9,7 @@ import {
   mergeCheckpointLibraries,
   mergePracticeProgress,
   mergeWorkspaceLibraries,
+  withAccountNumbers,
   parseWorkspaceBackup,
   persistWorkspaceRestore,
   serializeWorkspaceBackup,
@@ -262,10 +263,24 @@ describe('whose work a backup holds', () => {
     // The account took the work that had no owner, and gave it a number.
     const saved = { ...made('local', me), id: '31' }
     const removals = { local: { at: new Date().toISOString(), version: '2026-12-01T00:00:00.000Z', movedTo: '31' } }
-    const again = (here: SavedProject) => mergeWorkspaceLibraries({ activeProjectId: '31', projects: [here] }, parseWorkspaceBackup(file, 7).data.library, removals)
-    expect(again(saved)).toMatchObject({ activeProjectId: '31', projects: [{ id: '12' }, { id: '31' }] })
-    // Text that only the backup still has comes back as a project of its own.
-    expect(again({ ...saved, title: 'Changed since' }).projects.map(({ id }) => id)).toEqual(['local', '12', '31'])
+    const again = (here: SavedProject) => {
+      const backup = parseWorkspaceBackup(file, 7)
+      const current = { activeProjectId: '31', projects: [here] }
+      const data = withAccountNumbers(backup.data, current, removals)
+      return { ids: idsIn({ ...backup, data }), library: mergeWorkspaceLibraries(current, data.library, removals), data }
+    }
+    const same = again(saved)
+    expect(same.library.activeProjectId).toBe('31')
+    expect(same.library.projects.map(({ id }) => id).sort()).toEqual(['12', '31'])
+    expect(same.library.projects.find(({ id }) => id === '31')).toBe(saved)
+    // Its checkpoints, exercise and lesson go with it.
+    expect(same.ids).toEqual([['12', '31'], ['12', '31'], ['12', '31'], ['12', '31']])
+    expect(same.data.checkpoints['31'].map(({ id }) => id)).toEqual(['before local'])
+    expect(same.data.lessonLinks.starters['csg:local']).toBe('31')
+    // Text that only the backup still has comes back as a project of its own, with what belongs to it.
+    const changed = again({ ...saved, title: 'Changed since' })
+    expect(changed.library.projects.map(({ id }) => id)).toEqual(['local', '12', '31'])
+    expect(changed.ids[1]).toEqual(['12', 'local'])
   })
 
   it('keeps a numbered project without an owner: the file cannot say whose it is', () => {
