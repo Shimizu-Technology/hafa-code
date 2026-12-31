@@ -105,3 +105,46 @@ test('Duplicate pressed again after a lost answer gives the same copy, which out
   await saved(page)
   await expect(page.getByText(/Conflict Copy/)).toHaveCount(0)
 })
+
+test('Duplicate pressed again opens the copy that arrived, also when the original has gone since', async ({ page }) => {
+  const title = `Gone original ${Date.now()}`
+  await openWorkspace(page)
+  await newProject(page, title)
+  await replaceText(page, '// original')
+  await saved(page)
+  const lost = await loseAnswer(page, /\/duplicate$/, 'POST', '')
+  await page.getByRole('button', { name: 'More project actions' }).click()
+  await page.getByRole('group', { name: 'Project actions' }).getByRole('button', { name: 'Duplicate' }).click()
+  await page.getByRole('button', { name: 'Duplicate here' }).click()
+  await lost.isDone
+  await expect(page.getByText(/^No answer came back/).first()).toBeVisible()
+  const original = (await inAccount(page, title)).find((project) => project.title === title)!
+  expect((await page.request.delete(`${API}/${original.id}`, { headers })).status()).toBe(204)
+  await page.getByRole('button', { name: 'Duplicate here' }).click()
+  await expect(page.getByLabel('Project name')).toHaveValue(`${title} Copy`)
+  await replaceText(page, '// goes on')
+  await expect.poll(async () => (await texts(page, title)).filter((text) => text.includes('Copy'))).toEqual([`${title} Copy: // goes on`])
+})
+
+test('Save checkpoint does not say it is in the cloud when the reply has no checkpoint in it', async ({ page }) => {
+  await openWorkspace(page)
+  await newProject(page, `No checkpoint ${Date.now()}`)
+  await saved(page)
+  await page.route(/\/checkpoints$/, (route) => route.request().method() === 'POST' ? route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*' } }) : route.fallback())
+  await page.locator('.checkpoint-menu summary').click()
+  await page.locator('.checkpoint-popover-header button').click()
+  await expect(page.getByText(/^No answer came back/).first()).toBeVisible()
+})
+
+test('the front page says where work goes only once it knows who is signed in', async ({ page }) => {
+  let answer = () => {}
+  const held = new Promise<void>((resolve) => { answer = resolve })
+  await page.route(/\/api\/v1\/sessions$/, async (route) => { await held; await route.fallback() })
+  await page.goto('/?about&e2e_user=student')
+  const line = page.locator('.door-footer p')
+  await expect(line).toBeAttached()
+  await page.waitForTimeout(500)
+  await expect(line).toHaveText('')
+  answer()
+  await expect(line).toHaveText('New work is saved to your account.')
+})

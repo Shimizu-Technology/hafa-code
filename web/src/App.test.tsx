@@ -1668,6 +1668,30 @@ describe('App language guide practice projects', () => {
         expect(keys()[2]).not.toBe(keys()[0])
       }, 15_000)
 
+      it.each([
+        ['the copy is in the account', 'at the copy', [404, 'Loops Copy'], /^Project duplicated/],
+        ['the copy is in the account', 'at the save before it', [404, 'Loops Copy'], /^Project duplicated/],
+        ['the original was closed to them', 'at the copy', [403, 'Loops Copy'], /^Project duplicated/],
+        ['no copy arrived', 'at the copy', [404, 'Other Copy'], /^Could not duplicate project: Gone/],
+      ] as const)('looks for the copy when the original has gone since a lost answer: %s, found out %s', async (_name, foundOut, [status, title], says) => {
+        const { user, answer, server } = await openLoops()
+        const nothing = { data: null, conflictProject: null }
+        const gone = { ...nothing, error: 'Gone', status, code: null }
+        vi.spyOn(api, 'duplicateProject').mockResolvedValueOnce({ ...nothing, error: "No answer came back, so we can't tell if this went through", status: 0, code: 'no_answer' }).mockResolvedValue(gone)
+        await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Duplicate' }))
+        await user.click(screen.getByRole('button', { name: 'Duplicate here' }))
+        await answer('save')
+        await screen.findByText(/^No answer came back/)
+        vi.mocked(api.getProjects).mockClear()
+        getProjects.mockResolvedValue({ data: [{ ...server(), id: '13', title, lockVersion: 0 }], error: null })
+        if (foundOut === 'at the save before it') vi.mocked(api.updateProject).mockResolvedValue(gone)
+        await user.click(screen.getByRole('button', { name: 'Duplicate here' }))
+        if (foundOut === 'at the copy') await answer('save')
+        await screen.findByText(says)
+        expect(api.getProjects).toHaveBeenCalledTimes(1)
+        expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe(title === 'Loops Copy' ? title : 'Loops')
+      }, 15_000)
+
       it('sends a letter that arrives just as the project is archived', async () => {
         const { user, answer, server } = await openLoops()
         await archive(user)

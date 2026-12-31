@@ -1772,26 +1772,38 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     const destinationLabel = destinationOrganization?.name || 'Personal projects'
 
     try {
-      let sourceProject = project
-      if (canEditProject && isSignedIn && isCloudProjectId(sourceProject.id)) {
-        const flushedProject = await flushCloudProject(sourceProject)
-        if (!flushedProject) return
-        sourceProject = flushedProject
+      const copyOf = (source: SavedProject) => `${source.id}:${fingerprint(source)}>${copyDestinationId ?? ''}`
+      const askedBefore = copyKeysRef.current.has(copyOf(project))
+      /** The original can be gone since the try without an answer, and the copy made all the same. */
+      const findCopy = async () => {
+        const { data } = await api.getProjects(copyDestinationId, { ownedOnly: true })
+        return data?.find((candidate) => sameText(candidate, duplicateProject(project, { organizationId: copyDestinationId })))
       }
 
-      let copy: SavedProject
-      if (isSignedIn && isCloudProjectId(sourceProject.id)) {
+      let sourceProject = project
+      let copy: SavedProject | undefined
+      if (canEditProject && isSignedIn && isCloudProjectId(sourceProject.id)) {
+        const flushedProject = await flushCloudProject(sourceProject)
+        if (!flushedProject && askedBefore) copy = await findCopy()
+        if (!flushedProject && !copy) return
+        sourceProject = flushedProject ?? sourceProject
+      }
+
+      if (copy) {
+        accountLibrary?.confirm(copy)
+      } else if (isSignedIn && isCloudProjectId(sourceProject.id)) {
         // Asked again after no answer, this is the same copy. After an answer, or a change, it is a new one.
-        const wanted = `${sourceProject.id}:${fingerprint(sourceProject)}>${copyDestinationId ?? ''}`
+        const wanted = copyOf(sourceProject)
         const key = copyKeysRef.current.get(wanted) ?? crypto.randomUUID()
         copyKeysRef.current.set(wanted, key)
         const response = await api.duplicateProject(sourceProject.id, copyDestinationId, key)
         if (response.code !== 'no_answer') copyKeysRef.current.delete(wanted)
-        if (response.error || !response.data) {
+        const isGone = response.status === 403 || response.status === 404
+        copy = response.data ?? (askedBefore && isGone ? await findCopy() : undefined)
+        if (!copy) {
           setNotice(`${problem('Could not duplicate project', response)}.`)
           return
         }
-        copy = response.data
         accountLibrary?.confirm(copy)
       } else {
         copy = duplicateProject(sourceProject, {
