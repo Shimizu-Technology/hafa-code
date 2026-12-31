@@ -180,6 +180,8 @@ for (const late of ['GET', 'PATCH']) test(`${late === 'GET' ? 'a list' : 'a save
   await expect.poll(() => asked, { timeout: 15_000 }).toContain(late)
   await account(page, 'Switch student').click()
   await expect(projects(page)).not.toContainText(title)
+  // Until their own list is here, nobody is signed in, and a project made then is not theirs yet.
+  await expect(page.getByText('Saved to cloud + local backup')).toBeVisible({ timeout: 15_000 })
   await projects(page).getByRole('button', { name: 'Python', exact: true }).click()
   await page.getByLabel('Project name').fill(`${title}, the second one's`)
   await type(page, '# by the second student')
