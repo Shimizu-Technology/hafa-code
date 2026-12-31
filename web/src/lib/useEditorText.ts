@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type * as MonacoApi from 'monaco-editor'
 
@@ -14,6 +14,8 @@ type EditorTextOptions = {
   readOnly: boolean
   /** A typed change, with the app text it was made on. */
   onType: (content: string, basedOn: string) => void
+  /** The page closes, and all that was typed has been passed on. */
+  onLeave?: () => void
 }
 
 /**
@@ -25,7 +27,7 @@ type EditorTextOptions = {
  * as a restored checkpoint. Typed text is sent in numbered steps, and `rendered` says how many of
  * them are in the `content` of this render, so its own older text is never mistaken for new text.
  */
-export function useEditorText({ document, content, revision, readOnly, onType }: EditorTextOptions) {
+export function useEditorText({ document, content, revision, readOnly, onType, onLeave }: EditorTextOptions) {
   const editorRef = useRef<Editor | null>(null)
   const showingRef = useRef(false)
   const [rendered, setRendered] = useState(0)
@@ -100,18 +102,27 @@ export function useEditorText({ document, content, revision, readOnly, onType }:
     if (sentRef.current.texts.length > 1) flushSync(() => setCommit((count) => count + 1))
   }, [sendTyped])
 
-  useEffect(() => sendTyped, [sendTyped])
+  // Before the app lets go of the text.
+  useLayoutEffect(() => sendTyped, [sendTyped])
+
+  useEffect(() => {
+    // Before the page goes away. No timer runs after this, and a slow computer may not get to draw the page once
+    // more, so the app stores the text in this same step: the browser lets the page draw between two of them.
+    const leave = () => {
+      sendTyped()
+      onLeave?.()
+    }
+    window.addEventListener('pagehide', leave, true)
+    return () => window.removeEventListener('pagehide', leave, true)
+  }, [onLeave, sendTyped])
 
   useEffect(() => {
     // Before any button hears the click, including one made from the keyboard.
     window.addEventListener('click', commitTyped, true)
-    // Before the page goes away and the app saves for the last time. No timer runs after this.
     const commitWhenHidden = () => { if (window.document.visibilityState === 'hidden') commitTyped() }
-    window.addEventListener('pagehide', commitTyped, true)
     window.addEventListener('visibilitychange', commitWhenHidden, true)
     return () => {
       window.removeEventListener('click', commitTyped, true)
-      window.removeEventListener('pagehide', commitTyped, true)
       window.removeEventListener('visibilitychange', commitWhenHidden, true)
     }
   }, [commitTyped])

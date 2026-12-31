@@ -381,6 +381,27 @@ describe('CloudAuthProvider', () => {
       }
     })
 
+    it('keeps a new project with the student when one read of who was last here fails', async () => {
+      const { createProject } = await import('../lib/projectStorage')
+      const made = createProject('ruby', 'Made here')
+      await start()
+      const { noteShown, openWorkspaceFor } = await import('../lib/workspaceOpening')
+      openWorkspaceFor({ id: 7, person: 'user_1' })
+      localStorage.setItem('hafa-code-projects-v2:7', JSON.stringify({ activeProjectId: made.id, projects: [made], confirmed: {} }))
+      noteShown([made])
+      const getItem = Storage.prototype.getItem
+      let fails = true
+      const read = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key) {
+        if (key === LAST && fails) { fails = false; throw new DOMException('refused', 'SecurityError') }
+        return getItem.call(this, key)
+      })
+      await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: 'another' })) })
+      read.mockRestore()
+      openWorkspaceFor(null)
+      expect(localStorage.getItem('hafa-code-projects-v2') ?? '').not.toContain('Made here')
+      expect(localStorage.getItem('hafa-code-projects-v2:7')).toContain('Made here')
+    })
+
     // What the other tab hears from Clerk, or what one that still runs the site's version of December 2026 stores.
     it.each<[string, Array<Partial<ClerkSnapshot>> | string | null, boolean, string[], (string | null)?, boolean?]>([
       ['goes back to the visitor who made it, when nobody was signed in to begin with', [NOBODY], false, ['Made here']],

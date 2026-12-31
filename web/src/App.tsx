@@ -776,8 +776,9 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     }
   }, [accountLibrary])
 
+  // With the drawing. A moment later it would undo a letter typed since, and the next one would not fit.
+  useLayoutEffect(() => { libraryRef.current = library }, [library])
   useEffect(() => {
-    libraryRef.current = library
     noteShown(library.projects)
     if (skipRestorePersistenceRef.current.library) {
       skipRestorePersistenceRef.current.library = false
@@ -1761,7 +1762,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     if (!canEditProject) return
     if (restoreRef.current.projectId === project.id && restoreRef.current.count !== textRevision) return
     const updatedAt = new Date().toISOString()
-    setLibrary((current) => {
+    const typed = (current: ProjectLibrary) => {
       const has = (id: string | undefined) => current.projects.some((candidate) => candidate.id === id)
       const conflictCopyId = refusedVersionsRef.current.get(versionKey(project))
       const projectId = has(conflictCopyId) ? conflictCopyId : has(project.id) ? project.id : replacedProjectIdsRef.current.get(project.id)
@@ -1782,7 +1783,10 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
             }
           : candidate),
       }
-    })
+    }
+    // A page that closes, or its account, may leave before this is drawn.
+    libraryRef.current = typed(libraryRef.current)
+    setLibrary(typed)
   }
 
   const updateCurrentProject = (updater: (currentProject: SavedProject) => SavedProject) => {
@@ -2837,6 +2841,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
               onSelectFile={setActivePath}
               onSetEntryPath={setEntryPath}
               onUpdateActiveFile={updateActiveFile}
+              onLeavePage={() => { if (libraryRef.current !== library) saveLibrary(libraryRef.current) }}
             />
           </section>
         </div>

@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useLayoutEffect } from 'react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
@@ -23,11 +24,12 @@ import { decodeHintHandoff } from './test/hintHandoff'
 import { resetLessonLinksCache } from './lib/lessonLinks'
 import { rememberRemoval } from './lib/removedProjects'
 
-const editorHarness = vi.hoisted(() => ({ onChange: undefined as undefined | ((value: string) => void) }))
+const editorHarness = vi.hoisted(() => ({ onChange: undefined as undefined | ((value: string) => void), onDrawn: undefined as undefined | (() => void) }))
 
 vi.mock('@monaco-editor/react', () => ({
-  default: ({ path, defaultValue, onChange }: { path?: string; defaultValue?: string; onChange?: (value: string) => void }) => {
+  default: function Editor({ path, defaultValue, onChange }: { path?: string; defaultValue?: string; onChange?: (value: string) => void }) {
     editorHarness.onChange = onChange
+    useLayoutEffect(() => editorHarness.onDrawn?.())
     return <textarea aria-label="Code editor" data-document={path} value={defaultValue ?? ''} onChange={(event) => onChange?.(event.target.value)} />
   },
 }))
@@ -645,8 +647,8 @@ describe('App language guide practice projects', () => {
         const [restored] = storedLibrary().projects
         expect(restored.files[0].content).not.toBe('# changed since')
         expect(Date.parse(restored.updatedAt)).toBeGreaterThan(Date.parse(updatedAt))
-        // Written as a tab that merges, so the others take it.
-        expect((storedLibrary() as ProjectLibrary & { tabs?: object }).tabs).toBeTruthy()
+        // Written, a moment later, as a tab that merges, so the others take it.
+        await waitFor(() => expect((storedLibrary() as ProjectLibrary & { tabs?: object }).tabs).toBeTruthy())
       })
 
       it('answers no save with one of its own while other tabs go on typing, and leaves an account’s projects in the list', async () => {
@@ -1114,6 +1116,48 @@ describe('App language guide practice projects', () => {
       expect(contents()).toEqual(['# typed here', '# typed there'])
     })
 
+    it('keeps the letters of two tabs that close at once, one on top of the other', async () => {
+      const own = inCloud('11', 1, 'Loops', '# loops')
+      localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [own], confirmed: { 11: fingerprint(own) } }))
+      getProjects.mockResolvedValue({ data: [own], error: null })
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+      become(1)
+      render(<App />)
+      await act(async () => {})
+      const other = createAccountLibrary(1)
+      await act(async () => {
+        editorHarness.onChange?.('# typed her')
+        editorHarness.onChange?.('# typed here')
+        other.save({ activeProjectId: '11', projects: [{ ...withText(own, '# typed there'), updatedAt: new Date().toISOString() }] }, false)
+        // A browser runs what a handler has queued before it tells the page that it is hidden.
+        window.dispatchEvent(new Event('pagehide'))
+        await Promise.resolve()
+        vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+        document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+        const contents = readList(1)!.projects.map(({ files }) => files[0].content)
+        expect(contents.sort()).toEqual(['# typed here', '# typed there'])
+      })
+      expect(readList(1)!.projects.map(({ files }) => files[0].content).sort()).toEqual(['# typed here', '# typed there'])
+    })
+
+    it('leaves a letter typed in the same moment as the sign-out with the account', async () => {
+      const own = inCloud('11', 1, 'Loops', '# loops')
+      getProjects.mockResolvedValue({ data: [own], error: null })
+      become(1)
+      const open = render(<App />)
+      await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe('Loops'))
+      act(() => {
+        editorHarness.onChange?.('# typed her')
+        editorHarness.onChange?.('# typed here')
+        become(null)
+        open.rerender(<App />)
+      })
+      await act(async () => {})
+      expect(readList(1)!.projects.map(({ files }) => files[0].content)).toContain('# typed here')
+      expect(localStorage.getItem(STORAGE_KEY) ?? '').not.toContain('typed')
+      expect(everywhere()).not.toContain('typed here')
+    })
+
     it('hands a project that another tab made meanwhile to nobody, when it learns that someone else is here', async () => {
       const theirs = inCloud('11', 1, 'Private loops')
       localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: fingerprint(theirs) } }))
@@ -1184,6 +1228,27 @@ describe('App language guide practice projects', () => {
       expect(guestList()).toEqual(expect.arrayContaining(titles))
       expect(everywhere()).not.toContain('Private loops')
       expect(localStorage.getItem(`${STORAGE_KEY}:1`) ?? '').not.toContain('Lesson one')
+    })
+
+    it('leaves nothing of a visitor with the student whose list showed, when a letter comes in the same moment as the answer', async () => {
+      const theirs = inCloud('11', 1, 'Private loops')
+      localStorage.setItem(`${STORAGE_KEY}:1`, JSON.stringify({ activeProjectId: '11', projects: [theirs], confirmed: { 11: fingerprint(theirs) } }))
+      rememberLastAccount({ id: 1, person: 'person_1' })
+      authHarness.value = { ...student(1), isSignedIn: false, isLoading: true, user: null, account: { id: 1, person: 'person_1' } }
+      window.history.replaceState(null, '', `/#project=${encodeProjectForShare(createProject('python', 'Lesson one'))}`)
+      const open = render(<App />)
+      await act(async () => {})
+      await act(async () => editorHarness.onChange?.('# visitor'))
+      act(() => {
+        editorHarness.onChange?.('# visitor a')
+        editorHarness.onChange?.('# visitor ab')
+        noteDeparture({ left: 1, signedIn: null, mistaken: true })
+        authHarness.value = { ...student(1), isSignedIn: false, user: null, account: null }
+        open.rerender(<App />)
+      })
+      await act(async () => {})
+      expect(localStorage.getItem(STORAGE_KEY)).toContain('# visitor')
+      expect(localStorage.getItem(`${STORAGE_KEY}:1`) ?? '').not.toContain('visitor')
     })
   })
 
@@ -1366,13 +1431,32 @@ describe('App language guide practice projects', () => {
         await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
         await act(async () => editorHarness.onChange!('abc'))
         let kept = { content: '', unsent: false }
+        const saves: Array<{ drawn: string; stored: string; at: string }> = []
+        const setItem = Storage.prototype.setItem
         act(() => {
           deleteTwice()
+          const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+            const stored = key.startsWith(STORAGE_KEY) && (JSON.parse(value) as ProjectLibrary).projects.find(({ id }) => id === '42')
+            if (stored) saves.push({ drawn: editor().value, stored: stored.files[0].content, at: stored.updatedAt })
+            setItem.call(this, key, value)
+          })
+          // A browser may draw the page between two handlers, so the first one has to store it.
+          let storedAtOnce = false
+          window.addEventListener('pagehide', () => { storedAtOnce = saves.at(-1)?.stored === 'a' }, { capture: true, once: true })
           leave()
+          if (name.startsWith('the page closes')) expect(storedAtOnce).toBe(true)
           // Read before any timer can run, as when the page is gone.
           const project = storedLibrary().projects.find(({ id }) => id === '42')!
           kept = { content: project.files[0].content, unsent: createAccountLibrary(7).isUnsent(project) }
+          // A page that stays in memory is drawn a moment later.
+          vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+          document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))
+          storage.mockRestore()
         })
+        // A browser gives a closing page about half a second. On a slow computer, drawing it takes longer.
+        if (name.startsWith('the page closes')) expect(saves[0]).toMatchObject({ drawn: 'abc', stored: 'a' })
+        // One edit has one time, however often it is stored.
+        expect(new Set(saves.filter(({ stored }) => stored === 'a').map(({ at }) => at)).size).toBe(1)
         expect(kept.content).toBe('a')
         expect(kept.unsent).toBe(true)
         if (name.startsWith('the page closes')) {
@@ -1380,6 +1464,38 @@ describe('App language guide practice projects', () => {
         }
       })
     }
+
+    it('keeps letters typed between a drawing and the save that follows it, when the page closes then', async () => {
+      const save = await renderUntilFirstSave()
+      const textIn = (raw: string | null) => (JSON.parse(raw ?? '{"projects":[]}') as ProjectLibrary).projects.find(({ id }) => id === '42')?.files[0].content
+      let typed = false
+      let kept: string | undefined
+      const setItem = Storage.prototype.setItem
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+        setItem.call(this, key, value)
+        if (!key.startsWith(STORAGE_KEY) || !typed || kept !== undefined || textIn(value) === undefined) return
+        kept = ''
+        editorHarness.onChange!('ab')
+        window.dispatchEvent(new Event('pagehide'))
+        kept = textIn(localStorage.getItem(key))
+      })
+      // As in a browser: what follows a drawing comes in a later task.
+      const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+      environment.IS_REACT_ACT_ENVIRONMENT = false
+      try {
+        editorHarness.onDrawn = () => queueMicrotask(() => {
+          if (typed) return
+          typed = true
+          editorHarness.onChange!('a')
+        })
+        save.answer()
+        await vi.waitFor(() => expect(kept).toBeTruthy())
+      } finally {
+        editorHarness.onDrawn = undefined
+        environment.IS_REACT_ACT_ENVIRONMENT = true
+      }
+      expect(kept).toBe('ab')
+    })
 
     it('drops a waiting edit when a checkpoint restores the text the app already had', async () => {
       const user = userEvent.setup()

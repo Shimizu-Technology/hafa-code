@@ -110,6 +110,16 @@ describe('two tabs of one account, online', () => {
     a.leave(typed)
     expect(texts(readList(FIRST))).toEqual(['typed in a'])
   })
+
+  test('an old copy in the browser’s list does not take the place of text that was typed since', () => {
+    const [a, b] = [createAccountLibrary(FIRST), createAccountLibrary(FIRST)]
+    a.save(list(type(one, 'typed in a')), true)
+    b.save(list(type(one, 'typed in b')), true)
+    // An older version of the site, still open in another tab, saves its whole list again.
+    localStorage.setItem(PROJECT_LIBRARY_STORAGE_KEY, JSON.stringify(list(one)))
+    a.leave(list(type(one, 'typed in a')))
+    expect(texts(readList(FIRST))).toEqual(['typed in a', 'typed in b'])
+  })
 })
 
 describe('two tabs of one account, one of them gone', () => {
