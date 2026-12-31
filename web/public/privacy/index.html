@@ -59,11 +59,11 @@
       </ul>
       <p>Your code leaves your browser when you choose to send it:</p>
       <ul>
-        <li><strong>Share</strong> puts a copy of the project on our server. Anyone with the link can open that copy for 30 days. If our server can’t be reached, you can make an offline link instead. The whole project is inside that link, and it never expires.</li>
-        <li><strong>Get a hint</strong> opens your lesson on Code School of Guam’s Learn site, with your code and what it last printed.</li>
+        <li><strong>Share</strong> puts a copy of the project on our server. Anyone with the link can open that copy for 30 days. If our server can’t be reached, you can make an offline link instead. The whole project is inside that link, with your name if you are signed in. It never expires, and we can’t turn it off.</li>
+        <li><strong>Get a hint</strong> opens your lesson on Code School of Guam’s Learn site, with your code and what it last printed, errors too.</li>
       </ul>
-      <!-- TO CONFIRM before release: the nightly clean-up runs. -->
-      <p>When you make a shared link, we also note your internet address for a day or two, so that nobody can make too many.</p>
+      <!-- True once #115 is live: api/app/services/expired_data.rb. -->
+      <p>When you make a shared link, we also note your internet address, so that nobody can make too many. A day later it goes, the next time anyone signs in or shares a link.</p>
 
       <h2>With an account</h2>
       <p>We keep:</p>
@@ -72,17 +72,19 @@
         <li>your projects and the checkpoints you save</li>
         <li>the classes you are in, and feedback on your projects</li>
       </ul>
-      <p>We never get your password. Clerk, the company that handles sign-in for us, takes care of it.</p>
-      <p>Your browser keeps a copy of your projects as well. When you sign out, it removes the ones that are saved to your account. Work that hasn’t been saved there yet stays in the browser until you sign in again.</p>
-      <p>A project marked Private can be seen by you and by the people who run Hafa Code, who may look at it to fix a problem. Other people can open a project of yours only if you mark it Unlisted or Public, or share it.</p>
+      <p>If you use a password, we never get it. Clerk, the company that handles sign-in for us, takes care of it.</p>
+      <p>Your browser keeps a copy of your projects as well. When you sign out, it removes the ones that are saved to your account. Work that hasn’t been saved there yet stays in the browser until you sign in again. On a shared computer, always sign out.</p>
+      <p>A few things are only ever in the browser, and stay when you sign out: Rust Lab projects, practice progress, a program you typed on the front page, and checkpoints made while our server couldn’t be reached. To remove them, clear this website’s data in your browser’s settings.</p>
+      <p>Outside a class, a project marked Private can be seen by you and by the people who run Hafa Code, who may look at it to fix a problem. Anyone with an account can open a project you mark Unlisted or Public, and sees your name on it. Unlisted only keeps it out of lists.</p>
 
       <h2>In a class</h2>
       <ul>
-        <li>Your teachers in a class can see and download every project you make in it, and leave feedback. That includes projects marked Teacher only.</li>
-        <li>Your classmates can see a class project only if you mark it Class. They then see your name on it, and can make their own copy.</li>
+        <li>Your teachers in a class can see and download every project you make in it, and leave feedback. That includes projects marked Teacher only. They can’t see your Personal projects marked Private.</li>
+        <li>Your classmates can see a class project only if you mark it Class. They then see your name on it, and can make their own copy. They don’t see your teachers’ feedback.</li>
+        <li>If you gave no name, the first part of your email address is shown instead.</li>
         <li>Your teachers can see your name and email address in the class list.</li>
-        <li>To invite you, a teacher gives us your email address, and we send you an email with a link.</li>
-        <li>We keep a log for each class: who made or deleted a project or left feedback, and when. It has no code in it.</li>
+        <li>To invite you, a teacher gives us your email address. You get a link, from us by email or from your teacher.</li>
+        <li>We keep a log of changes: who made, copied or deleted a project, changed who can see it, left feedback or changed the class, and when. It has no code in it. The owner of a class can read the log of that class. We keep the same log for projects outside a class.</li>
       </ul>
 
       <h2>Companies that help us</h2>
@@ -91,10 +93,10 @@
         <div><dt>Netlify</dt><dd>Sends you the website.</dd></div>
         <div><dt>Render</dt><dd>Runs our server, for accounts, classes and shared links.</dd></div>
         <div><dt>Neon</dt><dd>Stores our database, in Singapore.</dd></div>
-        <div><dt>Clerk</dt><dd>Handles sign-in. It has your name, your email address and your password.</dd></div>
+        <div><dt>Clerk</dt><dd>Handles sign-in. It has your name and email address, your picture if you have one, and your password if you use one. It uses cookies to keep you signed in.</dd></div>
         <div><dt>Cloudflare</dt><dd>Checks for Clerk that a person, not a program, is signing up.</dd></div>
         <div><dt>Google</dt><dd>Only if you choose to sign in with Google. It gives Clerk your name, email address and picture.</dd></div>
-        <div><dt>Resend</dt><dd>Sends class invitations by email.</dd></div>
+        <div><dt>Resend</dt><dd>Sends class invitations that go by email, and keeps a record of them.</dd></div>
         <div><dt>Leaning Technologies</dt><dd>Your browser downloads part of Java from them when you run Java. We don’t send them your code.</dd></div>
         <div><dt>PostHog</dt><dd>Counts visits for us, in the United States. More below.</dd></div>
       </dl>
@@ -103,24 +105,24 @@
 
       <h2>How we count visits</h2>
       <!-- Recordings: this paragraph must match RECORD_SESSIONS in web/src/lib/analytics.ts. -->
-      <p>PostHog tells us which pages are opened, where people tap, and what kind of device and browser they use. It also makes recordings of how pages are used. In a recording, every word on the page is replaced with stars, so we can’t read your name, your code or anything else you type.</p>
-      <p>PostHog keeps a random number in your browser to recognize it next time. We don’t connect that number to your account.</p>
+      <p>PostHog tells us which pages are opened, what kind of button or link is tapped, and what device and browser people use. It also makes recordings of how pages are used. In a recording, every word on the page is replaced with stars, so we can’t read your name, your code or anything else you type.</p>
+      <p>PostHog keeps a random number in your browser, in a cookie too, to recognize the browser next time. We don’t connect that number to your account.</p>
 
       <h2>Deleting your work</h2>
       <ul>
-        <li><strong>One project:</strong> choose Delete in the project’s menu. That deletes it from this browser, and from our server if you are signed in.</li>
-        <li><strong>Your account:</strong> write to <a href="mailto:support@shimizu-technology.com">support@shimizu-technology.com</a> from the email address you sign in with. We delete your account, your projects with their checkpoints and feedback, and your class memberships, and write back when it’s done. Deleting your sign-in yourself, in the account window, doesn’t delete your projects, so please write to us as well.</li>
+        <li><strong>One project:</strong> choose Delete in the project’s menu. That deletes it from this browser, and from our server if you are signed in. The page tells you if our server couldn’t do it. A project in an archived class can’t be deleted there, so write to us.</li>
+        <li><strong>Your account:</strong> write to <a href="mailto:support@shimizu-technology.com">support@shimizu-technology.com</a> from the email address you sign in with. We delete your account, your projects with their checkpoints and feedback, and your class memberships, and write back when it’s done. If you teach a class, we first agree with you what happens to the class and to your feedback. Deleting your sign-in yourself, in the account window, doesn’t delete your projects, so please write to us as well.</li>
       </ul>
       <p>Some things take longer, or stay:</p>
       <ul>
-        <li>A copy that someone else made of your project belongs to them and stays.</li>
-        <li>A shared link stops working after 30 days. Send us the link if you want it gone sooner.</li>
+        <li>A copy that someone else made of your project belongs to them and stays. So does a file that a teacher downloaded.</li>
+        <li>A shared link stops working after 30 days. Send us the link if you want it gone sooner. We can’t turn off an offline link.</li>
         <!-- TO CONFIRM before release: the database plan's history window. -->
         <li>Our database keeps its own history, so that we can undo a mistake. It can hold deleted work for up to 30 days.</li>
         <!-- TO CONFIRM before release: the server plan's log time. -->
-        <li>Our server’s log lists each request for up to 30 days, with the internet address it came from. Your code, your name and your email address are left out.</li>
-        <li>The class log still says that something happened, but no longer who did it.</li>
-        <li>Other browsers you used keep what is saved in them until you delete it there.</li>
+        <li>Our server’s log lists each request for up to 30 days, with the internet address it came from, and the code of a shared link or an invitation when one is opened. Your projects, your name and your email address are left out. <!-- TO CONFIRM: 30 days after #113 goes live. Take this sentence out after that date. -->Until [DATE], older lines may still hold code that was saved.</li>
+        <li>The log of changes still says what happened. If you delete one project, your name stays in it. If we delete your account, your name goes.</li>
+        <li>Every browser you used keeps what is saved in it until you clear this website’s data there.</li>
       </ul>
 
       <h2>Questions</h2>
