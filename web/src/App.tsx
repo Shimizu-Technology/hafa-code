@@ -1757,11 +1757,11 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
     if (normalized !== project.title) renameProject(normalized)
   }
 
-  const updateActiveFile = (content: string, basedOn: string, leaving = false) => {
+  const updateActiveFile = (content: string, basedOn: string) => {
     if (!canEditProject) return
     if (restoreRef.current.projectId === project.id && restoreRef.current.count !== textRevision) return
     const updatedAt = new Date().toISOString()
-    const typed = (current: ProjectLibrary) => {
+    setLibrary((current) => {
       const has = (id: string | undefined) => current.projects.some((candidate) => candidate.id === id)
       const conflictCopyId = refusedVersionsRef.current.get(versionKey(project))
       const projectId = has(conflictCopyId) ? conflictCopyId : has(project.id) ? project.id : replacedProjectIdsRef.current.get(project.id)
@@ -1782,9 +1782,7 @@ function Workspace({ account }: { account: WorkspaceAccount | null }) {
             }
           : candidate),
       }
-    }
-    if (leaving) saveLibrary(typed(libraryRef.current))
-    else setLibrary(typed)
+    })
   }
 
   const updateCurrentProject = (updater: (currentProject: SavedProject) => SavedProject) => {

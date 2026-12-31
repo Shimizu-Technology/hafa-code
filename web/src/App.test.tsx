@@ -1366,22 +1366,13 @@ describe('App language guide practice projects', () => {
         await waitFor(() => expect(storedLibrary().activeProjectId).toBe('42'))
         await act(async () => editorHarness.onChange!('abc'))
         let kept = { content: '', unsent: false }
-        const saves: Array<{ drawn: string; stored: string }> = []
-        const setItem = Storage.prototype.setItem
         act(() => {
           deleteTwice()
-          const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
-            if (key.startsWith(STORAGE_KEY)) saves.push({ drawn: editor().value, stored: (JSON.parse(value) as ProjectLibrary).projects.find(({ id }) => id === '42')!.files[0].content })
-            setItem.call(this, key, value)
-          })
           leave()
           // Read before any timer can run, as when the page is gone.
           const project = storedLibrary().projects.find(({ id }) => id === '42')!
           kept = { content: project.files[0].content, unsent: createAccountLibrary(7).isUnsent(project) }
-          storage.mockRestore()
         })
-        // A browser gives a closing page about half a second. On a slow computer, drawing it takes longer.
-        if (name.startsWith('the page closes')) expect(saves[0]).toEqual({ drawn: 'abc', stored: 'a' })
         expect(kept.content).toBe('a')
         expect(kept.unsent).toBe(true)
         if (name.startsWith('the page closes')) {
