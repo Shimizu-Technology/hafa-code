@@ -27,7 +27,7 @@
       p { margin-block: 0 14px; }
       ul { margin: 0 0 14px; padding-left: 1.25rem; }
       li { margin-bottom: 8px; }
-      a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 0.25em; }
+      a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 0.25em; overflow-wrap: anywhere; }
       :focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
       header :focus-visible, footer :focus-visible { outline-color: #ffd166; }
       dl { margin: 0 0 14px; border-top: 1px solid var(--line); }
@@ -59,7 +59,7 @@
       </ul>
       <p>Your code leaves your browser when you choose to send it:</p>
       <ul>
-        <li><strong>Share</strong> puts a copy of the project on our server. Anyone with the link can open that copy for 30 days. If our server can’t be reached, you can make an offline link instead. The whole project is inside that link, but not your name. It never expires, and we can’t turn it off. <!-- The day the offline link change went live. -->Offline links made before January 2, 2027 by someone who was signed in also hold that person’s name.</li>
+        <li><strong>Share</strong> puts a copy of the project on our server. Anyone with the link can open that copy for 30 days. If sharing online doesn’t work, you can make an offline link instead. The whole project is inside that link, but not your name. It never expires, and we can’t turn it off. <!-- The day the offline link change went live. -->Offline links made before January 2, 2027 by someone who was signed in also hold that person’s name.</li>
         <li><strong>Get a hint</strong> opens your lesson on Code School of Guam’s Learn site, with your code and what it last printed, errors too.</li>
       </ul>
       <!-- True since #119: project_shares_controller.rb (share_limit_key), trusted_proxies.rb, expired_data.rb. -->
@@ -74,7 +74,7 @@
       </ul>
       <p>If you use a password, we never get it. Clerk, the company that handles sign-in for us, takes care of it.</p>
       <p>Your browser keeps a copy of your projects as well. When you sign out, it removes the ones that are saved to your account. Work that hasn’t been saved there yet stays in the browser until you sign in again. On a shared computer, always sign out.</p>
-      <p>A few things are only ever in the browser, and stay when you sign out: Rust Lab projects, practice progress, a program you typed on the front page, and checkpoints made while our server couldn’t be reached. To remove them, clear this website’s data in your browser’s settings.</p>
+      <p>A few things are only ever in the browser, and stay when you sign out: Rust Lab projects, practice progress, links back to your Learn lessons, a program you typed on the front page, and some checkpoints. Those are the ones made while our server couldn’t be reached, or before a new project was first saved to your account. To remove all of this, clear this website’s data in your browser’s settings.</p>
       <p>Outside a class, a project marked Private can be seen by you and by the people who run Hafa Code, who may look at it to fix a problem. Anyone with an account can open a project you mark Unlisted or Public, and sees your name on it. Unlisted only keeps it out of lists.</p>
 
       <h2>In a class</h2>
