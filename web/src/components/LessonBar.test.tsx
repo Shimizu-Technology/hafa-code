@@ -67,7 +67,7 @@ describe('Get a hint in the lesson bar', () => {
     const handoff = 'https://learn.codeschoolofguam.com/hint-handoff?lesson=42&block=9#handoff=z.abc'
     const cleaned = sanitizeAnalyticsEvent({
       uuid: '1',
-      event: '$snapshot',
+      event: '$autocapture',
       properties: {
         $el_text: handoff,
         $elements: [{ attr__href: handoff, $el_text: 'Get a hint' }],

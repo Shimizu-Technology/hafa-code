@@ -631,6 +631,7 @@ export function RustLab() {
           <a href="https://github.com/oligamiq/rubrc" target="_blank" rel="noreferrer noopener">rubrc</a> projects.
           Edition 2021, standard library only; no crates. See the{' '}
           <a href="https://github.com/Shimizu-Technology/hafa-code/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noreferrer noopener">licenses</a>.
+          {' '}<a href="/privacy/" target="_blank" rel="noreferrer">Privacy</a>
         </span>
       </footer>
 

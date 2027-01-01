@@ -38,14 +38,14 @@ describe('Håfa Code analytics', () => {
     expect(sent?.properties).toEqual(Object.fromEntries(paths.map((key) => [key, '/invitations/[REDACTED]'])))
   })
 
-  it('sanitizes top-level URL properties, nested replay metadata, and network requests', async () => {
+  it('cleans addresses at the top of an event and deep inside it, and in network requests', async () => {
     const { maskReplayNetworkRequest, sanitizeAnalyticsEvent } = await import('./analytics.ts')
 
     expect(sanitizeAnalyticsEvent(null)).toBeNull()
 
     const sanitized = sanitizeAnalyticsEvent({
       uuid: '1',
-      event: '$snapshot',
+      event: '$pageview',
       properties: {
         $current_url: 'https://code.shimizu-technology.com/?email=learner@example.test#invite=tok',
         $referrer: 'https://code.shimizu-technology.com/?token=secret',
@@ -81,11 +81,11 @@ describe('Håfa Code analytics', () => {
     })
   })
 
-  it('sends page views, clicks and recordings, and drops every other event', async () => {
+  it('sends page views and clicks, and drops recordings and every other event', async () => {
     const { sanitizeAnalyticsEvent } = await import('./analytics.ts')
     const kept = (event: string) => sanitizeAnalyticsEvent({ uuid: '1', event, properties: {} }) !== null
-    expect(['$pageview', '$pageleave', '$autocapture', '$snapshot'].map(kept)).toEqual([true, true, true, true])
-    expect(['$web_vitals', '$$heatmap', '$dead_click', '$rageclick', '$exception', 'survey shown', 'anything new'].some(kept)).toBe(false)
+    expect(['$pageview', '$pageleave', '$autocapture'].map(kept)).toEqual([true, true, true])
+    expect(['$snapshot', '$web_vitals', '$$heatmap', '$dead_click', '$rageclick', '$exception', 'survey shown', 'anything new'].some(kept)).toBe(false)
   })
 
   it('redacts hand-off addresses in captured events and keeps Dates and other non-plain objects as they are', async () => {
@@ -124,7 +124,8 @@ describe('Håfa Code analytics', () => {
     expect(initMock).toHaveBeenCalledWith(
       'phc_valid_key',
       expect.objectContaining({
-        disable_session_recording: false,
+        disable_session_recording: true,
+        advanced_disable_flags: true,
         session_recording: expect.objectContaining({
           maskAllInputs: true,
           maskTextSelector: REPLAY_MASK_TEXT_SELECTOR,

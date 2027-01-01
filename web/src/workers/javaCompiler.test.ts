@@ -139,6 +139,7 @@ it('is left alone by the service worker, like the license pages', () => {
   expect(handled('/', 'navigate')).toBe(true)
   expect(handled('/assets/tools-abc.jar')).toBe(false)
   expect(handled('/licenses/java/', 'navigate')).toBe(false)
+  expect(handled('/privacy/', 'navigate')).toBe(false)
 })
 
 it('tells the learner in plain words, the same way wherever Java fails to start', () => {

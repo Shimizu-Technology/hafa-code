@@ -37,15 +37,16 @@ const EVERYTHING_ON = {
 const ALLOWED_EVENTS = ['$autocapture', '$pageleave', '$pageview', '$snapshot']
 
 /** Turns analytics on for this page and keeps all it asks for and would have sent. Nothing leaves the computer. */
-async function collectAnalytics(page: Page, recordings = true) {
+async function collectAnalytics(page: Page, recordings: 'as released' | 'on' = 'on') {
   const sent: unknown[] = []
   await page.route('**/src/lib/analytics.ts*', async (route) => {
     const response = await route.fetch()
     const code = await response.text()
     const withKey = code.replace('import.meta.env = {', 'import.meta.env = {"VITE_PUBLIC_POSTHOG_KEY":"phc_e2e","VITE_ENABLE_ANALYTICS_IN_DEV":"true",')
     expect(withKey).not.toBe(code)
-    const body = recordings ? withKey : withKey.replace('RECORD_SESSIONS = true', 'RECORD_SESSIONS = false')
-    expect(body).toContain(`RECORD_SESSIONS = ${recordings}`)
+    // Recordings are off on the site. Most tests here switch them on, so that they stay safe to switch on.
+    const body = recordings === 'on' ? withKey.replace('RECORD_SESSIONS = false', 'RECORD_SESSIONS = true') : withKey
+    expect(body).toContain(`RECORD_SESSIONS = ${recordings === 'on'}`)
     await route.fulfill({ response, body })
   })
   await page.route('https://*.posthog.com/**', async (route) => {
@@ -171,10 +172,30 @@ test('the codes in invitation, share and project links stay out of analytics', a
   await expectNoneSent(page, sent, ['private-code'])
 })
 
-test('with recordings off, only page views and clicks are sent, and no settings are fetched', async ({ page }) => {
-  const sent = await collectAnalytics(page, false)
+test('no recording starts: only page views and clicks are sent, and no settings are fetched', async ({ page }) => {
+  const sent = await collectAnalytics(page, 'as released')
   await openPage(page, sent, '/?e2e_user=teacher#invite=private-code')
   await page.getByRole('button', { name: 'Workspace and display settings' }).click()
   await expect.poll(() => JSON.stringify(sent).includes('"$autocapture"'), { timeout: 20_000 }).toBe(true)
   expectOnlyAllowed(sent, ['private-code', 'e2e_user', 'settings'], /^\/(e|i\/v0\/e)\/$/, ['$autocapture', '$pageleave', '$pageview'])
+})
+
+test('a browser that was recorded before is not recorded again', async ({ page }) => {
+  test.slow()
+  // The library keeps PostHog's "record this site" answer in the browser, and could act on it without asking again.
+  const before = await collectAnalytics(page)
+  await openPage(page, before, '/')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect.poll(() => JSON.stringify(before).includes('$snapshot'), { timeout: 20_000 }).toBe(true)
+  expect(await page.evaluate(() => Object.values(localStorage).some((value) => value.includes('$session_recording')))).toBe(true)
+  // This page has no analytics, so the first visit is over and all of it is in `before`.
+  await page.goto('/privacy/index.html')
+  await expect(page.getByRole('heading', { name: 'How we count visits' })).toBeVisible()
+
+  const sent = await collectAnalytics(page, 'as released')
+  await openPage(page, sent, '/')
+  await page.getByLabel('Your first program').fill('sail("west", 2)')
+  await page.getByRole('button', { name: 'Open editor' }).click()
+  await expect.poll(() => JSON.stringify(sent).includes('"$autocapture"'), { timeout: 20_000 }).toBe(true)
+  expectOnlyAllowed(sent, ['sail('], /^\/(e|i\/v0\/e)\/$/, ['$autocapture', '$pageleave', '$pageview'])
 })
