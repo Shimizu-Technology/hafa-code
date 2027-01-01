@@ -109,13 +109,13 @@ export function LanguageGuideContent({ kind, onOpenPractice, onTryExample, initi
                       {copyFeedback?.topicId === selectedTopic.id && copyFeedback.status === 'copied'
                         ? 'Copied'
                         : copyFeedback?.topicId === selectedTopic.id && copyFeedback.status === 'failed'
-                          ? 'Copy failed'
+                          ? 'Copy again'
                           : 'Copy'}
                     </button>
                   </div>
                   <pre><code><TintedCode source={selectedTopic.code} language={projectKindDefinition(kind).defaultFileLanguage} /></code></pre>
                   {copyFeedback?.topicId === selectedTopic.id && copyFeedback.status === 'failed' && (
-                    <p className="guide-copy-error" role="status">Copy was blocked. Select the code and copy it manually.</p>
+                    <p className="guide-copy-error" role="status">The code may not have been copied. Paste to check, or select it and copy it yourself.</p>
                   )}
                 </section>
 

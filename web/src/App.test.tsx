@@ -1779,6 +1779,34 @@ describe('App language guide practice projects', () => {
         expect(screen.getByLabelText<HTMLInputElement>('Project name').value).toBe(title === 'Loops Copy' ? title : 'Loops')
       }, 15_000)
 
+      it.each([
+        ['stays quiet: its text is in the account, as the copy', false, 404, 1, /^Project duplicated/],
+        ['still says so when only a classmate has the same text', false, 404, 2, /^Cloud save failed: Gone/],
+        ['still says so when more was typed in it', true, 404, 1, /^Cloud save failed: Gone/],
+        ['still says so when the server is in trouble', false, 500, 1, /^Cloud save failed: Gone/],
+      ] as const)('a late save of an original that has gone %s', async (_name, typeMore, status, owner, says) => {
+        const { user, answer, type, server } = await openLoops()
+        const nothing = { data: null, conflictProject: null }
+        const gone = { ...nothing, error: 'Gone', status: 404, code: null }
+        vi.spyOn(api, 'duplicateProject').mockResolvedValue({ ...nothing, error: "No answer came back, so we can't tell if this went through", status: 0, code: 'no_answer' })
+        await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Duplicate' }))
+        await user.click(screen.getByRole('button', { name: 'Duplicate here' }))
+        await answer('save')
+        await screen.findByText(/^No answer came back/)
+        getProjects.mockResolvedValue({ data: [{ ...server(), id: '13', title: 'Loops Copy', lockVersion: 0, owner: { id: owner, fullName: 'Student' } }], error: null })
+        const save = vi.mocked(api.updateProject).mockResolvedValue(gone)
+        await user.click(screen.getByRole('button', { name: 'Duplicate here' }))
+        await screen.findByText(/^Project duplicated/)
+        save.mockClear().mockResolvedValue({ ...gone, status })
+        if (typeMore) {
+          await user.click(within(document.querySelector<HTMLElement>('.sidebar-content')!).getByRole('button', { name: /^Loops(?! Copy)/ }))
+          await type('# more')
+        }
+        await waitFor(() => expect(save).toHaveBeenCalled(), { timeout: 3_000 })
+        await act(async () => {})
+        expect(document.querySelector('.toast')?.textContent).toMatch(says)
+      }, 15_000)
+
       it('sends a letter that arrives just as the project is archived', async () => {
         const { user, answer, server } = await openLoops()
         await archive(user)
@@ -2990,6 +3018,38 @@ describe('App language guide practice projects', () => {
       expect(storedLibrary().projects.map(({ title }) => title)).not.toContain('Period 1 Ruby Playground')
     })
 
+    it('ignores an older answer for the same classroom', async () => {
+      const user = userEvent.setup()
+      const answers: Array<(title: string) => void> = []
+      vi.spyOn(api, 'getProjects').mockImplementation((id) => id
+        ? new Promise((resolve) => { answers.push((title) => resolve({ data: [saved('42', title, '20')], error: null })) })
+        : Promise.resolve({ data: [], error: null }))
+      render(<App />)
+      const workspace = within(await openSettings(user)).getByLabelText('Switch workspace')
+      for (const id of ['20', 'personal', '20']) await user.selectOptions(workspace, id)
+      await waitFor(() => expect(answers).toHaveLength(2))
+      const sidebar = () => document.querySelector('.sidebar-content')?.textContent
+      await act(async () => answers[0]('Class loops, older'))
+      expect(sidebar()).not.toContain('older')
+      await act(async () => answers[1]('Class loops, newer'))
+      expect(sidebar()).toContain('Class loops, newer')
+    })
+
+    it('keeps what one restore added when another follows at once', async () => {
+      const user = userEvent.setup()
+      vi.spyOn(api, 'getProjects').mockResolvedValue({ data: [], error: null })
+      render(<App />)
+      await openSettings(user)
+      await user.click(within(await openProjectMenu(user)).getByRole('button', { name: 'Workspace backup' }))
+      const file = (title: string) => {
+        const project = createProject('python', title)
+        return { text: async () => JSON.stringify({ format: 'hafa-code-workspace', version: 1, data: { library: { activeProjectId: project.id, projects: [project] } } }) }
+      }
+      const input = document.querySelector('.workspace-transfer-sheet input[type="file"]')!
+      await act(async () => { for (const title of ['Loops', 'Lists']) fireEvent.change(input, { target: { files: [file(title)] } }) })
+      expect(storedLibrary().projects.map(({ title }) => title)).toEqual(expect.arrayContaining(['Loops', 'Lists']))
+    })
+
     it('opens a project of the open workspace after a restore, not one of a classroom', async () => {
       const user = userEvent.setup()
       vi.spyOn(api, 'getProjects').mockResolvedValue({ data: [], error: null })
@@ -3177,6 +3237,43 @@ describe('App language guide practice projects', () => {
       expect(within(other).getByLabelText('Student emails')).toHaveProperty('value', '')
       expect(within(other).getByRole('button', { name: 'Send invite' })).toHaveProperty('disabled', false)
       expect(copied).not.toHaveBeenCalled()
+    })
+
+    it.each(['one', 'several', 'resend', 'revoke'] as const)('names the class when a late answer (%s) says that it failed', async (kind) => {
+      const user = userEvent.setup()
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      let answer!: () => void
+      const failed = () => new Promise<{ data: null; error: string; status: number }>((resolve) => { answer = () => resolve({ data: null, error: 'Server error', status: 500 }) })
+      vi.spyOn(api, 'createOrgInvitation').mockImplementation(failed)
+      vi.spyOn(api, 'createOrgInvitations').mockImplementation(failed)
+      vi.spyOn(api, 'resendOrgInvitation').mockImplementation(failed)
+      vi.spyOn(api, 'deleteOrgInvitation').mockImplementation(failed)
+      const says = { one: 'create invitation', several: 'create invitations', resend: 'resend invitation', revoke: 'revoke invitation' }[kind]
+      const ask = async (panel: HTMLElement) => {
+        if (kind === 'resend' || kind === 'revoke') return user.click(within(panel).getByRole('button', { name: kind === 'resend' ? 'Resend to student1@example.test' : 'Revoke invitation for student1@example.test' }))
+        await user.clear(within(panel).getByLabelText('Student emails'))
+        await user.paste(kind === 'one' ? 'student2@example.test' : 'student2@example.test student3@example.test')
+        await user.click(within(panel).getByRole('button', { name: /^Send invites?$/ }))
+      }
+      const panel = await openInvitations(user, true)
+      await ask(panel)
+      await act(async () => answer())
+      expect(await screen.findByText(`Could not ${says}: Server error`)).toBeTruthy()
+
+      await ask(panel)
+      await openClass(user, '30')
+      await act(async () => answer())
+      expect(await screen.findByText(`Could not ${says} for Period 1: Server error`)).toBeTruthy()
+    })
+
+    it('sends once when two clicks come before the page is drawn again', async () => {
+      const user = userEvent.setup()
+      const panel = await openInvitations(user, true)
+      const create = vi.spyOn(api, 'createOrgInvitation').mockReturnValue(new Promise(() => {}))
+      await user.click(within(panel).getByLabelText('Student emails'))
+      await user.paste('student2@example.test')
+      act(() => { for (let click = 0; click < 2; click += 1) fireEvent.submit(panel.querySelector('form')!) })
+      expect(create).toHaveBeenCalledOnce()
     })
 
     it('keeps a late list out of another class', async () => {
@@ -3372,7 +3469,8 @@ describe('App language guide practice projects', () => {
       window.history.replaceState(null, '', lessonLink(files))
       render(<App />)
       await user.click(screen.getByRole('button', { name: /Copy code for Learn/ }))
-      expect(screen.getByRole('dialog', { name: 'Copy your code' })).toBeTruthy()
+      expect(screen.getByRole('dialog', { name: 'Copy your code' }).textContent).toContain('Your code may not have been copied.')
+      expect(document.querySelector('.toast')?.textContent).toContain('Your code may not have been copied. It’s ready to select and copy.')
       expect((screen.getByRole('textbox', { name: 'Code to copy' }) as HTMLTextAreaElement).value).toBe(combined)
       await user.click(screen.getByRole('button', { name: 'Select all code' }))
       const field = screen.getByRole('textbox', { name: 'Code to copy' }) as HTMLTextAreaElement

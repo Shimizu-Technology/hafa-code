@@ -4,10 +4,12 @@ class ClerkProfiles
   KEEP_FOR = 1.minute
   KEPT = ActiveSupport::Cache::MemoryStore.new(size: 4.megabytes)
   ASKING = Concurrent::Map.new
+  QUESTIONS = Concurrent::AtomicFixnum.new
+  KEEPING = Mutex.new
 
   class << self
     def kept(clerk_id)
-      KEPT.read(key(clerk_id))
+      KEPT.read(key(clerk_id))&.fetch(:profile)
     end
 
     # Asks now, but not twice at once. Requests of a new person (`wait`) share one answer: they need it to go on.
@@ -30,9 +32,8 @@ class ClerkProfiles
 
     # Asks now, whoever else is asking: for an answer that can't be older than the request.
     def ask_alone(clerk_id)
-      fetch(clerk_id).tap do |profile|
-        KEPT.write(key(clerk_id), profile, expires_in: KEEP_FOR) if profile[:email].present?
-      end
+      question = QUESTIONS.increment
+      fetch(clerk_id).tap { |profile| keep(clerk_id, question, profile) if profile.key?(:email) }
     end
 
     def forget
@@ -41,17 +42,29 @@ class ClerkProfiles
 
     private
 
+    # A clear "no" ends what was kept. The question asked last counts, also when an older one is answered after it.
+    def keep(clerk_id, question, profile)
+      KEEPING.synchronize do
+        newest = KEPT.read(key(clerk_id))
+        next if newest && newest[:question] > question
+
+        KEPT.write(key(clerk_id), { question: question, profile: profile[:email].presence && profile }, expires_in: KEEP_FOR)
+      end
+    end
+
     # Another Clerk instance is another set of people.
     def key(clerk_id)
       "#{ENV["CLERK_ISSUER"]} #{clerk_id}"
     end
 
+    # No `email` in it: Clerk didn't answer. A blank one: it says that there is no such person, or no verified address.
     def fetch(clerk_id)
       response = HTTParty.get(
         "https://api.clerk.com/v1/users/#{clerk_id}",
         headers: { "Authorization" => "Bearer #{ENV.fetch('CLERK_SECRET_KEY')}" },
         timeout: 5, open_timeout: 5, read_timeout: 5
       )
+      return { email: nil } if response.code == 404
       return {} unless response.success?
 
       clerk_user = response.parsed_response

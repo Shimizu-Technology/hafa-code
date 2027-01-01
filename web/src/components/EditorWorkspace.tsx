@@ -321,7 +321,7 @@ export function EditorWorkspace({
         <p className="sr-only" aria-live="polite">{copyStatus === 'copied' ? `${activeFile.path} copied to the clipboard.` : ''}</p>
         {copyStatus === 'failed' && (
           <p className="editor-copy-error" role="alert">
-            Your browser didn’t copy the code. Click in the code, press {modifierLabel}+A, then {modifierLabel}+C.
+            The code may not have been copied. Paste to check, or click in the code and press {modifierLabel}+A, then {modifierLabel}+C.
           </p>
         )}
         {entryBlocksRun && <p className="mobile-run-empty-hint" id={mobileEmptyHintId}>{emptyEntryHint(entryFile.path)}</p>}

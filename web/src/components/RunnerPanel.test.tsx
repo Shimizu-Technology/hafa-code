@@ -540,7 +540,7 @@ describe('RunnerPanel', () => {
       expect(document.querySelector('.terminal-full-traceback pre')?.textContent).toContain('_pyodide')
     })
 
-    it('copies the whole output transcript and explains a blocked clipboard', async () => {
+    it('copies the whole output transcript and says what to do when it may not have worked', async () => {
       const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('blocked'))
       Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
       const { worker, run } = startPythonRun()
@@ -552,7 +552,7 @@ describe('RunnerPanel', () => {
       expect(writeText).toHaveBeenCalledWith('Total: 12\n')
       expect(screen.getByRole('button', { name: 'Output copied' })).toBeTruthy()
       await act(async () => { screen.getByRole('button', { name: 'Output copied' }).click() })
-      expect(screen.getByRole('alert').textContent).toContain('Copy was blocked')
+      expect(screen.getByRole('alert').textContent).toBe('The output may not have been copied. Paste to check, or select the output below and copy it yourself.')
     })
 
     it('starts Python in the background and reuses that runtime for the first run', async () => {
