@@ -94,7 +94,7 @@
         <div><dt>Render</dt><dd>Runs our server, for accounts, classes and shared links.</dd></div>
         <div><dt>Neon</dt><dd>Stores our database, in Singapore.</dd></div>
         <div><dt>Clerk</dt><dd>Handles sign-in. It has your name and email address, your picture if you have one, and your password if you use one. It uses cookies to keep you signed in.</dd></div>
-        <div><dt>Cloudflare</dt><dd>Carries requests between your browser and our server. It also checks for Clerk that a person, not a program, is signing up.</dd></div>
+        <div><dt>Cloudflare</dt><dd>Carries requests between your browser and our server. Clerk can also use it to check that a person, not a program, is signing up.</dd></div>
         <div><dt>Google</dt><dd>Only if you choose to sign in with Google. It gives Clerk your name, email address and picture.</dd></div>
         <div><dt>Resend</dt><dd>Sends class invitations that go by email, and keeps a record of them.</dd></div>
         <div><dt>Leaning Technologies</dt><dd>Your browser downloads part of Java from them when you run Java. We don’t send them your code.</dd></div>
@@ -105,7 +105,7 @@
 
       <h2>How we count visits</h2>
       <!-- Recordings: this paragraph must match RECORD_SESSIONS in web/src/lib/analytics.ts. -->
-      <p>PostHog tells us which pages are opened, what kind of button or link is tapped, and what device and browser people use. It also makes recordings of how pages are used. In a recording, every word on the page is replaced with stars, so we can’t read your name, your code or anything else you type.</p>
+      <p>PostHog tells us which pages are opened, what kind of button or link is tapped, and what device and browser people use. It doesn’t get your name, your code or anything you type.</p>
       <p>PostHog keeps a random number in your browser, in a cookie too, to recognize the browser next time. We don’t connect that number to your account.</p>
 
       <h2>Deleting your work</h2>

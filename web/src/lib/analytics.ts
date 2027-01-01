@@ -20,8 +20,11 @@ const NESTED_URL_KEYS = /^(href|url|name)$|pathname$/
 const HINT_HANDOFF_PATTERN = /handoff=|\/hint-handoff/i
 export const REDACTED_HINT_HANDOFF = '[REDACTED]'
 
-/** The one switch for session replay. Page views and clicks are counted either way. */
-const RECORD_SESSIONS = true
+/**
+ * The one switch for session replay. Page views and clicks are counted either way.
+ * public/privacy/index.html says what we send, so change "How we count visits" there first.
+ */
+const RECORD_SESSIONS = false
 /** The only events that are sent. A click says which kind of element it was on, and nothing about it. */
 const SENT_EVENTS = new Set(['$autocapture', '$pageleave', '$pageview', ...(RECORD_SESSIONS ? ['$snapshot'] : [])])
 /**
