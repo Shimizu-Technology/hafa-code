@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import os from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
-import { inspectTarball } from './inspect-pack.mjs'
+import { DEFAULT_ALLOWED_EMAILS, inspectTarball } from './inspect-pack.mjs'
 
 function makeTarball(files, { symlinks = [] } = {}) {
   const workDir = mkdtempSync(path.join(os.tmpdir(), 'hafa-inspect-test-'))
@@ -114,8 +114,11 @@ describe('inspect-pack', () => {
       'package/scripts/helper.mjs',
       'package/dist/index.test.js',
       'package/dist/notes.txt',
+      'package/dist/answers/week1.js',
+      'package/dist/app-config.js',
+      'package/dist/answers/week1.d.ts',
     ]) {
-      const fixture = makeTarball(validPackageFiles({ [strayPath]: 'stray\n' }))
+      const fixture = makeTarball(validPackageFiles({ [strayPath]: 'export const stray = 1;\n' }))
       try {
         assert.throws(
           () => inspectTarball(fixture.tarballPath),
@@ -184,24 +187,31 @@ describe('inspect-pack', () => {
 
   it('rejects secrets, app config, account code, course challenges, and personal data', () => {
     const badSnippets = [
-      ['Clerk key', 'export const k = "pk_live_1234567890abcdef";\n'],
-      ['Stripe webhook secret', 'export const s = "whsec_test_1234567890abcdef";\n'],
-      ['GitHub token', 'export const t = "ghp_123456789012345678901234567890123456";\n'],
-      ['PEM private key', 'export const p = "-----BEGIN RSA PRIVATE KEY-----";\n'],
-      ['env var', 'export const d = process.env.DATABASE_URL;\n'],
-      ['Clerk bridge', 'export const c = "@clerk/clerk-react";\n'],
-      ['Practice lab challenge', 'export const q = "Build a greeting";\n'],
-      ['Personal email', 'export const e = "student@shimizu-technology.com";\n'],
-      ['Local path', 'export const l = "/Users/dev/hafa-code/secret";\n'],
-      ['randomUUID', 'export const id = () => crypto.randomUUID();\n'],
+      ['Anthropic key', 'export const k = "sk-ant-api03-1234567890abcdef";\n', /Anthropic API key/],
+      ['OpenAI legacy key', 'export const k = "sk-1234567890abcdefghij123456";\n', /OpenAI API key/],
+      ['OpenAI project key', 'export const k = "sk-proj-1234567890abcdef1234";\n', /OpenAI API key/],
+      ['Google API key', 'export const k = "AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe";\n', /Google API key/],
+      ['Resend API key', 'export const k = "re_123456789_abcdefghijklmnop";\n', /Resend API key/],
+      ['npm token', 'export const k = "npm_1234567890abcdef1234567890abcdef1234";\n', /npm token/],
+      ['Clerk key', 'export const k = "pk_live_1234567890abcdef";\n', /Clerk API key/],
+      ['Stripe webhook secret', 'export const s = "whsec_test_1234567890abcdef";\n', /Stripe key or webhook secret/],
+      ['GitHub token', 'export const t = "ghp_123456789012345678901234567890123456";\n', /GitHub token/],
+      ['PEM private key', 'export const p = "-----BEGIN RSA PRIVATE KEY-----";\n', /private key PEM header/],
+      ['env var', 'export const d = process.env.DATABASE_URL;\n', /secret or app environment variable/],
+      ['Clerk bridge', 'export const c = "@clerk/clerk-react";\n', /Hafa Code account or analytics code/],
+      ['Practice lab challenge', 'export const q = "Build a greeting";\n', /Hafa Code course answers or practice challenges/],
+      ['Shimizu email', 'export const e = "student@shimizu-technology.com";\n', /email address/],
+      ['Arbitrary email', 'export const e = "learner@example.org";\n', /email address/],
+      ['Local path', 'export const l = "/Users/dev/hafa-code/secret";\n', /local machine absolute path/],
+      ['randomUUID', 'export const id = () => crypto.randomUUID();\n', /crypto\.randomUUID/],
     ]
 
-    for (const [name, snippet] of badSnippets) {
+    for (const [name, snippet, expectedError] of badSnippets) {
       const fixture = makeTarball(validPackageFiles({ 'package/dist/index.js': snippet }))
       try {
         assert.throws(
           () => inspectTarball(fixture.tarballPath),
-          /Archive inspection failed/,
+          expectedError,
           `Expected failure for ${name}`,
         )
       } finally {
@@ -210,7 +220,30 @@ describe('inspect-pack', () => {
     }
   })
 
-  it('rejects missing private: true, lifecycle scripts, and symlinks', () => {
+  it('defaults the email exception list to empty and only allows explicitly listed emails', () => {
+    assert.deepEqual(DEFAULT_ALLOWED_EMAILS, [])
+
+    const fixture = makeTarball(
+      validPackageFiles({
+        'package/dist/index.js': 'export const contact = "support@example.org";\n',
+      }),
+    )
+    try {
+      assert.throws(() => inspectTarball(fixture.tarballPath), /email address/)
+      const manifest = inspectTarball(fixture.tarballPath, {
+        allowedEmails: ['Support@Example.org'],
+      })
+      assert.equal(manifest.name, '@shimizu/hafa-runtime')
+      assert.throws(
+        () => inspectTarball(fixture.tarballPath, { allowedEmails: ['other@example.org'] }),
+        /email address/,
+      )
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('rejects missing private: true, optionalDependencies, lifecycle scripts, and symlinks', () => {
     const publicPkg = JSON.parse(validPackageFiles()['package/package.json'])
     delete publicPkg.private
     const fixturePublic = makeTarball(validPackageFiles({ 'package/package.json': JSON.stringify(publicPkg) }))
@@ -218,6 +251,17 @@ describe('inspect-pack', () => {
       assert.throws(() => inspectTarball(fixturePublic.tarballPath), /"private": true/)
     } finally {
       fixturePublic.cleanup()
+    }
+
+    for (const optionalDependencies of [{ fsevents: '2.3.3' }, {}]) {
+      const optPkg = JSON.parse(validPackageFiles()['package/package.json'])
+      optPkg.optionalDependencies = optionalDependencies
+      const fixtureOpt = makeTarball(validPackageFiles({ 'package/package.json': JSON.stringify(optPkg) }))
+      try {
+        assert.throws(() => inspectTarball(fixtureOpt.tarballPath), /optionalDependencies/)
+      } finally {
+        fixtureOpt.cleanup()
+      }
     }
 
     const hookPkg = JSON.parse(validPackageFiles()['package/package.json'])

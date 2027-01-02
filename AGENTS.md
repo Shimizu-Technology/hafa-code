@@ -10,6 +10,7 @@ Browser runtimes belong in dedicated workers. Web output belongs in the sandboxe
 
 - `web/`: React, TypeScript, Vite, Monaco, browser runners, learning tools, and PWA assets.
 - `api/`: Rails API, Clerk authentication, PostgreSQL persistence, classroom permissions, feedback, sharing, and audit records.
+- `packages/runtime/`: private `@shimizu/hafa-runtime` browser runtime package (standalone manifest and lockfile, built and inspected as a GitHub Release tarball, never published to npm).
 - `docs/`: current product, architecture, security, and launch decisions.
 
 Add project kinds and file-language behavior through `web/src/lib/languageRegistry.ts`. A supported language also needs storage/import validation, runner behavior, a guide, Practice Lab coverage, error coaching, tests, and documentation. Do not add parallel language switches inside UI components.
@@ -20,6 +21,7 @@ Add project kinds and file-language behavior through `web/src/lib/languageRegist
 - Rails API: `(cd api && bin/rails server -b 127.0.0.1 -p 3000)`
 - Full gate: `./scripts/gate.sh`
 - Frontend-only gate: `npm --prefix web run lint && npm --prefix web test && npm --prefix web run verify:go-content && npm --prefix web run build && npm --prefix web audit --audit-level=high` (needs Go 1.21+ on `PATH`; see `docs/GO_RUNTIME.md`)
+- Runtime package gate: `npm --prefix packages/runtime run lint && npm --prefix packages/runtime run build && npm --prefix packages/runtime test && npm --prefix packages/runtime run pack:inspect && npm --prefix packages/runtime run test:browser` (plus `node packages/runtime/scripts/verify-consumer.mjs --restore` to verify the packed tarball inside `web/`, and `python3 -m unittest discover -s scripts -p 'test_*.py'` for the Netlify ignore and consumer-pin guards)
 - Classroom browser gate: `npm --prefix web run test:e2e` (uses ports 3014 and 5190 plus a guarded `_e2e` PostgreSQL database)
 
 Ports are configurable. Use distinct strict ports when another session already owns the defaults. Record and clean only resources started by the current session; never stop a borrowed listener, simulator, browser tab, database, or container.

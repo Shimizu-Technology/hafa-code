@@ -20,11 +20,22 @@ const ALLOWED_STATIC_FILES = new Set([
   'package/LICENSE.txt',
 ])
 
-const ALLOWED_DIST_FILE_RE =
-  /^package\/dist\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9][A-Za-z0-9._-]*\.(?:js|d\.ts|js\.map|d\.ts\.map)$/
+const ALLOWED_DIST_FILES = new Set([
+  'package/dist/index.js',
+  'package/dist/index.d.ts',
+  'package/dist/protocol.js',
+  'package/dist/protocol.d.ts',
+  'package/dist/workers/python.js',
+  'package/dist/workers/python.d.ts',
+  'package/dist/workers/ruby.js',
+  'package/dist/workers/ruby.d.ts',
+  'package/dist/workers/javascript.js',
+  'package/dist/workers/javascript.d.ts',
+])
 
-const FORBIDDEN_DIST_SEGMENT_RE =
-  /(?:^|\/)(?:\.|__tests__|fixtures|e2e)(?:\/|$)|\.(?:test|spec)\.(?:js|d\.ts|js\.map|d\.ts\.map)$/i
+const ALLOWED_DIST_SOURCE_MAPS = new Set(
+  [...ALLOWED_DIST_FILES].map((filePath) => `${filePath}.map`),
+)
 
 const FORBIDDEN_LIFECYCLE_SCRIPTS = new Set([
   'preinstall',
@@ -40,8 +51,18 @@ const ALLOWED_DEPENDENCIES = new Set(['acorn'])
 const EXACT_SEMVER_RE = /^\d+\.\d+\.\d+$/
 const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 
+export const DEFAULT_ALLOWED_EMAILS = Object.freeze([])
+
+const EMAIL_ADDRESS_RE =
+  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9.-])/g
+
 const FORBIDDEN_CONTENT_RULES = [
   { label: 'private key PEM header', regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
+  { label: 'Anthropic API key', regex: /\bsk-ant-[A-Za-z0-9_-]{10,}\b/ },
+  { label: 'OpenAI API key', regex: /\bsk-(?:proj-[A-Za-z0-9_-]{12,}|(?!ant-)[A-Za-z0-9_-]{20,})\b/ },
+  { label: 'Google API key', regex: /\bAIza[0-9A-Za-z_-]{20,}\b/ },
+  { label: 'Resend API key', regex: /\bre_[A-Za-z0-9_-]{16,}\b/ },
+  { label: 'npm token', regex: /\bnpm_[A-Za-z0-9]{16,}\b/ },
   { label: 'Clerk API key', regex: /\b(?:pk|sk)_(?:live|test)_[A-Za-z0-9]{10,}\b/ },
   { label: 'Stripe key or webhook secret', regex: /\b(?:rk|whsec)_(?:live|test)?_?[A-Za-z0-9]{10,}\b/ },
   { label: 'GitHub token', regex: /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}\b/ },
@@ -60,10 +81,6 @@ const FORBIDDEN_CONTENT_RULES = [
     regex: /\bpracticeLab\b|\bPracticeLab\b|\bLearningSidecar\b|\bstarterLinks\b|Build a greeting/,
   },
   {
-    label: 'personal email address',
-    regex: /[A-Za-z0-9._%+-]+@(?:shimizu-technology\.com|gmail\.com)/i,
-  },
-  {
     label: 'local machine absolute path',
     regex: /(?:^|[\s"'`(=])(?:\/Users\/[A-Za-z0-9._-]+\/|\/home\/runner\/|[A-Z]:\\Users\\)/,
   },
@@ -78,10 +95,11 @@ function normalizeTarEntryPath(rawPath) {
 }
 
 function isAllowedFile(entryPath) {
-  if (ALLOWED_STATIC_FILES.has(entryPath)) return true
-  if (!ALLOWED_DIST_FILE_RE.test(entryPath)) return false
-  if (FORBIDDEN_DIST_SEGMENT_RE.test(entryPath)) return false
-  return true
+  return (
+    ALLOWED_STATIC_FILES.has(entryPath) ||
+    ALLOWED_DIST_FILES.has(entryPath) ||
+    ALLOWED_DIST_SOURCE_MAPS.has(entryPath)
+  )
 }
 
 function collectExportTargets(exportsField, targets = []) {
@@ -97,15 +115,23 @@ function collectExportTargets(exportsField, targets = []) {
   return targets
 }
 
-function scanTextForForbiddenPatterns(label, text, errors) {
+function scanTextForForbiddenPatterns(label, text, errors, allowedEmails = DEFAULT_ALLOWED_EMAILS) {
   for (const rule of FORBIDDEN_CONTENT_RULES) {
     if (rule.regex.test(text)) {
       errors.push(`${label}: matched forbidden pattern (${rule.label}).`)
     }
   }
+
+  const allowedEmailSet = new Set(allowedEmails.map((email) => email.toLowerCase()))
+  for (const match of text.matchAll(EMAIL_ADDRESS_RE)) {
+    if (!allowedEmailSet.has(match[0].toLowerCase())) {
+      errors.push(`${label}: matched forbidden pattern (email address).`)
+      break
+    }
+  }
 }
 
-function validateSourceMapObject(mapLabel, mapEntryPath, mapObj, errors) {
+function validateSourceMapObject(mapLabel, mapEntryPath, mapObj, errors, allowedEmails = DEFAULT_ALLOWED_EMAILS) {
   if (!mapObj || typeof mapObj !== 'object' || mapObj.version !== 3) {
     errors.push(`${mapLabel}: invalid source map (expected version 3 JSON object).`)
     return
@@ -147,13 +173,19 @@ function validateSourceMapObject(mapLabel, mapEntryPath, mapObj, errors) {
   if (Array.isArray(mapObj.sourcesContent)) {
     mapObj.sourcesContent.forEach((content, index) => {
       if (typeof content === 'string') {
-        scanTextForForbiddenPatterns(`${mapLabel} sourcesContent[${index}]`, content, errors)
+        scanTextForForbiddenPatterns(`${mapLabel} sourcesContent[${index}]`, content, errors, allowedEmails)
       }
     })
   }
 }
 
-function validateInlineOrLinkedSourceMaps(entryPath, content, fileSet, errors) {
+function validateInlineOrLinkedSourceMaps(
+  entryPath,
+  content,
+  fileSet,
+  errors,
+  allowedEmails = DEFAULT_ALLOWED_EMAILS,
+) {
   const directiveRe = /\/\/[#@]\s*sourceMappingURL=([^\s]+)|\/\*[#@]\s*sourceMappingURL=([^\s*]+)\s*\*\//g
   for (const match of content.matchAll(directiveRe)) {
     const target = (match[1] ?? match[2] ?? '').trim()
@@ -173,7 +205,7 @@ function validateInlineOrLinkedSourceMaps(entryPath, content, fileSet, errors) {
           ? Buffer.from(payload, 'base64').toString('utf8')
           : decodeURIComponent(payload)
         const parsed = JSON.parse(decoded)
-        validateSourceMapObject(`${entryPath} (inline source map)`, entryPath, parsed, errors)
+        validateSourceMapObject(`${entryPath} (inline source map)`, entryPath, parsed, errors, allowedEmails)
       } catch (error) {
         errors.push(`${entryPath}: unable to parse inline source map (${error.message}).`)
       }
@@ -201,7 +233,7 @@ export function computeIntegrity(tarballPath) {
   }
 }
 
-export function inspectTarball(tarballPath, { expectedVersion } = {}) {
+export function inspectTarball(tarballPath, { expectedVersion, allowedEmails = DEFAULT_ALLOWED_EMAILS } = {}) {
   const resolvedTarball = path.resolve(tarballPath)
   const errors = []
 
@@ -311,6 +343,10 @@ export function inspectTarball(tarballPath, { expectedVersion } = {}) {
       }
     }
 
+    if (pkg.optionalDependencies !== undefined) {
+      errors.push('package.json must not define optionalDependencies.')
+    }
+
     for (const exportTarget of collectExportTargets(pkg.exports)) {
       const normalizedExport = path.posix.normalize(path.posix.join('package', exportTarget))
       if (!seenFiles.has(normalizedExport)) {
@@ -321,7 +357,7 @@ export function inspectTarball(tarballPath, { expectedVersion } = {}) {
     for (const entryPath of fileEntries) {
       const extractedPath = path.join(tempDir, ...entryPath.split('/'))
       const text = readFileSync(extractedPath, 'utf8')
-      scanTextForForbiddenPatterns(entryPath, text, errors)
+      scanTextForForbiddenPatterns(entryPath, text, errors, allowedEmails)
 
       if (entryPath.startsWith('package/dist/') && /\brandomUUID\b/.test(text)) {
         errors.push(`${entryPath}: built output must not reference crypto.randomUUID.`)
@@ -335,9 +371,9 @@ export function inspectTarball(tarballPath, { expectedVersion } = {}) {
           errors.push(`${entryPath}: invalid JSON source map (${error.message}).`)
           continue
         }
-        validateSourceMapObject(entryPath, entryPath, parsedMap, errors)
+        validateSourceMapObject(entryPath, entryPath, parsedMap, errors, allowedEmails)
       } else if (entryPath.endsWith('.js') || entryPath.endsWith('.d.ts')) {
-        validateInlineOrLinkedSourceMaps(entryPath, text, seenFiles, errors)
+        validateInlineOrLinkedSourceMaps(entryPath, text, seenFiles, errors, allowedEmails)
       }
     }
 

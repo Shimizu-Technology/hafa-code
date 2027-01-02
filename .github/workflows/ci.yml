@@ -195,6 +195,9 @@ jobs:
           npx playwright install --with-deps webkit
 
       - name: Test package in Chromium and WebKit
+        env:
+          RUNTIME_TEST_TARBALL: ${{ steps.pack.outputs.out_dir }}/${{ steps.pack.outputs.filename }}
+          RUNTIME_TEST_EXPECTED_INTEGRITY: ${{ steps.pack.outputs.integrity }}
         run: npm run test:browser
 
       - name: Upload Playwright report

@@ -1,11 +1,49 @@
-import { createServer } from 'node:http'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { computeIntegrity } from '../scripts/inspect-pack.mjs'
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const DIST_DIR = path.join(PACKAGE_ROOT, 'dist')
 const port = Number(process.argv[2] || '4179')
+const tarballEnv = process.env.RUNTIME_TEST_TARBALL
+const expectedIntegrity = process.env.RUNTIME_TEST_EXPECTED_INTEGRITY
+
+let extractedTempDir = null
+let DIST_DIR = path.join(PACKAGE_ROOT, 'dist')
+let sourceDescription = DIST_DIR
+
+if (tarballEnv) {
+  const resolvedTarball = path.resolve(tarballEnv)
+  const hashes = computeIntegrity(resolvedTarball)
+  if (expectedIntegrity && hashes.integrity !== expectedIntegrity) {
+    throw new Error(
+      `RUNTIME_TEST_TARBALL integrity mismatch: got ${hashes.integrity}, expected ${expectedIntegrity}`,
+    )
+  }
+  extractedTempDir = mkdtempSync(path.join(os.tmpdir(), 'hafa-runtime-browser-tar-'))
+  execFileSync('tar', ['-xzf', resolvedTarball, '-C', extractedTempDir])
+  DIST_DIR = path.join(extractedTempDir, 'package', 'dist')
+  sourceDescription = `${resolvedTarball} (${hashes.integrity})`
+}
+
+function cleanupTempDir() {
+  if (extractedTempDir) {
+    rmSync(extractedTempDir, { recursive: true, force: true })
+    extractedTempDir = null
+  }
+}
+
+process.on('exit', cleanupTempDir)
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    cleanupTempDir()
+    process.exit(0)
+  })
+}
 
 const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
@@ -71,5 +109,5 @@ const server = createServer(async (req, res) => {
 })
 
 server.listen(port, '127.0.0.1', () => {
-  console.log(`hafa-runtime test server listening on http://127.0.0.1:${port}`)
+  console.log(`hafa-runtime test server listening on http://127.0.0.1:${port} (serving ${sourceDescription})`)
 })
