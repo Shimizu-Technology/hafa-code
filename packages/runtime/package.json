@@ -1,0 +1,70 @@
+{
+  "name": "@shimizu/hafa-runtime",
+  "version": "0.1.0-proto.1",
+  "description": "Shared browser language runtime workers, file staging, stdin bridge, and execution limits extracted from Hafa Code.",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./protocol": {
+      "types": "./dist/protocol.d.ts",
+      "import": "./dist/protocol.js"
+    },
+    "./file-staging": {
+      "types": "./dist/fileStaging.d.ts",
+      "import": "./dist/fileStaging.js"
+    },
+    "./stdin-bridge": {
+      "types": "./dist/stdinBridge.d.ts",
+      "import": "./dist/stdinBridge.js"
+    },
+    "./limits": {
+      "types": "./dist/limits.d.ts",
+      "import": "./dist/limits.js"
+    },
+    "./python-traceback": {
+      "types": "./dist/pythonTraceback.d.ts",
+      "import": "./dist/pythonTraceback.js"
+    },
+    "./workers/python": {
+      "types": "./dist/workers/pythonRunner.d.ts",
+      "import": "./dist/workers/pythonRunner.js"
+    },
+    "./workers/ruby": {
+      "types": "./dist/workers/rubyRunner.d.ts",
+      "import": "./dist/workers/rubyRunner.js"
+    },
+    "./workers/javascript": {
+      "types": "./dist/workers/javascriptRunner.d.ts",
+      "import": "./dist/workers/javascriptRunner.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "pack:tarball": "npm run build && npm pack"
+  },
+  "peerDependencies": {
+    "@bjorn3/browser_wasi_shim": "^0.4.2",
+    "@jitl/quickjs-wasmfile-release-sync": "^0.32.0",
+    "@ruby/3.3-wasm-wasi": "^2.9.3-2.9.4",
+    "@ruby/wasm-wasi": "^2.9.3-2.9.4",
+    "pyodide": "314.0.3",
+    "quickjs-emscripten": "^0.32.0"
+  },
+  "devDependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "^0.32.0",
+    "@ruby/wasm-wasi": "^2.9.3-2.9.4",
+    "pyodide": "314.0.3",
+    "quickjs-emscripten": "^0.32.0",
+    "typescript": "~5.9.3"
+  }
+}
