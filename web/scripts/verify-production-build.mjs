@@ -102,6 +102,8 @@ for (const origin of ['https://clerk.code.shimizu-technology.com', 'https://chal
   assert(applicationConnections.includes(origin), `Application CSP connect-src must allow ${origin}`)
   assert(applicationFrames.includes(origin), `Application CSP frame-src must allow ${origin}`)
 }
+// Clerk's sign-in protection connects on ports of its own, which https://*.clerk.com does not cover.
+assert(applicationConnections.includes('https://*.protect.clerk.com:*'), 'Application CSP connect-src must allow https://*.protect.clerk.com on any port')
 assert(
   !applicationConnections.includes('https://*.shimizu-technology.com'),
   'Application CSP connect-src must use exact Shimizu origins instead of a broad *.shimizu-technology.com wildcard',
