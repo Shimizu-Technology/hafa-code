@@ -41,21 +41,49 @@ class NetlifyIgnoreTest(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
     def test_skips_what_the_build_never_reads(self):
-        for path in ('api/app.rb', 'docs/CI.md', '.github/workflows/ci.yml', 'web/e2e/go.spec.ts', 'web/playwright.config.ts'):
+        for path in (
+            'api/app.rb',
+            'docs/CI.md',
+            '.github/workflows/ci.yml',
+            '.github/workflows/engine-release.yml',
+            'packages/runtime/package.json',
+            'packages/runtime/package-lock.json',
+            'packages/runtime/src/index.ts',
+            'packages/runtime/scripts/inspect-pack.mjs',
+            'web/e2e/go.spec.ts',
+            'web/playwright.config.ts',
+        ):
             with self.subTest(path):
                 built = self.git('rev-parse', 'HEAD')
                 self.check(SKIP, built, self.commit(path))
+
+    def test_skips_package_and_release_workflow_only_changes(self):
+        built = self.git('rev-parse', 'HEAD')
+        self.check(
+            SKIP,
+            built,
+            self.commit(
+                'packages/runtime/src/protocol.ts',
+                'packages/runtime/package.json',
+                '.github/workflows/engine-release.yml',
+            ),
+        )
 
     def test_builds_what_the_build_reads(self):
         for path in (
             'web/src/App.tsx', 'web/public/_headers', 'web/index.html', 'web/package-lock.json', 'web/vite.config.ts',
             'web/runtimes/go/go.mod', 'web/netlify.toml', 'web/scripts/netlify-ignore-build.sh', 'netlify.toml',
+            'package.json', 'package-lock.json', 'packages/shared/index.ts',
             # `tsc -b` type-checks these with the app.
             'web/src/App.test.tsx', 'web/src/test/setup.ts',
         ):
             with self.subTest(path):
                 built = self.git('rev-parse', 'HEAD')
                 self.check(BUILD, built, self.commit(path))
+
+    def test_builds_when_package_change_is_mixed_with_web_input(self):
+        built = self.git('rev-parse', 'HEAD')
+        self.check(BUILD, built, self.commit('packages/runtime/src/index.ts', 'web/src/App.tsx'))
 
     def test_builds_a_mix_of_tests_and_source(self):
         self.check(BUILD, self.first, self.commit('web/e2e/go.spec.ts', 'api/app.rb', 'web/src/App.tsx'))

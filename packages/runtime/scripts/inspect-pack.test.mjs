@@ -1,0 +1,241 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { describe, it } from 'node:test'
+import { inspectTarball } from './inspect-pack.mjs'
+
+function makeTarball(files, { symlinks = [] } = {}) {
+  const workDir = mkdtempSync(path.join(os.tmpdir(), 'hafa-inspect-test-'))
+  const stageDir = path.join(workDir, 'stage')
+  const tarballPath = path.join(workDir, 'shimizu-hafa-runtime-0.1.0.tgz')
+  mkdirSync(stageDir, { recursive: true })
+
+  for (const [relPath, content] of Object.entries(files)) {
+    const fullPath = path.join(stageDir, relPath)
+    mkdirSync(path.dirname(fullPath), { recursive: true })
+    writeFileSync(fullPath, content)
+  }
+
+  for (const { linkPath, target } of symlinks) {
+    const fullPath = path.join(stageDir, linkPath)
+    mkdirSync(path.dirname(fullPath), { recursive: true })
+    symlinkSync(target, fullPath)
+  }
+
+  const topEntries = Object.keys(files)
+    .concat(symlinks.map((entry) => entry.linkPath))
+    .map((entry) => entry.split('/')[0])
+  const uniqueTop = [...new Set(topEntries)]
+  execFileSync('tar', ['-czf', tarballPath, '-C', stageDir, ...uniqueTop])
+  return {
+    tarballPath,
+    cleanup() {
+      rmSync(workDir, { recursive: true, force: true })
+    },
+  }
+}
+
+function validPackageFiles(overrides = {}) {
+  return {
+    'package/package.json': `${JSON.stringify(
+      {
+        name: '@shimizu/hafa-runtime',
+        version: '0.1.0',
+        private: true,
+        type: 'module',
+        sideEffects: false,
+        exports: {
+          '.': {
+            types: './dist/index.d.ts',
+            import: './dist/index.js',
+          },
+        },
+        dependencies: {
+          acorn: '8.18.0',
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    'package/README.md': '# @shimizu/hafa-runtime\n',
+    'package/dist/index.js': 'export const RUNTIME_VERSIONS = { pyodide: "314.0.3" };\n',
+    'package/dist/index.d.ts': 'export declare const RUNTIME_VERSIONS: { readonly pyodide: "314.0.3" };\n',
+    ...overrides,
+  }
+}
+
+describe('inspect-pack', () => {
+  it('accepts a clean allowlisted tarball and computes its sha512 integrity', () => {
+    const fixture = makeTarball(validPackageFiles())
+    try {
+      const manifest = inspectTarball(fixture.tarballPath, { expectedVersion: '0.1.0' })
+      assert.equal(manifest.name, '@shimizu/hafa-runtime')
+      assert.equal(manifest.version, '0.1.0')
+      assert.match(manifest.integrity, /^sha512-[A-Za-z0-9+/]+=*$/)
+      assert.deepEqual(manifest.files, [
+        'package/README.md',
+        'package/dist/index.d.ts',
+        'package/dist/index.js',
+        'package/package.json',
+      ])
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('accepts a source map whose sources stay inside packages/runtime/src', () => {
+    const map = JSON.stringify({
+      version: 3,
+      file: 'index.js',
+      sources: ['../src/index.ts'],
+      names: [],
+      mappings: '',
+    })
+    const fixture = makeTarball(
+      validPackageFiles({
+        'package/dist/index.js': 'export const x = 1;\n//# sourceMappingURL=index.js.map\n',
+        'package/dist/index.js.map': map,
+      }),
+    )
+    try {
+      const manifest = inspectTarball(fixture.tarballPath)
+      assert.ok(manifest.files.includes('package/dist/index.js.map'))
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('rejects stray files outside the allowlist', () => {
+    for (const strayPath of [
+      'package/.env',
+      'package/config.json',
+      'package/scripts/helper.mjs',
+      'package/dist/index.test.js',
+      'package/dist/notes.txt',
+    ]) {
+      const fixture = makeTarball(validPackageFiles({ [strayPath]: 'stray\n' }))
+      try {
+        assert.throws(
+          () => inspectTarball(fixture.tarballPath),
+          /Stray file not in allowlist/,
+          `Expected failure for stray file ${strayPath}`,
+        )
+      } finally {
+        fixture.cleanup()
+      }
+    }
+  })
+
+  it('rejects source maps with sources outside packages/runtime/src', () => {
+    const badSources = [
+      '../../web/src/App.tsx',
+      '../scripts/inspect-pack.mjs',
+      '/Users/example/secret.ts',
+      'file:///etc/passwd',
+    ]
+    for (const badSource of badSources) {
+      const map = JSON.stringify({
+        version: 3,
+        file: 'index.js',
+        sources: [badSource],
+        names: [],
+        mappings: '',
+      })
+      const fixture = makeTarball(
+        validPackageFiles({
+          'package/dist/index.js.map': map,
+        }),
+      )
+      try {
+        assert.throws(
+          () => inspectTarball(fixture.tarballPath),
+          /outside packages\/runtime\/src/,
+          `Expected failure for source map referencing ${badSource}`,
+        )
+      } finally {
+        fixture.cleanup()
+      }
+    }
+  })
+
+  it('rejects inline data: source maps referencing sources outside packages/runtime/src', () => {
+    const badMap = Buffer.from(
+      JSON.stringify({
+        version: 3,
+        file: 'index.js',
+        sources: ['../../api/config/secrets.rb'],
+        names: [],
+        mappings: '',
+      }),
+    ).toString('base64')
+    const fixture = makeTarball(
+      validPackageFiles({
+        'package/dist/index.js': `export const x = 1;\n//# sourceMappingURL=data:application/json;base64,${badMap}\n`,
+      }),
+    )
+    try {
+      assert.throws(() => inspectTarball(fixture.tarballPath), /outside packages\/runtime\/src/)
+    } finally {
+      fixture.cleanup()
+    }
+  })
+
+  it('rejects secrets, app config, account code, course challenges, and personal data', () => {
+    const badSnippets = [
+      ['Clerk key', 'export const k = "pk_live_1234567890abcdef";\n'],
+      ['Stripe webhook secret', 'export const s = "whsec_test_1234567890abcdef";\n'],
+      ['GitHub token', 'export const t = "ghp_123456789012345678901234567890123456";\n'],
+      ['PEM private key', 'export const p = "-----BEGIN RSA PRIVATE KEY-----";\n'],
+      ['env var', 'export const d = process.env.DATABASE_URL;\n'],
+      ['Clerk bridge', 'export const c = "@clerk/clerk-react";\n'],
+      ['Practice lab challenge', 'export const q = "Build a greeting";\n'],
+      ['Personal email', 'export const e = "student@shimizu-technology.com";\n'],
+      ['Local path', 'export const l = "/Users/dev/hafa-code/secret";\n'],
+      ['randomUUID', 'export const id = () => crypto.randomUUID();\n'],
+    ]
+
+    for (const [name, snippet] of badSnippets) {
+      const fixture = makeTarball(validPackageFiles({ 'package/dist/index.js': snippet }))
+      try {
+        assert.throws(
+          () => inspectTarball(fixture.tarballPath),
+          /Archive inspection failed/,
+          `Expected failure for ${name}`,
+        )
+      } finally {
+        fixture.cleanup()
+      }
+    }
+  })
+
+  it('rejects missing private: true, lifecycle scripts, and symlinks', () => {
+    const publicPkg = JSON.parse(validPackageFiles()['package/package.json'])
+    delete publicPkg.private
+    const fixturePublic = makeTarball(validPackageFiles({ 'package/package.json': JSON.stringify(publicPkg) }))
+    try {
+      assert.throws(() => inspectTarball(fixturePublic.tarballPath), /"private": true/)
+    } finally {
+      fixturePublic.cleanup()
+    }
+
+    const hookPkg = JSON.parse(validPackageFiles()['package/package.json'])
+    hookPkg.scripts = { postinstall: 'echo bad' }
+    const fixtureHook = makeTarball(validPackageFiles({ 'package/package.json': JSON.stringify(hookPkg) }))
+    try {
+      assert.throws(() => inspectTarball(fixtureHook.tarballPath), /lifecycle script "postinstall"/)
+    } finally {
+      fixtureHook.cleanup()
+    }
+
+    const fixtureSymlink = makeTarball(validPackageFiles(), {
+      symlinks: [{ linkPath: 'package/dist/link.js', target: '/etc/passwd' }],
+    })
+    try {
+      assert.throws(() => inspectTarball(fixtureSymlink.tarballPath), /Disallowed tar entry type/)
+    } finally {
+      fixtureSymlink.cleanup()
+    }
+  })
+})

@@ -1,0 +1,167 @@
+name: Engine Release
+
+on:
+  push:
+    tags:
+      - 'engine-v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: engine-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: packages/runtime
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: packages/runtime/package-lock.json
+
+      - name: Validate release tag and package manifest
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_name="${GITHUB_REF_NAME}"
+          if [[ "$tag_name" != engine-v* ]]; then
+            echo "Tag must start with engine-v: $tag_name" >&2
+            exit 1
+          fi
+
+          tag_version="${tag_name#engine-v}"
+          if ! [[ "$tag_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Tag version is not valid semver: $tag_version" >&2
+            exit 1
+          fi
+
+          prerelease="false"
+          if [[ "$tag_version" == *-* ]]; then
+            prerelease="true"
+          fi
+
+          is_test_tag="false"
+          if [[ "$tag_version" =~ ^0\.0\.0-test\.[0-9A-Za-z.-]+$ ]]; then
+            is_test_tag="true"
+          fi
+
+          pkg_version="$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")"
+          if [[ "$is_test_tag" != "true" && "$pkg_version" != "$tag_version" ]]; then
+            echo "Tag version ($tag_version) does not match packages/runtime/package.json version ($pkg_version)." >&2
+            exit 1
+          fi
+
+          {
+            echo "tag_name=$tag_name"
+            echo "version=$tag_version"
+            echo "prerelease=$prerelease"
+            echo "is_test_tag=$is_test_tag"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install package dependencies from its own manifest
+        run: npm ci --ignore-scripts
+
+      - name: Stamp test-tag version in isolated runner manifest
+        if: ${{ steps.tag.outputs.is_test_tag == 'true' }}
+        env:
+          TAG_VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.version = process.env.TAG_VERSION;
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          '
+
+      - name: Lint and build package
+        run: |
+          npm run lint
+          npm run build
+
+      - name: Run package and archive inspector tests
+        run: npm test
+
+      - name: Pack and inspect release tarball
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          out_dir="${RUNNER_TEMP}/engine-release"
+          mkdir -p "$out_dir"
+
+          node scripts/pack-and-inspect.mjs \
+            --skip-build \
+            --out-dir "$out_dir" \
+            --expected-version "${{ steps.tag.outputs.version }}" \
+            --output-manifest "${out_dir}/release-manifest.json" \
+            --write-sha512 "${out_dir}/integrity.sha512"
+
+          filename="$(node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).filename" "${out_dir}/release-manifest.json")"
+          integrity="$(node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).integrity" "${out_dir}/release-manifest.json")"
+          sha256="$(node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).sha256" "${out_dir}/release-manifest.json")"
+          bytes="$(node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).bytes" "${out_dir}/release-manifest.json")"
+
+          cp "${out_dir}/integrity.sha512" "${out_dir}/${filename}.sha512"
+
+          {
+            echo "filename=$filename"
+            echo "tarball_path=${out_dir}/${filename}"
+            echo "manifest_path=${out_dir}/release-manifest.json"
+            echo "sha512_path=${out_dir}/${filename}.sha512"
+            echo "integrity=$integrity"
+            echo "sha256=$sha256"
+            echo "bytes=$bytes"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_name="${{ steps.tag.outputs.tag_name }}"
+          version="${{ steps.tag.outputs.version }}"
+          filename="${{ steps.pack.outputs.filename }}"
+          integrity="${{ steps.pack.outputs.integrity }}"
+          sha256="${{ steps.pack.outputs.sha256 }}"
+          bytes="${{ steps.pack.outputs.bytes }}"
+          download_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag_name}/${filename}"
+
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          cat > "$notes_file" <<EOF
+          ## \`@shimizu/hafa-runtime\` \`${version}\`
+
+          - **Tarball:** \`${filename}\` (${bytes} bytes)
+          - **Download URL:** ${download_url}
+          - **Integrity (sha512):** \`${integrity}\`
+          - **SHA-256:** \`${sha256}\`
+          - **Source commit:** \`${GITHUB_SHA}\`
+
+          Inspected against the package contents allowlist, source-map boundary check, and secret/config scanner. Never published to npm.
+          EOF
+
+          release_args=(
+            release create "$tag_name"
+            "${{ steps.pack.outputs.tarball_path }}"
+            "${{ steps.pack.outputs.manifest_path }}"
+            "${{ steps.pack.outputs.sha512_path }}"
+            --title "@shimizu/hafa-runtime ${version}"
+            --notes-file "$notes_file"
+            --verify-tag
+          )
+          if [[ "${{ steps.tag.outputs.prerelease }}" == "true" ]]; then
+            release_args+=(--prerelease)
+          fi
+
+          gh "${release_args[@]}"
