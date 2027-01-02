@@ -1,0 +1,58 @@
+{
+  "name": "@shimizu/hafa-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared browser language runtime package for Hafa Code and Hafa Class.",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./protocol": {
+      "types": "./dist/protocol.d.ts",
+      "import": "./dist/protocol.js"
+    },
+    "./workers/python": {
+      "types": "./dist/workers/python.d.ts",
+      "import": "./dist/workers/python.js"
+    },
+    "./workers/ruby": {
+      "types": "./dist/workers/ruby.d.ts",
+      "import": "./dist/workers/ruby.js"
+    },
+    "./workers/javascript": {
+      "types": "./dist/workers/javascript.d.ts",
+      "import": "./dist/workers/javascript.js"
+    }
+  },
+  "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "npm run clean && tsc -p tsconfig.json",
+    "lint": "node scripts/lint-runtime.mjs",
+    "test": "node --test tests/*.test.mjs scripts/*.test.mjs",
+    "test:browser": "playwright test",
+    "pack:inspect": "node scripts/pack-and-inspect.mjs"
+  },
+  "dependencies": {
+    "acorn": "8.18.0"
+  },
+  "peerDependencies": {
+    "@bjorn3/browser_wasi_shim": "^0.4.2",
+    "@jitl/quickjs-wasmfile-release-sync": "^0.32.0",
+    "@ruby/wasm-wasi": "^2.9.3-2.9.4",
+    "pyodide": "314.0.3",
+    "quickjs-emscripten": "^0.32.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "typescript": "6.0.3"
+  }
+}

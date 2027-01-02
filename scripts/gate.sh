@@ -11,6 +11,23 @@ export PATH
 
 echo "== Hafa Code gate =="
 
+echo "-- repo script, Netlify ignore, and runtime pin tests"
+python3 -m unittest discover -s scripts -p 'test_*.py'
+
+if [ -d packages/runtime ]; then
+  echo "-- runtime package install check"
+  test -d packages/runtime/node_modules || npm --prefix packages/runtime ci --ignore-scripts
+
+  echo "-- runtime package lint, build, unit/inspector tests, and pack inspection"
+  npm --prefix packages/runtime run lint
+  npm --prefix packages/runtime run build
+  npm --prefix packages/runtime test
+  npm --prefix packages/runtime run pack:inspect
+
+  echo "-- runtime package browser tests (Chromium and WebKit)"
+  npm --prefix packages/runtime run test:browser
+fi
+
 echo "-- web install check"
 test -d web/node_modules || npm --prefix web install
 

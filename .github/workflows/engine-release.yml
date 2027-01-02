@@ -1,0 +1,342 @@
+name: Engine Release
+
+on:
+  push:
+    tags:
+      - 'engine-v*'
+
+permissions: {}
+
+concurrency:
+  group: engine-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      tag_name: ${{ steps.tag.outputs.tag_name }}
+      version: ${{ steps.tag.outputs.version }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+      filename: ${{ steps.pack.outputs.filename }}
+      integrity: ${{ steps.pack.outputs.integrity }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+      bytes: ${{ steps.pack.outputs.bytes }}
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: |
+            packages/runtime/package-lock.json
+            web/package-lock.json
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: web/runtimes/go/go.mod
+          cache-dependency-path: web/runtimes/go/go.sum
+
+      - name: Validate release tag, main reachability, and package manifest
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_name="${GITHUB_REF_NAME}"
+          if [[ "$tag_name" != engine-v* ]]; then
+            echo "Tag must start with engine-v: $tag_name" >&2
+            exit 1
+          fi
+
+          tag_version="${tag_name#engine-v}"
+          if ! [[ "$tag_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Tag version is not valid semver: $tag_version" >&2
+            exit 1
+          fi
+
+          prerelease="false"
+          if [[ "$tag_version" == *-* ]]; then
+            prerelease="true"
+          fi
+
+          is_test_prerelease="false"
+          if [[ "$tag_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-test\.[0-9]+$ ]]; then
+            is_test_prerelease="true"
+          fi
+
+          tagged_commit="$(git rev-parse HEAD^{commit})"
+          if [[ "$is_test_prerelease" != "true" ]]; then
+            if ! git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+              echo "origin/main is unavailable; cannot verify that release tag $tag_name is on main." >&2
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "$tagged_commit" refs/remotes/origin/main; then
+              echo "Release tag $tag_name ($tagged_commit) is not reachable from origin/main." >&2
+              exit 1
+            fi
+          fi
+
+          pkg_version="$(node -p "JSON.parse(require('node:fs').readFileSync('packages/runtime/package.json', 'utf8')).version")"
+          if [[ "$is_test_prerelease" != "true" && "$pkg_version" != "$tag_version" ]]; then
+            echo "Tag version ($tag_version) does not match packages/runtime/package.json version ($pkg_version)." >&2
+            exit 1
+          fi
+
+          {
+            echo "tag_name=$tag_name"
+            echo "version=$tag_version"
+            echo "prerelease=$prerelease"
+            echo "is_test_prerelease=$is_test_prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install package dependencies from its own manifest
+        working-directory: packages/runtime
+        run: npm ci --ignore-scripts
+
+      - name: Stamp test pre-release version in isolated runner manifest
+        if: ${{ steps.tag.outputs.is_test_prerelease == 'true' }}
+        working-directory: packages/runtime
+        env:
+          TAG_VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            pkg.version = process.env.TAG_VERSION;
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+          '
+
+      - name: Lint and build package
+        working-directory: packages/runtime
+        run: |
+          npm run lint
+          npm run build
+
+      - name: Run package and archive inspector tests
+        working-directory: packages/runtime
+        run: npm test
+
+      - name: Pack and inspect release tarball
+        id: pack
+        working-directory: packages/runtime
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          out_dir="${RUNNER_TEMP}/engine-release"
+          rm -rf "$out_dir"
+          mkdir -p "$out_dir"
+
+          node scripts/pack-and-inspect.mjs \
+            --skip-build \
+            --out-dir "$out_dir" \
+            --expected-version "${EXPECTED_VERSION}" \
+            --output-manifest "${out_dir}/release-manifest.json" \
+            --write-sha512 "${out_dir}/integrity.sha512"
+
+          filename="$(node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).filename" "${out_dir}/release-manifest.json")"
+          integrity="$(node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).integrity" "${out_dir}/release-manifest.json")"
+          sha256="$(node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).sha256" "${out_dir}/release-manifest.json")"
+          bytes="$(node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).bytes" "${out_dir}/release-manifest.json")"
+
+          mv "${out_dir}/integrity.sha512" "${out_dir}/${filename}.sha512"
+
+          {
+            echo "out_dir=$out_dir"
+            echo "filename=$filename"
+            echo "tarball_path=${out_dir}/${filename}"
+            echo "integrity=$integrity"
+            echo "sha256=$sha256"
+            echo "bytes=$bytes"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Cache Chromium and WebKit
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-runtime-${{ runner.os }}-${{ runner.arch }}-ubuntu24-${{ hashFiles('packages/runtime/package-lock.json') }}
+
+      - name: Install Chromium and WebKit
+        working-directory: packages/runtime
+        run: |
+          npx playwright install chromium
+          npx playwright install --with-deps webkit
+
+      - name: Test exact release archive in Chromium and WebKit
+        working-directory: packages/runtime
+        env:
+          RUNTIME_TEST_TARBALL: ${{ steps.pack.outputs.tarball_path }}
+          RUNTIME_TEST_EXPECTED_INTEGRITY: ${{ steps.pack.outputs.integrity }}
+        run: npm run test:browser
+
+      - name: Upload Playwright report on failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: engine-release-playwright-report
+          path: packages/runtime/playwright-report/
+          retention-days: 14
+
+      - name: Install web dependencies for consumer verification
+        working-directory: web
+        run: npm ci
+
+      - name: Verify exact release archive in Hafa Code web app
+        env:
+          TARBALL_PATH: ${{ steps.pack.outputs.tarball_path }}
+          EXPECTED_INTEGRITY: ${{ steps.pack.outputs.integrity }}
+        run: |
+          node packages/runtime/scripts/verify-consumer.mjs \
+            --tarball "${TARBALL_PATH}" \
+            --expected-integrity "${EXPECTED_INTEGRITY}" \
+            --web-dir web
+
+      - name: Upload verified release artifact
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: engine-release-pack
+          path: ${{ steps.pack.outputs.out_dir }}
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified release artifact
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: engine-release-pack
+          path: ${{ runner.temp }}/engine-release
+
+      - name: Re-verify release archive integrity against build output
+        shell: bash
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/engine-release
+          EXPECTED_VERSION: ${{ needs.build.outputs.version }}
+          EXPECTED_FILENAME: ${{ needs.build.outputs.filename }}
+          EXPECTED_INTEGRITY: ${{ needs.build.outputs.integrity }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+          EXPECTED_BYTES: ${{ needs.build.outputs.bytes }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          artifact_dir = Path(os.environ['ARTIFACT_DIR'])
+          filename = os.environ['EXPECTED_FILENAME']
+          expected_version = os.environ['EXPECTED_VERSION']
+          expected_integrity = os.environ['EXPECTED_INTEGRITY']
+          expected_sha256 = os.environ['EXPECTED_SHA256']
+          expected_bytes = int(os.environ['EXPECTED_BYTES'])
+
+          tarball_path = artifact_dir / filename
+          manifest_path = artifact_dir / 'release-manifest.json'
+          sha512_path = artifact_dir / f'{filename}.sha512'
+
+          for required in (tarball_path, manifest_path, sha512_path):
+              if not required.is_file():
+                  raise SystemExit(f'Missing release artifact file: {required}')
+
+          raw = tarball_path.read_bytes()
+          if len(raw) != expected_bytes:
+              raise SystemExit(f'Byte length mismatch: got {len(raw)}, expected {expected_bytes}')
+
+          actual_integrity = 'sha512-' + base64.b64encode(hashlib.sha512(raw).digest()).decode('ascii')
+          if actual_integrity != expected_integrity:
+              raise SystemExit(f'sha512 mismatch: got {actual_integrity}, expected {expected_integrity}')
+
+          actual_sha256 = hashlib.sha256(raw).hexdigest()
+          if actual_sha256 != expected_sha256:
+              raise SystemExit(f'sha256 mismatch: got {actual_sha256}, expected {expected_sha256}')
+
+          sha512_file_value = sha512_path.read_text(encoding='utf-8').strip()
+          if sha512_file_value != expected_integrity:
+              raise SystemExit(f'.sha512 file mismatch: got {sha512_file_value}, expected {expected_integrity}')
+
+          manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+          for key, expected in (
+              ('filename', filename),
+              ('version', expected_version),
+              ('bytes', expected_bytes),
+              ('integrity', expected_integrity),
+              ('sha256', expected_sha256),
+          ):
+              if manifest.get(key) != expected:
+                  raise SystemExit(f'release-manifest.json {key} mismatch: got {manifest.get(key)!r}, expected {expected!r}')
+
+          print(f'Verified downloaded release bytes for {filename} ({actual_integrity})')
+          PY
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ARTIFACT_DIR: ${{ runner.temp }}/engine-release
+          TAG_NAME: ${{ needs.build.outputs.tag_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          FILENAME: ${{ needs.build.outputs.filename }}
+          INTEGRITY: ${{ needs.build.outputs.integrity }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+          BYTES: ${{ needs.build.outputs.bytes }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tarball_path="${ARTIFACT_DIR}/${FILENAME}"
+          manifest_path="${ARTIFACT_DIR}/release-manifest.json"
+          sha512_path="${ARTIFACT_DIR}/${FILENAME}.sha512"
+          download_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/${FILENAME}"
+
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          cat > "$notes_file" <<EOF
+          ## \`@shimizu/hafa-runtime\` \`${VERSION}\`
+
+          - **Tarball:** \`${FILENAME}\` (${BYTES} bytes)
+          - **Download URL:** ${download_url}
+          - **Integrity (sha512):** \`${INTEGRITY}\`
+          - **SHA-256:** \`${SHA256}\`
+          - **Source commit:** \`${GITHUB_SHA}\`
+
+          Inspected against the package contents allowlist, source-map boundary check, and secret/config scanner; verified in Chromium, WebKit, and Hafa Code's web consumer build. Never published to npm.
+          EOF
+
+          release_args=(
+            release create "$TAG_NAME"
+            "$tarball_path"
+            "$manifest_path"
+            "$sha512_path"
+            --repo "$GITHUB_REPOSITORY"
+            --title "@shimizu/hafa-runtime ${VERSION}"
+            --notes-file "$notes_file"
+            --verify-tag
+          )
+          case "$PRERELEASE" in
+            true)
+              release_args+=(--prerelease)
+              ;;
+            false)
+              ;;
+            *)
+              echo "Invalid PRERELEASE value: '${PRERELEASE}' (expected 'true' or 'false')." >&2
+              exit 1
+              ;;
+          esac
+
+          gh "${release_args[@]}"

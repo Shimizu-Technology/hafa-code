@@ -31,7 +31,9 @@ if ! git -C "$repository_root" cat-file -e "${CACHED_COMMIT_REF}^{commit}" 2>/de
   exit 1
 fi
 
-# Left out: the browser tests and their config, which `npm run build` never opens.
+# Left out: the browser tests and their config, which `npm run build` never opens,
+# and packages/runtime, which is published independently as an engine release and is
+# not consumed by Hafa Code's web build.
 # The unit tests in web/src stay in. `tsc -b` type-checks them, so they can fail a build.
 git -C "$repository_root" diff --quiet \
   "$CACHED_COMMIT_REF" \
@@ -39,6 +41,7 @@ git -C "$repository_root" diff --quiet \
   -- \
   ':(exclude)web/e2e' \
   ':(exclude)web/playwright.config.ts' \
+  ':(exclude)packages/runtime' \
   web \
   netlify.toml \
   .nvmrc \

@@ -122,6 +122,129 @@ jobs:
       - name: Dependency security audit
         run: npm audit --audit-level=high
 
+  runtime:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      filename: ${{ steps.pack.outputs.filename }}
+      integrity: ${{ steps.pack.outputs.integrity }}
+    defaults:
+      run:
+        working-directory: packages/runtime
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: packages/runtime/package-lock.json
+
+      - name: Install package dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Lint and build package
+        run: |
+          npm run lint
+          npm run build
+
+      - name: Test package and archive inspector
+        run: npm test
+
+      - name: Pack and inspect tarball
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          out_dir="${RUNNER_TEMP}/runtime-pack"
+          mkdir -p "$out_dir"
+          node scripts/pack-and-inspect.mjs \
+            --skip-build \
+            --out-dir "$out_dir" \
+            --output-manifest "${out_dir}/release-manifest.json" \
+            --write-sha512 "${out_dir}/integrity.sha512"
+
+          filename="$(node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).filename" "${out_dir}/release-manifest.json")"
+          integrity="$(node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')).integrity" "${out_dir}/release-manifest.json")"
+
+          {
+            echo "out_dir=$out_dir"
+            echo "filename=$filename"
+            echo "integrity=$integrity"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload packed runtime tarball
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: runtime-pack
+          path: ${{ steps.pack.outputs.out_dir }}
+          retention-days: 1
+
+      - name: Cache Chromium and WebKit
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-runtime-${{ runner.os }}-${{ runner.arch }}-ubuntu24-${{ hashFiles('packages/runtime/package-lock.json') }}
+
+      - name: Install Chromium and WebKit
+        run: |
+          npx playwright install chromium
+          npx playwright install --with-deps webkit
+
+      - name: Test package in Chromium and WebKit
+        env:
+          RUNTIME_TEST_TARBALL: ${{ steps.pack.outputs.out_dir }}/${{ steps.pack.outputs.filename }}
+          RUNTIME_TEST_EXPECTED_INTEGRITY: ${{ steps.pack.outputs.integrity }}
+        run: npm run test:browser
+
+      - name: Upload Playwright report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: runtime-playwright-report
+          path: packages/runtime/playwright-report/
+          retention-days: 14
+
+  consumer:
+    needs: [changes, runtime]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') && needs.runtime.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: web/runtimes/go/go.mod
+          cache-dependency-path: web/runtimes/go/go.sum
+
+      - name: Download packed runtime tarball
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: runtime-pack
+          path: ${{ runner.temp }}/runtime-pack
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Verify packed tarball in Hafa Code web app
+        run: |
+          node packages/runtime/scripts/verify-consumer.mjs \
+            --tarball "${{ runner.temp }}/runtime-pack/${{ needs.runtime.outputs.filename }}" \
+            --expected-integrity "${{ needs.runtime.outputs.integrity }}" \
+            --web-dir web
+
   # One part of the browser tests. Playwright deals whole spec files out to the parts, and each part
   # has a database, servers and one worker of its own.
   classroom-e2e-part:
