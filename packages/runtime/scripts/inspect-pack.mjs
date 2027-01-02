@@ -54,19 +54,26 @@ const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 export const DEFAULT_ALLOWED_EMAILS = Object.freeze([])
 
 const EMAIL_ADDRESS_RE =
-  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9.-])/g
+  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-]|\.[A-Za-z0-9])/g
+
+function keyPattern(body) {
+  return new RegExp(`(?:\\b|(?<=\\\\[bnrtfv0]|\\\\x[0-9A-Fa-f]{2}|\\\\u[0-9A-Fa-f]{4}))${body}\\b`)
+}
 
 const FORBIDDEN_CONTENT_RULES = [
   { label: 'private key PEM header', regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
-  { label: 'Anthropic API key', regex: /\bsk-ant-[A-Za-z0-9_-]{10,}\b/ },
-  { label: 'OpenAI API key', regex: /\bsk-(?:proj-[A-Za-z0-9_-]{12,}|(?!ant-)[A-Za-z0-9_-]{20,})\b/ },
-  { label: 'Google API key', regex: /\bAIza[0-9A-Za-z_-]{20,}\b/ },
-  { label: 'Resend API key', regex: /\bre_[A-Za-z0-9_-]{16,}\b/ },
-  { label: 'npm token', regex: /\bnpm_[A-Za-z0-9]{16,}\b/ },
-  { label: 'Clerk API key', regex: /\b(?:pk|sk)_(?:live|test)_[A-Za-z0-9]{10,}\b/ },
-  { label: 'Stripe key or webhook secret', regex: /\b(?:rk|whsec)_(?:live|test)?_?[A-Za-z0-9]{10,}\b/ },
-  { label: 'GitHub token', regex: /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}\b/ },
-  { label: 'AWS access key', regex: /\bAKIA[0-9A-Z]{16}\b/ },
+  { label: 'Anthropic API key', regex: keyPattern('sk-ant-[A-Za-z0-9_-]{10,}') },
+  { label: 'OpenAI API key', regex: keyPattern('sk-(?:proj-[A-Za-z0-9_-]{12,}|(?!ant-)[A-Za-z0-9_-]{20,})') },
+  { label: 'Google API key', regex: keyPattern('AIza[0-9A-Za-z_-]{20,}') },
+  {
+    label: 'Resend API key',
+    regex: keyPattern('re_(?=[A-Za-z0-9_]*[A-Z])(?=[A-Za-z0-9_]*[0-9])[A-Za-z0-9_]{20,}'),
+  },
+  { label: 'npm token', regex: keyPattern('npm_[A-Za-z0-9]{16,}') },
+  { label: 'Clerk API key', regex: keyPattern('(?:pk|sk)_(?:live|test)_[A-Za-z0-9]{10,}') },
+  { label: 'Stripe key or webhook secret', regex: keyPattern('(?:rk|whsec)_(?:live|test)?_?[A-Za-z0-9]{10,}') },
+  { label: 'GitHub token', regex: keyPattern('(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}') },
+  { label: 'AWS access key', regex: keyPattern('AKIA[0-9A-Z]{16}') },
   {
     label: 'secret or app environment variable',
     regex: /\b(?:DATABASE_URL|E2E_DATABASE_URL|SECRET_KEY_BASE|CLERK_SECRET_KEY|CLERK_PUBLISHABLE_KEY|VITE_CLERK_PUBLISHABLE_KEY|VITE_POSTHOG_KEY|POSTHOG_API_KEY|RESEND_API_KEY|STRIPE_SECRET_KEY|NETLIFY_AUTH_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|VITE_E2E_AUTH)\b/,

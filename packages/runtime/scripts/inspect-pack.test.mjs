@@ -191,11 +191,12 @@ describe('inspect-pack', () => {
       ['OpenAI legacy key', 'export const k = "sk-1234567890abcdefghij123456";\n', /OpenAI API key/],
       ['OpenAI project key', 'export const k = "sk-proj-1234567890abcdef1234";\n', /OpenAI API key/],
       ['Google API key', 'export const k = "AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe";\n', /Google API key/],
-      ['Resend API key', 'export const k = "re_123456789_abcdefghijklmnop";\n', /Resend API key/],
+      ['Resend API key', 'export const k = "re_123456789_Abcdefghijklmnop";\n', /Resend API key/],
       ['npm token', 'export const k = "npm_1234567890abcdef1234567890abcdef1234";\n', /npm token/],
       ['Clerk key', 'export const k = "pk_live_1234567890abcdef";\n', /Clerk API key/],
       ['Stripe webhook secret', 'export const s = "whsec_test_1234567890abcdef";\n', /Stripe key or webhook secret/],
       ['GitHub token', 'export const t = "ghp_123456789012345678901234567890123456";\n', /GitHub token/],
+      ['GitHub token after escaped newline', 'export const t = "prefix\\nghp_123456789012345678901234567890123456";\n', /GitHub token/],
       ['PEM private key', 'export const p = "-----BEGIN RSA PRIVATE KEY-----";\n', /private key PEM header/],
       ['env var', 'export const d = process.env.DATABASE_URL;\n', /secret or app environment variable/],
       ['Clerk bridge', 'export const c = "@clerk/clerk-react";\n', /Hafa Code account or analytics code/],
@@ -240,6 +241,70 @@ describe('inspect-pack', () => {
       )
     } finally {
       fixture.cleanup()
+    }
+  })
+
+  it('rejects sentence-ending email addresses while accepting versioned package specifiers', () => {
+    const readmeFixture = makeTarball(
+      validPackageFiles({
+        'package/README.md': '# @shimizu/hafa-runtime\n\nContact leon@example.com.\n',
+      }),
+    )
+    try {
+      assert.throws(() => inspectTarball(readmeFixture.tarballPath), /email address/)
+    } finally {
+      readmeFixture.cleanup()
+    }
+
+    const jsFixture = makeTarball(
+      validPackageFiles({
+        'package/dist/index.js': '// Ask learner@example.org.\nexport const ok = true;\n',
+      }),
+    )
+    try {
+      assert.throws(() => inspectTarball(jsFixture.tarballPath), /email address/)
+    } finally {
+      jsFixture.cleanup()
+    }
+
+    const specifiersFixture = makeTarball(
+      validPackageFiles({
+        'package/README.md':
+          '# @shimizu/hafa-runtime\n\nUses pyodide@314.0.3/full/pyodide.mjs and browser_wasi_shim@0.4.2.\n',
+        'package/dist/index.js':
+          'export const DEPS = ["pyodide@314.0.3/full/pyodide.mjs", "browser_wasi_shim@0.4.2"];\n',
+      }),
+    )
+    try {
+      const manifest = inspectTarball(specifiersFixture.tarballPath)
+      assert.equal(manifest.name, '@shimizu/hafa-runtime')
+    } finally {
+      specifiersFixture.cleanup()
+    }
+  })
+
+  it('allows ordinary re_ identifiers while rejecting real-shaped Resend API keys', () => {
+    const identifierFixture = makeTarball(
+      validPackageFiles({
+        'package/dist/index.js': 'export function re_raise_learner_error(err) { throw err; }\n',
+      }),
+    )
+    try {
+      const manifest = inspectTarball(identifierFixture.tarballPath)
+      assert.equal(manifest.name, '@shimizu/hafa-runtime')
+    } finally {
+      identifierFixture.cleanup()
+    }
+
+    const fakeKeyFixture = makeTarball(
+      validPackageFiles({
+        'package/dist/index.js': 'export const key = "re_98765432_AbCdEfGhIjKlMnOpQrStUvWx";\n',
+      }),
+    )
+    try {
+      assert.throws(() => inspectTarball(fakeKeyFixture.tarballPath), /Resend API key/)
+    } finally {
+      fakeKeyFixture.cleanup()
     }
   })
 

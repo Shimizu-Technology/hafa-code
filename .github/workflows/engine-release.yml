@@ -327,8 +327,16 @@ jobs:
             --notes-file "$notes_file"
             --verify-tag
           )
-          if [[ "$PRERELEASE" == "true" ]]; then
-            release_args+=(--prerelease)
-          fi
+          case "$PRERELEASE" in
+            true)
+              release_args+=(--prerelease)
+              ;;
+            false)
+              ;;
+            *)
+              echo "Invalid PRERELEASE value: '${PRERELEASE}' (expected 'true' or 'false')." >&2
+              exit 1
+              ;;
+          esac
 
           gh "${release_args[@]}"
