@@ -25,6 +25,8 @@ const ALLOWED_DIST_FILES = new Set([
   'package/dist/index.d.ts',
   'package/dist/protocol.js',
   'package/dist/protocol.d.ts',
+  'package/dist/integrity.js',
+  'package/dist/integrity.d.ts',
   'package/dist/limits.js',
   'package/dist/limits.d.ts',
   'package/dist/file-staging.js',

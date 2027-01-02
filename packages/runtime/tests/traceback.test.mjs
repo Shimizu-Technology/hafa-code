@@ -68,6 +68,12 @@ describe('traceback: locateError', () => {
       path: 'main.rb',
       line: 4,
     })
+
+    const prefixedSyntaxTb = 'SyntaxError: main.rb:2: syntax error, unexpected end-of-input'
+    assert.deepEqual(locateError('ruby', prefixedSyntaxTb, ['main.rb']), {
+      path: 'main.rb',
+      line: 2,
+    })
   })
 
   it('finds JavaScript stack trace and syntax error locations', () => {

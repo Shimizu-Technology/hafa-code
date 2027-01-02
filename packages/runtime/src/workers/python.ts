@@ -1,4 +1,9 @@
 import { loadPyodide, type PyodideInterface } from 'pyodide'
+import {
+  verifyBinaryIntegrity,
+  type BinaryAsset,
+  type BinarySource,
+} from '../integrity.js'
 import { createRunOutput, type RunOutput } from '../limits.js'
 import { parentDirectory, stageProjectFiles } from '../project-files.js'
 import {
@@ -30,6 +35,16 @@ const pyodideCache = new Map<string, Promise<PyodideInterface>>()
 
 export interface PythonLoadOptions {
   indexURL: string
+  /** Optional pre-fetched `pyodide.asm.wasm` bytes + pinned integrity (verified before instantiating). */
+  wasmBytes?: BinarySource
+  wasmIntegrity?: string
+  wasm?: BinaryAsset
+  /** Optional pre-fetched `python_stdlib.zip` bytes + pinned integrity (verified before instantiating). */
+  stdlibBytes?: BinarySource
+  stdlibIntegrity?: string
+  stdlib?: BinaryAsset
+  /** Called once Pyodide has finished booting. */
+  onReady?: () => void
 }
 
 export interface PythonRunContext {
@@ -46,6 +61,8 @@ export interface PythonHarnessOptions {
   source: string
   check: { code: string; readsError: boolean }
   stdinLines: string[]
+  /** Called once the runtime is ready to execute learner code so the host can start the check timer. */
+  onReady?: () => void
 }
 
 export interface PythonHarnessResult {
@@ -78,27 +95,131 @@ function destroySafe(value: unknown): void {
   }
 }
 
+function deleteGlobalSafe(pyodide: PyodideInterface, key: string): void {
+  try {
+    if (pyodide.globals.has(key)) {
+      pyodide.globals.delete(key)
+    }
+  } catch {
+    // Already removed.
+  }
+}
+
+function normalizeIndexURL(url: string): string {
+  return url.endsWith('/') ? url : `${url}/`
+}
+
 /**
  * Loads Pyodide from an explicit `indexURL` with `jsglobals: Object.create(null)`
  * so learner Python code cannot reach worker globals.
+ *
+ * When the host supplies `pyodide.asm.wasm` and/or `python_stdlib.zip` bytes alongside
+ * their pinned integrity digests, verifies every digest BEFORE instantiating Pyodide
+ * (refusing on mismatch) and feeds the verified bytes directly without re-fetching them.
+ * Falls back to the standard fetch path when no bytes are provided.
  */
-export function loadPythonRuntime({ indexURL }: PythonLoadOptions): Promise<PyodideInterface> {
+export async function loadPythonRuntime(options: PythonLoadOptions): Promise<PyodideInterface> {
+  const { indexURL } = options
   if (!indexURL) {
-    return Promise.reject(new RunnerValidationError('Python runtime requires an explicit indexURL.'))
+    throw new RunnerValidationError('Python runtime requires an explicit indexURL.')
   }
-  const existing = pyodideCache.get(indexURL)
-  if (existing) return existing
-  const promise = loadPyodide({
-    indexURL,
-    packages: [],
-    stdin: () => null,
-    jsglobals: Object.create(null),
-  }).catch((error) => {
-    pyodideCache.delete(indexURL)
+
+  const wasmBytes = options.wasm?.bytes ?? options.wasmBytes
+  const wasmIntegrity = options.wasm?.integrity ?? options.wasmIntegrity
+  const stdlibBytes = options.stdlib?.bytes ?? options.stdlibBytes
+  const stdlibIntegrity = options.stdlib?.integrity ?? options.stdlibIntegrity
+
+  // Always verify caller-provided bytes BEFORE consulting any cache or instantiating.
+  let verifiedWasm: Uint8Array<ArrayBuffer> | null = null
+  if (wasmBytes !== undefined) {
+    if (!wasmIntegrity) {
+      throw new RunnerValidationError('Python wasmBytes require a pinned integrity digest.')
+    }
+    verifiedWasm = await verifyBinaryIntegrity(wasmBytes, wasmIntegrity, 'pyodide.asm.wasm')
+  }
+
+  let verifiedStdlib: Uint8Array<ArrayBuffer> | null = null
+  if (stdlibBytes !== undefined) {
+    if (!stdlibIntegrity) {
+      throw new RunnerValidationError('Python stdlibBytes require a pinned integrity digest.')
+    }
+    verifiedStdlib = await verifyBinaryIntegrity(stdlibBytes, stdlibIntegrity, 'python_stdlib.zip')
+  }
+
+  const normalizedUrl = normalizeIndexURL(indexURL)
+  const cacheKey = `${normalizedUrl}|${wasmIntegrity ?? ''}|${stdlibIntegrity ?? ''}`
+  const existing = pyodideCache.get(cacheKey)
+  if (existing) {
+    const py = await existing
+    options.onReady?.()
+    return py
+  }
+
+  const bootPromise = (async () => {
+    const wasmTargetUrl = new URL('pyodide.asm.wasm', normalizedUrl).href
+    const stdlibTargetUrl = new URL('python_stdlib.zip', normalizedUrl).href
+    let stdlibBlobUrl: string | undefined
+    const originalFetch = globalThis.fetch
+
+    try {
+      if (verifiedStdlib) {
+        stdlibBlobUrl = URL.createObjectURL(
+          new Blob([verifiedStdlib], { type: 'application/zip' }),
+        )
+      }
+
+      if (verifiedWasm || verifiedStdlib) {
+        globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+          const href =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.href
+                : input.url
+          if (verifiedWasm && href === wasmTargetUrl) {
+            return Promise.resolve(
+              new Response(verifiedWasm, {
+                status: 200,
+                headers: { 'Content-Type': 'application/wasm' },
+              }),
+            )
+          }
+          if (verifiedStdlib && href === stdlibTargetUrl) {
+            return Promise.resolve(
+              new Response(verifiedStdlib, {
+                status: 200,
+                headers: { 'Content-Type': 'application/zip' },
+              }),
+            )
+          }
+          return originalFetch.call(globalThis, input, init)
+        }) as typeof fetch
+      }
+
+      return await loadPyodide({
+        indexURL: normalizedUrl,
+        ...(stdlibBlobUrl ? { stdLibURL: stdlibBlobUrl } : {}),
+        packages: [],
+        stdin: () => null,
+        jsglobals: Object.create(null),
+      })
+    } finally {
+      if (globalThis.fetch !== originalFetch) {
+        globalThis.fetch = originalFetch
+      }
+      if (stdlibBlobUrl) {
+        URL.revokeObjectURL(stdlibBlobUrl)
+      }
+    }
+  })().catch((error) => {
+    pyodideCache.delete(cacheKey)
     throw error
   })
-  pyodideCache.set(indexURL, promise)
-  return promise
+
+  pyodideCache.set(cacheKey, bootPromise)
+  const py = await bootPromise
+  options.onReady?.()
+  return py
 }
 
 export function resetPythonRuntimeCache(): void {
@@ -156,7 +277,6 @@ sys.path[:] = [
 sys.path.insert(0, _hafa_entry_dir)
 if _hafa_project_root != _hafa_entry_dir:
     sys.path.insert(0, _hafa_project_root)
-importlib.invalidate_caches()
 os.chdir(_hafa_project_root)
 sys.argv = [_hafa_entry_file]
 del _hafa_project_root, _hafa_entry_file, _hafa_entry_dir, _hafa_root_prefix
@@ -173,6 +293,17 @@ del _hafa_project_root, _hafa_entry_file, _hafa_entry_dir, _hafa_root_prefix
       entrySource = file.content
     }
   }
+
+  // Clear negative path_importer_cache entries and invalidate import caches AFTER files exist on disk.
+  pyodide.runPython(`
+import importlib, sys
+_hafa_root = ${JSON.stringify(projectRoot)}
+for _k in list(sys.path_importer_cache.keys()):
+    if _k == _hafa_root or str(_k).startswith(_hafa_root + "/"):
+        del sys.path_importer_cache[_k]
+importlib.invalidate_caches()
+del _hafa_root
+`)
 
   return { entryPath: safeEntry, entryFile, entryDir, stagedPaths, entrySource }
 }
@@ -353,6 +484,7 @@ builtins.input = __hafa_bound_input__
 del __hafa_bound_input__
 `)
 
+    ctx.post({ type: 'ready', id: req.id, bootId })
     ctx.post({ type: 'started', id: req.id, bootId })
 
     const runResult = await py.runPythonAsync(`
@@ -403,10 +535,10 @@ runpy.run_path(${JSON.stringify(staged.entryFile)}, run_name="__main__")
     destroySafe(pyAuthoredLines)
     destroySafe(boundInput)
     destroySafe(makeInputHelper)
-    py.globals.delete('__hafa_bound_input__')
-    py.globals.delete('_hafa_make_run_snapshot')
-    py.globals.delete('_hafa_make_oneshot_input')
-    py.globals.delete('_hafa_make_interactive_input')
+    deleteGlobalSafe(py, '__hafa_bound_input__')
+    deleteGlobalSafe(py, '_hafa_make_run_snapshot')
+    deleteGlobalSafe(py, '_hafa_make_oneshot_input')
+    deleteGlobalSafe(py, '_hafa_make_interactive_input')
     try {
       if (typeof restoreSnapshot === 'function') {
         ;(restoreSnapshot as () => void)()
@@ -551,7 +683,7 @@ _hafa_load_harness
   try {
     entrypointsTuple = (setupFactory as (src: string) => unknown)(h.source)
     destroySafe(setupFactory)
-    py.globals.delete('_hafa_load_harness')
+    deleteGlobalSafe(py, '_hafa_load_harness')
 
     const tupleObj = entrypointsTuple as { toJs?: never; get?: (i: number) => unknown } & Record<number, unknown>
     // Extract each callable proxy from the returned Python tuple.
@@ -588,6 +720,9 @@ _hafa_load_harness
     py.setStdout(makeCaptureStream('stdout'))
     py.setStderr(makeCaptureStream('stderr'))
     py.setStdin({ stdin: () => null })
+
+    // Runtime is booted and prepared; signal ready before learner code starts.
+    h.onReady?.()
 
     // 4. run_student(scope, source, path)
     let studentError: string | null = null
@@ -634,7 +769,7 @@ _hafa_load_harness
             scope: unknown,
             out: string,
             src: string,
-            err: string | null,
+            err: string | undefined,
             checkCode: string,
             readsError: boolean,
           ) => unknown
@@ -642,7 +777,7 @@ _hafa_load_harness
           scopeProxy,
           stdout,
           staged.entrySource,
-          studentError,
+          studentError ?? undefined,
           h.check.code,
           h.check.readsError,
         )
@@ -693,7 +828,7 @@ _hafa_load_harness
     destroySafe(snapshotFn)
     destroySafe(entrypointsTuple)
     destroySafe(setupFactory)
-    py.globals.delete('_hafa_load_harness')
+    deleteGlobalSafe(py, '_hafa_load_harness')
 
     // 7. restore(), always, and ONLY after step 6.
     try {

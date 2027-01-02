@@ -4,7 +4,8 @@ export const PYTHON_PROJECT_ROOT = '/home/pyodide/project'
 export const RUBY_PROJECT_ROOT = '/csg/project'
 
 const PYTHON_FRAME_LINE = /^(\s*)File "([^"]+)", line (\d+)(.*)$/
-const RUBY_FRAME_LINE = /^\s*(?:from\s+)?([^\s:][^:\n]*):(\d+)(?::|$)/
+const RUBY_FRAME_LINE =
+  /^\s*(?:from\s+|[A-Za-z_][\w:]*:\s+)?([^\s:][^:\n]*):(\d+)(?::|$)/
 const JS_PAREN_FRAME_LINE = /^\s*at\s+.*?\(([^()\n]+?):(\d+)(?::\d+)?\)\s*$/
 const JS_BARE_FRAME_LINE = /^\s*at\s+([^\s()\n]+?):(\d+)(?::\d+)?\s*$/
 const JS_SYNTAX_LINE = /\(([^()\n]+?):(\d+)(?::\d+)?\)\s*$/

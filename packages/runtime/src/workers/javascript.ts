@@ -6,6 +6,11 @@ import {
   type QuickJSHandle,
   type QuickJSWASMModule,
 } from 'quickjs-emscripten'
+import {
+  verifyBinaryIntegrity,
+  type BinaryAsset,
+  type BinarySource,
+} from '../integrity.js'
 import { analyzeJavaScriptProject, bundleJavaScriptProject } from '../js-analysis.js'
 import { createRunOutput } from '../limits.js'
 import { stageProjectFiles, type JsAnalysis } from '../project-files.js'
@@ -32,6 +37,19 @@ const MAX_STACK_SIZE_BYTES = 512 * 1024
 
 const quickJsCache = new Map<string, Promise<QuickJSWASMModule>>()
 
+export interface QuickJsLoadOptions {
+  /** Fallback fetch URL when `wasmBytes` / `wasm` is not supplied. */
+  wasmUrl?: string
+  /** Optional pre-fetched QuickJS WASM bytes handed in by the host (verified before instantiating). */
+  wasmBytes?: BinarySource
+  /** Pinned SRI/hex integrity digest (required whenever `wasmBytes` is supplied; also checked on fetch if set). */
+  integrity?: string
+  /** Optional `{ bytes, integrity }` bundle alternative to `wasmBytes` + `integrity`. */
+  wasm?: BinaryAsset
+  /** Called once QuickJS WASM has finished booting. */
+  onReady?: () => void
+}
+
 export interface JsRunContext {
   post(event: RunEvent): void
 }
@@ -51,6 +69,8 @@ export interface JsDecodeContext {
 export interface JsHarnessOptions<V> {
   prepare(vm: QuickJSContext): void
   decode(vm: QuickJSContext, ctx: JsDecodeContext): V
+  /** Called once the QuickJS context is booted and prepared, right before learner code executes. */
+  onReady?: () => void
 }
 
 export interface JsHarnessResult<V> {
@@ -60,24 +80,77 @@ export interface JsHarnessResult<V> {
 }
 
 /**
- * Loads the QuickJS WASM module from an explicit `wasmUrl`.
+ * Loads the QuickJS WASM module.
+ * - Accepts pre-fetched QuickJS WASM bytes (`ArrayBuffer | Uint8Array`) with a pinned `integrity`
+ *   digest, verifying the integrity BEFORE instantiating (refusing on mismatch).
+ * - Falls back to fetching `wasmUrl` when no bytes are provided (and verifies `integrity` if given).
  */
-export function loadQuickJs(wasmUrl: string): Promise<QuickJSWASMModule> {
+export async function loadQuickJs(
+  wasmUrlOrOptions: string | QuickJsLoadOptions,
+): Promise<QuickJSWASMModule> {
+  const options: QuickJsLoadOptions =
+    typeof wasmUrlOrOptions === 'string' ? { wasmUrl: wasmUrlOrOptions } : wasmUrlOrOptions
+
+  const wasmBytes = options.wasm?.bytes ?? options.wasmBytes
+  const integrity = options.wasm?.integrity ?? options.integrity
+
+  if (wasmBytes !== undefined) {
+    if (!integrity) {
+      throw new RunnerValidationError('QuickJS wasmBytes require a pinned integrity digest.')
+    }
+    // Always verify bytes BEFORE consulting cache or instantiating.
+    const verified = await verifyBinaryIntegrity(wasmBytes, integrity, 'quickjs.wasm')
+    const cacheKey = `bytes:${integrity}`
+    const existing = quickJsCache.get(cacheKey)
+    if (existing) {
+      const qjs = await existing
+      options.onReady?.()
+      return qjs
+    }
+    const promise = newQuickJSWASMModule(
+      newVariant(RELEASE_SYNC, { wasmBinary: verified.buffer }),
+    ).catch((error) => {
+      quickJsCache.delete(cacheKey)
+      throw error
+    })
+    quickJsCache.set(cacheKey, promise)
+    const qjs = await promise
+    options.onReady?.()
+    return qjs
+  }
+
+  const wasmUrl = options.wasmUrl
   if (!wasmUrl) {
-    return Promise.reject(
-      new RunnerValidationError('JavaScript runtime requires an explicit wasmUrl.'),
+    throw new RunnerValidationError(
+      'JavaScript runtime requires either wasmBytes or an explicit wasmUrl.',
     )
   }
-  const existing = quickJsCache.get(wasmUrl)
-  if (existing) return existing
-  const promise = newQuickJSWASMModule(
-    newVariant(RELEASE_SYNC, { wasmLocation: wasmUrl }),
-  ).catch((error) => {
-    quickJsCache.delete(wasmUrl)
+  const cacheKey = `url:${wasmUrl}|${integrity ?? ''}`
+  const existing = quickJsCache.get(cacheKey)
+  if (existing) {
+    const qjs = await existing
+    options.onReady?.()
+    return qjs
+  }
+  const promise = (async () => {
+    if (integrity) {
+      const response = await fetch(wasmUrl, { credentials: 'omit' })
+      if (!response.ok) {
+        throw new Error(`Could not load QuickJS runtime (HTTP ${response.status}).`)
+      }
+      const buffer = await response.arrayBuffer()
+      const verified = await verifyBinaryIntegrity(buffer, integrity, 'quickjs.wasm')
+      return newQuickJSWASMModule(newVariant(RELEASE_SYNC, { wasmBinary: verified.buffer }))
+    }
+    return newQuickJSWASMModule(newVariant(RELEASE_SYNC, { wasmLocation: wasmUrl }))
+  })().catch((error) => {
+    quickJsCache.delete(cacheKey)
     throw error
   })
-  quickJsCache.set(wasmUrl, promise)
-  return promise
+  quickJsCache.set(cacheKey, promise)
+  const qjs = await promise
+  options.onReady?.()
+  return qjs
 }
 
 export function resetQuickJsCache(): void {
@@ -184,6 +257,7 @@ export async function runJavaScript(
   const analysis = analyzeJavaScriptProject(staged.files, staged.entryPath)
   const bundled = bundleJavaScriptProject(staged.files, staged.entryPath, analysis)
 
+  ctx.post({ type: 'ready', id: req.id, bootId })
   ctx.post({ type: 'started', id: req.id, bootId })
 
   if (analysis.moduleProgram && analysis.syntaxError) {
@@ -437,6 +511,9 @@ export async function runJavaScriptHarness<V>(
 
     // Pre-run entry BEFORE any learner code executes.
     h.prepare(vm)
+
+    // QuickJS context is booted and prepared; signal ready before learner code starts.
+    h.onReady?.()
 
     resetDeadline()
     let outcome: RunOutcome | 'timeout' = 'ok'

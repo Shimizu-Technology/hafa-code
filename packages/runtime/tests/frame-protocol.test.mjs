@@ -16,62 +16,63 @@ const sampleRequest = {
   limits: { executionMs: 5000, startupMs: 120000, outputChars: 100000 },
 }
 
-describe('frame-protocol: validateHostMessage', () => {
-  it('accepts valid host envelopes for each message type', () => {
-    assert.equal(
-      validateHostMessage({ v: FRAME_PROTOCOL_VERSION, t: 'warmup', id: 'w1' }, { kind: 'python' }).ok,
-      true,
+describe('frame-protocol: validateHostMessage(value, kind)', () => {
+  it('returns the validated message for each valid host envelope', () => {
+    assert.deepEqual(
+      validateHostMessage({ v: FRAME_PROTOCOL_VERSION, t: 'warmup', id: 'w1' }, 'python'),
+      { v: 1, t: 'warmup', id: 'w1' },
     )
-    assert.equal(
-      validateHostMessage({ v: 1, t: 'stop', id: 'req-1' }, { kind: 'python' }).ok,
-      true,
+    assert.deepEqual(validateHostMessage({ v: 1, t: 'stop', id: 'req-1' }, 'python'), {
+      v: 1,
+      t: 'stop',
+      id: 'req-1',
+    })
+    assert.deepEqual(
+      validateHostMessage({ v: 1, t: 'stdin', id: 'req-1', value: 'hello' }, 'python'),
+      { v: 1, t: 'stdin', id: 'req-1', value: 'hello' },
     )
-    assert.equal(
-      validateHostMessage({ v: 1, t: 'stdin', id: 'req-1', value: 'hello' }, { kind: 'python' }).ok,
-      true,
+    const runMsg = validateHostMessage({ v: 1, t: 'run', id: 'req-1', request: sampleRequest }, 'python')
+    assert.ok(runMsg && runMsg.t === 'run' && runMsg.request.entryPath === 'main.py')
+
+    const checkMsg = validateHostMessage(
+      {
+        v: 1,
+        t: 'check',
+        id: 'req-1',
+        request: { ...sampleRequest, mode: 'oneshot' },
+        checkId: 'c1',
+        check: { code: 'assert True', readsError: false },
+      },
+      'python',
     )
-    assert.equal(
-      validateHostMessage({ v: 1, t: 'run', id: 'req-1', request: sampleRequest }, { kind: 'python' }).ok,
-      true,
-    )
+    assert.ok(checkMsg && checkMsg.t === 'check' && checkMsg.checkId === 'c1')
+  })
+
+  it('returns null for host-sent assets, extra keys, wrong version, mismatched ids, and kind violations', () => {
+    // Host-sent assets rejected
     assert.equal(
       validateHostMessage(
         {
           v: 1,
-          t: 'check',
+          t: 'run',
           id: 'req-1',
-          request: { ...sampleRequest, mode: 'oneshot' },
-          checkId: 'c1',
-          check: { code: 'assert True', readsError: false },
+          request: { ...sampleRequest, assets: { indexURL: 'https://evil.example/' } },
         },
-        { kind: 'python' },
-      ).ok,
-      true,
-    )
-  })
-
-  it('rejects host-sent assets, extra keys, wrong version, mismatched ids, and kind violations', () => {
-    // Host-sent assets dropped/rejected
-    assert.equal(
-      validateHostMessage({
-        v: 1,
-        t: 'run',
-        id: 'req-1',
-        request: { ...sampleRequest, assets: { indexURL: 'https://evil.example/' } },
-      }).ok,
-      false,
+        'python',
+      ),
+      null,
     )
 
     // Extra envelope key
-    assert.equal(validateHostMessage({ v: 1, t: 'warmup', id: 'w1', extra: true }).ok, false)
+    assert.equal(validateHostMessage({ v: 1, t: 'warmup', id: 'w1', extra: true }, 'python'), null)
 
     // Wrong version
-    assert.equal(validateHostMessage({ v: 2, t: 'warmup', id: 'w1' }).ok, false)
+    assert.equal(validateHostMessage({ v: 2, t: 'warmup', id: 'w1' }, 'python'), null)
 
     // Mismatched request.id vs envelope id
     assert.equal(
-      validateHostMessage({ v: 1, t: 'run', id: 'other', request: sampleRequest }).ok,
-      false,
+      validateHostMessage({ v: 1, t: 'run', id: 'other', request: sampleRequest }, 'python'),
+      null,
     )
 
     // ruby-run forbids check messages and oneshot runs
@@ -81,42 +82,65 @@ describe('frame-protocol: validateHostMessage', () => {
           v: 1,
           t: 'check',
           id: 'req-1',
-          request: { ...sampleRequest, language: 'ruby', mode: 'oneshot', entryPath: 'main.rb', files: [{ path: 'main.rb', content: 'puts 1' }] },
+          request: {
+            ...sampleRequest,
+            language: 'ruby',
+            mode: 'oneshot',
+            entryPath: 'main.rb',
+            files: [{ path: 'main.rb', content: 'puts 1' }],
+          },
           checkId: 'c1',
           check: { code: 'assert true', readsError: false },
         },
-        { kind: 'ruby-run' },
-      ).ok,
-      false,
+        'ruby-run',
+      ),
+      null,
     )
 
-    // ruby-check forbids stdin messages and interactive runs
+    // ruby-check forbids stdin messages
     assert.equal(
-      validateHostMessage({ v: 1, t: 'stdin', id: 'req-1', value: 'hi' }, { kind: 'ruby-check' }).ok,
-      false,
+      validateHostMessage({ v: 1, t: 'stdin', id: 'req-1', value: 'hi' }, 'ruby-check'),
+      null,
     )
 
     // stdin length limit
     assert.equal(
       validateHostMessage(
         { v: 1, t: 'stdin', id: 'req-1', value: 'x'.repeat(MAX_STDIN_CHARS + 1) },
-        { kind: 'python' },
-      ).ok,
-      false,
+        'python',
+      ),
+      null,
     )
   })
 })
 
-describe('frame-protocol: validateFrameMessage', () => {
-  it('accepts valid ready, event, and check_result messages', () => {
-    assert.equal(
+describe('frame-protocol: validateFrameMessage(value, kind)', () => {
+  it('returns the validated message for ready, event (including ready event), and check_result', () => {
+    assert.deepEqual(
       validateFrameMessage(
         { v: 1, t: 'ready', id: 'boot', kind: 'python', bootId: 'abc123' },
-        { kind: 'python' },
-      ).ok,
-      true,
+        'python',
+      ),
+      { v: 1, t: 'ready', id: 'boot', kind: 'python', bootId: 'abc123' },
     )
-    assert.equal(
+    assert.deepEqual(
+      validateFrameMessage(
+        {
+          v: 1,
+          t: 'event',
+          id: 'req-1',
+          event: { type: 'ready', id: 'req-1', bootId: 'b1' },
+        },
+        'ruby-check',
+      ),
+      {
+        v: 1,
+        t: 'event',
+        id: 'req-1',
+        event: { type: 'ready', id: 'req-1', bootId: 'b1' },
+      },
+    )
+    assert.deepEqual(
       validateFrameMessage(
         {
           v: 1,
@@ -124,11 +148,16 @@ describe('frame-protocol: validateFrameMessage', () => {
           id: 'req-1',
           event: { type: 'output', id: 'req-1', stream: 'stdout', text: 'hi\n' },
         },
-        { kind: 'python' },
-      ).ok,
-      true,
+        'python',
+      ),
+      {
+        v: 1,
+        t: 'event',
+        id: 'req-1',
+        event: { type: 'output', id: 'req-1', stream: 'stdout', text: 'hi\n' },
+      },
     )
-    assert.equal(
+    assert.deepEqual(
       validateFrameMessage(
         {
           v: 1,
@@ -138,13 +167,21 @@ describe('frame-protocol: validateFrameMessage', () => {
           verdict: { status: 'pass', message: 'Passed' },
           stdout: 'hi\n',
         },
-        { kind: 'ruby-check', maxOutputChars: 100 },
-      ).ok,
-      true,
+        'ruby-check',
+        { maxOutputChars: 100 },
+      ),
+      {
+        v: 1,
+        t: 'check_result',
+        id: 'req-1',
+        checkId: 'c1',
+        verdict: { status: 'pass', message: 'Passed' },
+        stdout: 'hi\n',
+      },
     )
   })
 
-  it('rejects ruby-run check_result, input_request from ruby-check/js, mismatched event.id, and oversized payloads', () => {
+  it('returns null for ruby-run check_result, input_request from ruby-check/js, mismatched event.id, and oversized payloads', () => {
     // check_result never from ruby-run
     assert.equal(
       validateFrameMessage(
@@ -156,9 +193,9 @@ describe('frame-protocol: validateFrameMessage', () => {
           verdict: { status: 'pass', message: 'ok' },
           stdout: '',
         },
-        { kind: 'ruby-run' },
-      ).ok,
-      false,
+        'ruby-run',
+      ),
+      null,
     )
 
     // input_request only from python and ruby-run
@@ -170,9 +207,9 @@ describe('frame-protocol: validateFrameMessage', () => {
           id: 'req-1',
           event: { type: 'input_request', id: 'req-1', prompt: '' },
         },
-        { kind: 'ruby-check' },
-      ).ok,
-      false,
+        'ruby-check',
+      ),
+      null,
     )
     assert.equal(
       validateFrameMessage(
@@ -182,36 +219,42 @@ describe('frame-protocol: validateFrameMessage', () => {
           id: 'req-1',
           event: { type: 'input_request', id: 'req-1', prompt: '' },
         },
-        { kind: 'javascript' },
-      ).ok,
-      false,
+        'javascript',
+      ),
+      null,
     )
 
     // event.id must equal envelope id
     assert.equal(
-      validateFrameMessage({
-        v: 1,
-        t: 'event',
-        id: 'req-1',
-        event: { type: 'started', id: 'req-2', bootId: 'b1' },
-      }).ok,
-      false,
+      validateFrameMessage(
+        {
+          v: 1,
+          t: 'event',
+          id: 'req-1',
+          event: { type: 'started', id: 'req-2', bootId: 'b1' },
+        },
+        'python',
+      ),
+      null,
     )
 
     // output chunk limit
     assert.equal(
-      validateFrameMessage({
-        v: 1,
-        t: 'event',
-        id: 'req-1',
-        event: {
-          type: 'output',
+      validateFrameMessage(
+        {
+          v: 1,
+          t: 'event',
           id: 'req-1',
-          stream: 'stdout',
-          text: 'x'.repeat(MAX_OUTPUT_EVENT_CHARS + 1),
+          event: {
+            type: 'output',
+            id: 'req-1',
+            stream: 'stdout',
+            text: 'x'.repeat(MAX_OUTPUT_EVENT_CHARS + 1),
+          },
         },
-      }).ok,
-      false,
+        'python',
+      ),
+      null,
     )
 
     // verdict message limit
@@ -225,9 +268,9 @@ describe('frame-protocol: validateFrameMessage', () => {
           verdict: { status: 'fail', message: 'x'.repeat(MAX_CHECK_MESSAGE_CHARS + 1) },
           stdout: '',
         },
-        { kind: 'python' },
-      ).ok,
-      false,
+        'python',
+      ),
+      null,
     )
 
     // check_result stdout limit
@@ -241,9 +284,10 @@ describe('frame-protocol: validateFrameMessage', () => {
           verdict: { status: 'pass', message: 'ok' },
           stdout: 'x'.repeat(101),
         },
-        { kind: 'python', maxOutputChars: 100 },
-      ).ok,
-      false,
+        'python',
+        { maxOutputChars: 100 },
+      ),
+      null,
     )
   })
 })

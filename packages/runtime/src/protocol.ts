@@ -68,6 +68,7 @@ export interface ErrorLocation {
 }
 
 export type RunEvent =
+  | { type: 'ready'; id: string; bootId: string }
   | { type: 'started'; id: string; bootId: string }
   | { type: 'output'; id: string; stream: 'stdout' | 'stderr'; text: string }
   | { type: 'input_request'; id: string; prompt: string }

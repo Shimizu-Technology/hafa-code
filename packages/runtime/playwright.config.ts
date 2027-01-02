@@ -6,7 +6,9 @@ const baseURL = `http://127.0.0.1:${port}`
 export default defineConfig({
   testDir: './tests',
   testMatch: '*.spec.ts',
-  fullyParallel: true,
+  timeout: 120_000,
+  fullyParallel: false,
+  workers: 1,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [['line'], ['html', { open: 'never' }]] : 'line',
@@ -28,6 +30,6 @@ export default defineConfig({
     command: `node tests/browser-server.mjs ${port}`,
     url: `${baseURL}/health`,
     reuseExistingServer: false,
-    timeout: 30_000,
+    timeout: 60_000,
   },
 })

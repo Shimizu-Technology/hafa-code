@@ -10,6 +10,11 @@ import {
   type Inode,
 } from '@bjorn3/browser_wasi_shim'
 import { RubyVM } from '@ruby/wasm-wasi'
+import {
+  verifyBinaryIntegrity,
+  type BinaryAsset,
+  type BinarySource,
+} from '../integrity.js'
 import { createRunOutput } from '../limits.js'
 import {
   buildRubyFileTable,
@@ -46,6 +51,19 @@ const RUBY_WASI_ARGS = ['ruby.wasm', '--disable-gems', '-EUTF-8', '-W0', '-e_=0'
 const rubyModuleCache = new Map<string, Promise<WebAssembly.Module>>()
 const utf8Encoder = new TextEncoder()
 
+export interface RubyLoadOptions {
+  /** Fallback fetch URL when `wasmBytes` / `wasm` is not supplied. */
+  wasmUrl?: string
+  /** Optional pre-fetched `ruby.wasm` bytes handed in by the host (verified before compiling). */
+  wasmBytes?: BinarySource
+  /** Pinned SRI/hex integrity digest (required whenever `wasmBytes` is supplied; also checked on fetch if set). */
+  integrity?: string
+  /** Optional `{ bytes, integrity }` bundle alternative to `wasmBytes` + `integrity`. */
+  wasm?: BinaryAsset
+  /** Called once the Ruby WebAssembly module has finished loading/compiling. */
+  onReady?: () => void
+}
+
 export interface RubyRunContext {
   post(event: RunEvent): void
   onInputBridge?(bridge: StdinBridge): void
@@ -55,6 +73,8 @@ export interface RubyHarnessOptions {
   source: string
   nonce: string
   extraFiles: Record<string, string>
+  /** Called once the fresh Ruby WASI VM has finished booting, right before `vm.eval(h.source)`. */
+  onReady?: () => void
 }
 
 export interface RubyHarnessResult {
@@ -135,14 +155,54 @@ function disableJsBridge(imports: WebAssembly.Imports): void {
 }
 
 /**
- * Fetches and compiles the Ruby WebAssembly module from an explicit `wasmUrl`.
+ * Loads and compiles the Ruby WebAssembly module.
+ * - Accepts pre-fetched `ruby.wasm` bytes (`ArrayBuffer | Uint8Array`) with a pinned `integrity`
+ *   digest, verifying the integrity BEFORE calling `WebAssembly.compile` (refusing on mismatch).
+ * - Falls back to fetching `wasmUrl` when no bytes are provided (and verifies `integrity` if given).
  */
-export function loadRubyModule(wasmUrl: string): Promise<WebAssembly.Module> {
-  if (!wasmUrl) {
-    return Promise.reject(new RunnerValidationError('Ruby runtime requires an explicit wasmUrl.'))
+export async function loadRubyModule(
+  wasmUrlOrOptions: string | RubyLoadOptions,
+): Promise<WebAssembly.Module> {
+  const options: RubyLoadOptions =
+    typeof wasmUrlOrOptions === 'string' ? { wasmUrl: wasmUrlOrOptions } : wasmUrlOrOptions
+
+  const wasmBytes = options.wasm?.bytes ?? options.wasmBytes
+  const integrity = options.wasm?.integrity ?? options.integrity
+
+  if (wasmBytes !== undefined) {
+    if (!integrity) {
+      throw new RunnerValidationError('Ruby wasmBytes require a pinned integrity digest.')
+    }
+    // Always verify bytes BEFORE touching the cache or compiling.
+    const verified = await verifyBinaryIntegrity(wasmBytes, integrity, 'ruby.wasm')
+    const cacheKey = `bytes:${integrity}`
+    const existing = rubyModuleCache.get(cacheKey)
+    if (existing) {
+      const mod = await existing
+      options.onReady?.()
+      return mod
+    }
+    const promise = WebAssembly.compile(verified).catch((error) => {
+      rubyModuleCache.delete(cacheKey)
+      throw error
+    })
+    rubyModuleCache.set(cacheKey, promise)
+    const mod = await promise
+    options.onReady?.()
+    return mod
   }
-  const existing = rubyModuleCache.get(wasmUrl)
-  if (existing) return existing
+
+  const wasmUrl = options.wasmUrl
+  if (!wasmUrl) {
+    throw new RunnerValidationError('Ruby runtime requires either wasmBytes or an explicit wasmUrl.')
+  }
+  const cacheKey = `url:${wasmUrl}|${integrity ?? ''}`
+  const existing = rubyModuleCache.get(cacheKey)
+  if (existing) {
+    const mod = await existing
+    options.onReady?.()
+    return mod
+  }
   const promise = fetch(wasmUrl, { credentials: 'omit' })
     .then((response) => {
       if (!response.ok) {
@@ -150,13 +210,21 @@ export function loadRubyModule(wasmUrl: string): Promise<WebAssembly.Module> {
       }
       return response.arrayBuffer()
     })
-    .then((buffer) => WebAssembly.compile(buffer))
+    .then(async (buffer) => {
+      if (integrity) {
+        const verified = await verifyBinaryIntegrity(buffer, integrity, 'ruby.wasm')
+        return WebAssembly.compile(verified)
+      }
+      return WebAssembly.compile(buffer)
+    })
     .catch((error) => {
-      rubyModuleCache.delete(wasmUrl)
+      rubyModuleCache.delete(cacheKey)
       throw error
     })
-  rubyModuleCache.set(wasmUrl, promise)
-  return promise
+  rubyModuleCache.set(cacheKey, promise)
+  const mod = await promise
+  options.onReady?.()
+  return mod
 }
 
 export function resetRubyModuleCache(): void {
@@ -242,6 +310,7 @@ export async function runRubyInteractive(
       args: RUBY_WASI_ARGS,
     } as Parameters<typeof RubyVM.instantiateModule>[0])
 
+    ctx.post({ type: 'ready', id: req.id, bootId })
     ctx.post({ type: 'started', id: req.id, bootId })
 
     const rubyHash = Object.entries(fileTable.fileMap)
@@ -436,6 +505,7 @@ export async function runRubyOneShot(
       addToImports: disableJsBridge,
     } as Parameters<typeof RubyVM.instantiateModule>[0])
 
+    ctx.post({ type: 'ready', id: req.id, bootId })
     ctx.post({ type: 'started', id: req.id, bootId })
 
     try {
@@ -632,6 +702,9 @@ export async function runRubyHarness(
     args: RUBY_WASI_ARGS,
     addToImports: disableJsBridge,
   } as Parameters<typeof RubyVM.instantiateModule>[0])
+
+  // Ruby WASI VM has finished booting; signal ready so the host starts the check timer now.
+  h.onReady?.()
 
   let outcome: RunOutcome | 'timeout' = 'ok'
   try {

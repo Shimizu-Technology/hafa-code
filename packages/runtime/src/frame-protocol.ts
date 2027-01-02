@@ -224,6 +224,14 @@ function validateRunEvent(raw: unknown): MessageValidationResult<RunEvent> {
   if (!isNonEmptyString(raw.id)) return { ok: false, error: 'event.id must be a non-empty string.' }
 
   switch (raw.type) {
+    case 'ready': {
+      const keyErr = hasExactKeys(raw, ['type', 'id', 'bootId'])
+      if (keyErr) return { ok: false, error: `event: ${keyErr}` }
+      if (!isNonEmptyString(raw.bootId)) {
+        return { ok: false, error: 'event.bootId must be a non-empty string.' }
+      }
+      return { ok: true, value: { type: 'ready', id: raw.id, bootId: raw.bootId } }
+    }
     case 'started': {
       const keyErr = hasExactKeys(raw, ['type', 'id', 'bootId'])
       if (keyErr) return { ok: false, error: `event: ${keyErr}` }
@@ -367,109 +375,67 @@ function validateRunEvent(raw: unknown): MessageValidationResult<RunEvent> {
 /**
  * Validates a Host -> Frame envelope against exact keys, version, types, bounds, and frame kind.
  * Host-sent `assets` fields are rejected (assets are frame-owned).
+ * Returns the validated message, or `null` if invalid.
  */
 export function validateHostMessage(
-  raw: unknown,
-  options?: { kind?: FrameKind },
-): MessageValidationResult<HostToFrameMessage> {
-  if (!isPlainObject(raw)) return { ok: false, error: 'Message must be a plain object.' }
-  if (raw.v !== FRAME_PROTOCOL_VERSION) {
-    return { ok: false, error: `Unsupported protocol version: ${String(raw.v)}` }
-  }
-  if (!isNonEmptyString(raw.id)) {
-    return { ok: false, error: 'Message id must be a non-empty string.' }
-  }
-  if (typeof raw.t !== 'string') {
-    return { ok: false, error: 'Message type t must be a string.' }
-  }
+  value: unknown,
+  kind?: FrameKind,
+): HostToFrameMessage | null {
+  if (!isPlainObject(value)) return null
+  if (value.v !== FRAME_PROTOCOL_VERSION) return null
+  if (!isNonEmptyString(value.id)) return null
+  if (typeof value.t !== 'string') return null
 
-  const kind = options?.kind
-
-  switch (raw.t) {
+  switch (value.t) {
     case 'warmup': {
-      const keyErr = hasExactKeys(raw, ['v', 't', 'id'])
-      if (keyErr) return { ok: false, error: keyErr }
-      return { ok: true, value: { v: 1, t: 'warmup', id: raw.id } }
+      if (hasExactKeys(value, ['v', 't', 'id'])) return null
+      return { v: 1, t: 'warmup', id: value.id }
     }
     case 'stop': {
-      const keyErr = hasExactKeys(raw, ['v', 't', 'id'])
-      if (keyErr) return { ok: false, error: keyErr }
-      return { ok: true, value: { v: 1, t: 'stop', id: raw.id } }
+      if (hasExactKeys(value, ['v', 't', 'id'])) return null
+      return { v: 1, t: 'stop', id: value.id }
     }
     case 'stdin': {
-      const keyErr = hasExactKeys(raw, ['v', 't', 'id', 'value'])
-      if (keyErr) return { ok: false, error: keyErr }
-      if (kind && kind !== 'python' && kind !== 'ruby-run') {
-        return { ok: false, error: `stdin messages are not allowed for frame kind "${kind}".` }
-      }
-      if (typeof raw.value !== 'string') {
-        return { ok: false, error: 'stdin value must be a string.' }
-      }
-      if (raw.value.length > MAX_STDIN_CHARS) {
-        return { ok: false, error: `stdin value exceeds ${MAX_STDIN_CHARS} characters.` }
-      }
-      return { ok: true, value: { v: 1, t: 'stdin', id: raw.id, value: raw.value } }
+      if (hasExactKeys(value, ['v', 't', 'id', 'value'])) return null
+      if (kind && kind !== 'python' && kind !== 'ruby-run') return null
+      if (typeof value.value !== 'string') return null
+      if (value.value.length > MAX_STDIN_CHARS) return null
+      return { v: 1, t: 'stdin', id: value.id, value: value.value }
     }
     case 'run': {
-      const keyErr = hasExactKeys(raw, ['v', 't', 'id', 'request'])
-      if (keyErr) return { ok: false, error: keyErr }
-      const req = validateHostRunRequest(raw.request)
-      if (!req.ok) return req
-      if (req.value.id !== raw.id) {
-        return { ok: false, error: 'request.id must equal envelope id.' }
-      }
-      if (kind) {
-        const kindErr = requestMatchesKind(req.value, kind, 'run')
-        if (kindErr) return { ok: false, error: kindErr }
-      }
-      return { ok: true, value: { v: 1, t: 'run', id: raw.id, request: req.value } }
+      if (hasExactKeys(value, ['v', 't', 'id', 'request'])) return null
+      const req = validateHostRunRequest(value.request)
+      if (!req.ok) return null
+      if (req.value.id !== value.id) return null
+      if (kind && requestMatchesKind(req.value, kind, 'run')) return null
+      return { v: 1, t: 'run', id: value.id, request: req.value }
     }
     case 'check': {
-      const keyErr = hasExactKeys(raw, ['v', 't', 'id', 'request', 'checkId', 'check'])
-      if (keyErr) return { ok: false, error: keyErr }
-      if (!isNonEmptyString(raw.checkId)) {
-        return { ok: false, error: 'checkId must be a non-empty string.' }
-      }
-      if (!isPlainObject(raw.check)) {
-        return { ok: false, error: 'check must be an object.' }
-      }
-      const checkKeyErr = hasExactKeys(raw.check, ['code', 'readsError'])
-      if (checkKeyErr) return { ok: false, error: `check: ${checkKeyErr}` }
-      if (typeof raw.check.code !== 'string') {
-        return { ok: false, error: 'check.code must be a string.' }
-      }
-      if (typeof raw.check.readsError !== 'boolean') {
-        return { ok: false, error: 'check.readsError must be a boolean.' }
-      }
-      const req = validateHostRunRequest(raw.request)
-      if (!req.ok) return req
-      if (req.value.id !== raw.id) {
-        return { ok: false, error: 'request.id must equal envelope id.' }
-      }
-      if (req.value.mode !== 'oneshot') {
-        return { ok: false, error: 'check requests must use oneshot mode.' }
-      }
-      if (kind) {
-        const kindErr = requestMatchesKind(req.value, kind, 'check')
-        if (kindErr) return { ok: false, error: kindErr }
-      }
+      if (hasExactKeys(value, ['v', 't', 'id', 'request', 'checkId', 'check'])) return null
+      if (!isNonEmptyString(value.checkId)) return null
+      if (!isPlainObject(value.check)) return null
+      if (hasExactKeys(value.check, ['code', 'readsError'])) return null
+      if (typeof value.check.code !== 'string') return null
+      if (typeof value.check.readsError !== 'boolean') return null
+      const req = validateHostRunRequest(value.request)
+      if (!req.ok) return null
+      if (req.value.id !== value.id) return null
+      if (req.value.mode !== 'oneshot') return null
+      if (kind && requestMatchesKind(req.value, kind, 'check')) return null
       return {
-        ok: true,
-        value: {
-          v: 1,
-          t: 'check',
-          id: raw.id,
-          request: req.value,
-          checkId: raw.checkId,
-          check: {
-            code: raw.check.code,
-            readsError: raw.check.readsError,
-          },
+        v: 1,
+        t: 'check',
+        id: value.id,
+        request: req.value,
+        checkId: value.checkId,
+        check: {
+          code: value.check.code,
+          readsError: value.check.readsError,
         },
       }
     }
     default:
-      return { ok: false, error: `Unknown host message type "${raw.t}".` }
+      return null
   }
 }
 
@@ -477,121 +443,75 @@ export function validateHostMessage(
  * Validates a Frame -> Host envelope against exact keys, version, types, bounds, and frame kind.
  * Enforces `event.id === id`, `input_request` restricted to `python` and `ruby-run`,
  * and `check_result` forbidden from `ruby-run`.
+ * Returns the validated message, or `null` if invalid.
  */
 export function validateFrameMessage(
-  raw: unknown,
-  options?: { kind?: FrameKind; maxOutputChars?: number },
-): MessageValidationResult<FrameToHostMessage> {
-  if (!isPlainObject(raw)) return { ok: false, error: 'Message must be a plain object.' }
-  if (raw.v !== FRAME_PROTOCOL_VERSION) {
-    return { ok: false, error: `Unsupported protocol version: ${String(raw.v)}` }
-  }
-  if (!isNonEmptyString(raw.id)) {
-    return { ok: false, error: 'Message id must be a non-empty string.' }
-  }
-  if (typeof raw.t !== 'string') {
-    return { ok: false, error: 'Message type t must be a string.' }
-  }
+  value: unknown,
+  kind?: FrameKind,
+  options?: { maxOutputChars?: number },
+): FrameToHostMessage | null {
+  if (!isPlainObject(value)) return null
+  if (value.v !== FRAME_PROTOCOL_VERSION) return null
+  if (!isNonEmptyString(value.id)) return null
+  if (typeof value.t !== 'string') return null
 
-  const kind = options?.kind
   const maxOutputChars = options?.maxOutputChars ?? DEFAULT_OUTPUT_CHARS
 
-  switch (raw.t) {
+  switch (value.t) {
     case 'ready': {
-      const keyErr = hasExactKeys(raw, ['v', 't', 'id', 'kind', 'bootId'])
-      if (keyErr) return { ok: false, error: keyErr }
-      if (typeof raw.kind !== 'string' || !FRAME_KINDS.has(raw.kind)) {
-        return { ok: false, error: 'ready.kind is invalid.' }
-      }
-      if (kind && raw.kind !== kind) {
-        return { ok: false, error: `ready.kind "${raw.kind}" does not match expected kind "${kind}".` }
-      }
-      if (!isNonEmptyString(raw.bootId)) {
-        return { ok: false, error: 'ready.bootId must be a non-empty string.' }
-      }
+      if (hasExactKeys(value, ['v', 't', 'id', 'kind', 'bootId'])) return null
+      if (typeof value.kind !== 'string' || !FRAME_KINDS.has(value.kind)) return null
+      if (kind && value.kind !== kind) return null
+      if (!isNonEmptyString(value.bootId)) return null
       return {
-        ok: true,
-        value: {
-          v: 1,
-          t: 'ready',
-          id: raw.id,
-          kind: raw.kind as FrameKind,
-          bootId: raw.bootId,
-        },
+        v: 1,
+        t: 'ready',
+        id: value.id,
+        kind: value.kind as FrameKind,
+        bootId: value.bootId,
       }
     }
     case 'event': {
-      const keyErr = hasExactKeys(raw, ['v', 't', 'id', 'event'])
-      if (keyErr) return { ok: false, error: keyErr }
-      const event = validateRunEvent(raw.event)
-      if (!event.ok) return event
-      if (event.value.id !== raw.id) {
-        return { ok: false, error: 'event.id must equal envelope id.' }
-      }
+      if (hasExactKeys(value, ['v', 't', 'id', 'event'])) return null
+      const event = validateRunEvent(value.event)
+      if (!event.ok) return null
+      if (event.value.id !== value.id) return null
       if (
         event.value.type === 'input_request' &&
         kind &&
         kind !== 'python' &&
         kind !== 'ruby-run'
       ) {
-        return {
-          ok: false,
-          error: `input_request events are not allowed from frame kind "${kind}".`,
-        }
+        return null
       }
-      return {
-        ok: true,
-        value: { v: 1, t: 'event', id: raw.id, event: event.value },
-      }
+      return { v: 1, t: 'event', id: value.id, event: event.value }
     }
     case 'check_result': {
-      const keyErr = hasExactKeys(raw, ['v', 't', 'id', 'checkId', 'verdict', 'stdout'])
-      if (keyErr) return { ok: false, error: keyErr }
-      if (kind === 'ruby-run') {
-        return { ok: false, error: 'check_result messages are forbidden from ruby-run frames.' }
+      if (hasExactKeys(value, ['v', 't', 'id', 'checkId', 'verdict', 'stdout'])) return null
+      if (kind === 'ruby-run') return null
+      if (!isNonEmptyString(value.checkId)) return null
+      if (!isPlainObject(value.verdict)) return null
+      if (hasExactKeys(value.verdict, ['status', 'message'])) return null
+      if (typeof value.verdict.status !== 'string' || !CHECK_STATUSES.has(value.verdict.status)) {
+        return null
       }
-      if (!isNonEmptyString(raw.checkId)) {
-        return { ok: false, error: 'checkId must be a non-empty string.' }
-      }
-      if (!isPlainObject(raw.verdict)) {
-        return { ok: false, error: 'verdict must be an object.' }
-      }
-      const verdictKeyErr = hasExactKeys(raw.verdict, ['status', 'message'])
-      if (verdictKeyErr) return { ok: false, error: `verdict: ${verdictKeyErr}` }
-      if (typeof raw.verdict.status !== 'string' || !CHECK_STATUSES.has(raw.verdict.status)) {
-        return { ok: false, error: 'verdict.status is invalid.' }
-      }
-      if (typeof raw.verdict.message !== 'string') {
-        return { ok: false, error: 'verdict.message must be a string.' }
-      }
-      if (raw.verdict.message.length > MAX_CHECK_MESSAGE_CHARS) {
-        return {
-          ok: false,
-          error: `verdict.message exceeds ${MAX_CHECK_MESSAGE_CHARS} characters.`,
-        }
-      }
-      if (typeof raw.stdout !== 'string') {
-        return { ok: false, error: 'stdout must be a string.' }
-      }
-      if (raw.stdout.length > maxOutputChars) {
-        return { ok: false, error: `stdout exceeds ${maxOutputChars} characters.` }
-      }
+      if (typeof value.verdict.message !== 'string') return null
+      if (value.verdict.message.length > MAX_CHECK_MESSAGE_CHARS) return null
+      if (typeof value.stdout !== 'string') return null
+      if (value.stdout.length > maxOutputChars) return null
       return {
-        ok: true,
-        value: {
-          v: 1,
-          t: 'check_result',
-          id: raw.id,
-          checkId: raw.checkId,
-          verdict: {
-            status: raw.verdict.status as CheckStatus,
-            message: raw.verdict.message,
-          },
-          stdout: raw.stdout,
+        v: 1,
+        t: 'check_result',
+        id: value.id,
+        checkId: value.checkId,
+        verdict: {
+          status: value.verdict.status as CheckStatus,
+          message: value.verdict.message,
         },
+        stdout: value.stdout,
       }
     }
     default:
-      return { ok: false, error: `Unknown frame message type "${raw.t}".` }
+      return null
   }
 }

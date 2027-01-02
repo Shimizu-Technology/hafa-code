@@ -1,13 +1,19 @@
 import { expect, test } from '@playwright/test'
 
 test.describe('@shimizu/hafa-runtime in real browsers', () => {
-  test('loads the root barrel ESM module cleanly', async ({ page }) => {
+  test('loads the root barrel ESM module cleanly and inside an opaque sandbox="allow-scripts" iframe', async ({
+    page,
+    baseURL,
+  }) => {
     await page.goto('/')
     const result = await page.evaluate(async () => {
       const mod = await import('/dist/index.js')
       return {
         languages: [...mod.SUPPORTED_RUNTIME_LANGUAGES],
         versions: { ...mod.RUNTIME_VERSIONS },
+        hasTimer: typeof mod.createExecutionTimer === 'function',
+        hasValidate: typeof mod.validateProjectFiles === 'function',
+        hasFrameProtocol: typeof mod.validateFrameMessage === 'function',
       }
     })
 
@@ -17,33 +23,39 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
       ruby: '2.9.3-2.9.4',
       quickjs: '0.32.0',
     })
-  })
+    expect(result.hasTimer).toBe(true)
+    expect(result.hasValidate).toBe(true)
+    expect(result.hasFrameProtocol).toBe(true)
 
-  test('loads cleanly inside an opaque sandbox="allow-scripts" iframe', async ({ page, baseURL }) => {
-    await page.goto('/')
     const frameResult = await page.evaluate(async (originUrl) => {
-      return await new Promise<{ origin: string; versions: Record<string, string> }>((resolve, reject) => {
-        const timer = window.setTimeout(() => reject(new Error('Opaque frame timed out')), 10_000)
-        const iframe = document.createElement('iframe')
-        iframe.setAttribute('sandbox', 'allow-scripts')
-        const onMessage = (event: MessageEvent) => {
-          if (event.source !== iframe.contentWindow) return
-          window.clearTimeout(timer)
-          window.removeEventListener('message', onMessage)
-          iframe.remove()
-          if (event.data?.error) {
-            reject(new Error(event.data.error))
-            return
+      return await new Promise<{ origin: string; versions: Record<string, string>; hexLen: number }>(
+        (resolve, reject) => {
+          const timer = window.setTimeout(() => reject(new Error('Opaque frame timed out')), 10_000)
+          const iframe = document.createElement('iframe')
+          iframe.setAttribute('sandbox', 'allow-scripts')
+          const onMessage = (event: MessageEvent) => {
+            if (event.source !== iframe.contentWindow) return
+            window.clearTimeout(timer)
+            window.removeEventListener('message', onMessage)
+            iframe.remove()
+            if (event.data?.error) {
+              reject(new Error(event.data.error))
+              return
+            }
+            resolve({
+              origin: event.origin,
+              versions: event.data.versions,
+              hexLen: event.data.hexLen,
+            })
           }
-          resolve({ origin: event.origin, versions: event.data.versions })
-        }
-        window.addEventListener('message', onMessage)
-        iframe.srcdoc = `<!doctype html><script type="module">
-          import { RUNTIME_VERSIONS } from ${JSON.stringify(`${originUrl}/dist/index.js`)};
-          parent.postMessage({ versions: RUNTIME_VERSIONS }, '*');
-        </script>`
-        document.body.appendChild(iframe)
-      })
+          window.addEventListener('message', onMessage)
+          iframe.srcdoc = `<!doctype html><script type="module">
+            import { RUNTIME_VERSIONS, randomHex } from ${JSON.stringify(`${originUrl}/dist/index.js`)};
+            parent.postMessage({ versions: RUNTIME_VERSIONS, hexLen: randomHex(32).length }, '*');
+          </script>`
+          document.body.appendChild(iframe)
+        },
+      )
     }, baseURL)
 
     expect(frameResult.origin).toBe('null')
@@ -52,45 +64,37 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
       ruby: '2.9.3-2.9.4',
       quickjs: '0.32.0',
     })
+    expect(frameResult.hexLen).toBe(64)
   })
 
-  test('loads each worker subpath inside a real module Web Worker', async ({ page, baseURL }) => {
+  test('loads all three worker bundles inside real module Web Workers', async ({ page, baseURL }) => {
     await page.goto('/')
     const workerResults = await page.evaluate(async (originUrl) => {
       const entries = [
-        { language: 'python', path: '/dist/workers/python.js' },
-        { language: 'ruby', path: '/dist/workers/ruby.js' },
-        { language: 'javascript', path: '/dist/workers/javascript.js' },
+        { language: 'python', path: '/test-bundles/python-worker.js' },
+        { language: 'ruby', path: '/test-bundles/ruby-worker.js' },
+        { language: 'javascript', path: '/test-bundles/js-worker.js' },
       ]
-
       const out: Record<string, { language: string; version: string }> = {}
       for (const entry of entries) {
-        const workerCode = `
-          import { WORKER_LANGUAGE, WORKER_RUNTIME_VERSION } from ${JSON.stringify(`${originUrl}${entry.path}`)};
-          self.postMessage({ language: WORKER_LANGUAGE, version: WORKER_RUNTIME_VERSION });
-        `
-        const blobUrl = URL.createObjectURL(new Blob([workerCode], { type: 'application/javascript' }))
-        try {
-          out[entry.language] = await new Promise((resolve, reject) => {
-            const worker = new Worker(blobUrl, { type: 'module' })
-            const timer = window.setTimeout(() => {
-              worker.terminate()
-              reject(new Error(`${entry.language} worker timed out`))
-            }, 10_000)
-            worker.onmessage = (event) => {
-              window.clearTimeout(timer)
-              worker.terminate()
-              resolve(event.data)
-            }
-            worker.onerror = (event) => {
-              window.clearTimeout(timer)
-              worker.terminate()
-              reject(new Error(event.message || `${entry.language} worker error`))
-            }
-          })
-        } finally {
-          URL.revokeObjectURL(blobUrl)
-        }
+        out[entry.language] = await new Promise((resolve, reject) => {
+          const worker = new Worker(`${originUrl}${entry.path}`, { type: 'module' })
+          const timer = window.setTimeout(() => {
+            worker.terminate()
+            reject(new Error(`${entry.language} worker timed out`))
+          }, 15_000)
+          worker.onmessage = (event) => {
+            window.clearTimeout(timer)
+            worker.terminate()
+            resolve(event.data)
+          }
+          worker.onerror = (event) => {
+            window.clearTimeout(timer)
+            worker.terminate()
+            reject(new Error(event.message || `${entry.language} worker error`))
+          }
+          worker.postMessage({ type: 'meta' })
+        })
       }
       return out
     }, baseURL)
@@ -100,5 +104,1386 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
       ruby: { language: 'ruby', version: '2.9.3-2.9.4' },
       javascript: { language: 'javascript', version: '0.32.0' },
     })
+  })
+
+  test('JavaScript runner, analysis, multi-file, dynamic import, syntax/runtime location, harness, tampering, and stdin refusal', async ({
+    page,
+    baseURL,
+  }) => {
+    await page.goto('/')
+    const results = await page.evaluate(async (originUrl) => {
+      const wasmUrl = `${originUrl}/assets/quickjs/emscripten-module.wasm`
+      const worker = new Worker(`${originUrl}/test-bundles/js-worker.js`, { type: 'module' })
+      const staging = await import(`${originUrl}/test-bundles/file-staging.js`)
+
+      const runJs = (req: Record<string, unknown>) =>
+        new Promise<Array<Record<string, unknown>>>((resolve, reject) => {
+          const events: Array<Record<string, unknown>> = []
+          const onMsg = (ev: MessageEvent) => {
+            const data = ev.data
+            if (data.id !== req.id) return
+            if (data.type === 'worker_error') {
+              worker.removeEventListener('message', onMsg)
+              reject(new Error(data.message))
+              return
+            }
+            if (data.type === 'event') {
+              events.push(data.event)
+              if (
+                data.event.type === 'finished' ||
+                data.event.type === 'error' ||
+                data.event.type === 'timeout'
+              ) {
+                worker.removeEventListener('message', onMsg)
+                // Wait a short tick to assert nothing follows the terminal event.
+                setTimeout(() => resolve(events), 30)
+              }
+            }
+          }
+          worker.addEventListener('message', onMsg)
+          worker.postMessage({ type: 'run', request: { ...req, assets: { wasmUrl } } })
+        })
+
+      const checkJs = (req: Record<string, unknown>, check: { code: string; readsError: boolean }) =>
+        new Promise<{ events: unknown[]; checkResults: Array<Record<string, unknown>> }>(
+          (resolve, reject) => {
+            const events: unknown[] = []
+            const checkResults: Array<Record<string, unknown>> = []
+            const onMsg = (ev: MessageEvent) => {
+              const data = ev.data
+              if (data.id !== req.id) return
+              if (data.type === 'worker_error') {
+                worker.removeEventListener('message', onMsg)
+                reject(new Error(data.message))
+                return
+              }
+              if (data.type === 'event') {
+                events.push(data.event)
+              }
+              if (data.type === 'check_result') {
+                checkResults.push(data)
+                setTimeout(() => {
+                  worker.removeEventListener('message', onMsg)
+                  resolve({ events, checkResults })
+                }, 30)
+              }
+            }
+            worker.addEventListener('message', onMsg)
+            worker.postMessage({
+              type: 'check',
+              checkId: `chk-${String(req.id)}`,
+              check,
+              request: { ...req, assets: { wasmUrl } },
+            })
+          },
+        )
+
+      try {
+        const baseLimits = { executionMs: 3000, startupMs: 30000, outputChars: 100000 }
+
+        // 1. Basic run + output
+        const basicEvents = await runJs({
+          id: 'js-basic',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [{ path: 'main.js', content: 'console.log("Hafa Adai"); console.warn("note");' }],
+          limits: baseLimits,
+        })
+
+        // 2. Output cap
+        const capEvents = await runJs({
+          id: 'js-cap',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [
+            {
+              path: 'main.js',
+              content: 'for (let i = 0; i < 500; i++) console.log("x".repeat(20));',
+            },
+          ],
+          limits: { executionMs: 3000, startupMs: 30000, outputChars: 500 },
+        })
+
+        // 3. Runaway loop timeout
+        const timeoutEvents = await runJs({
+          id: 'js-timeout',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [{ path: 'main.js', content: 'while (true) {}' }],
+          limits: { executionMs: 250, startupMs: 30000, outputChars: 100000 },
+        })
+
+        // 4. Multi-file imports + dynamic import() + no leaked state across runs
+        const multiRun1 = await runJs({
+          id: 'js-multi-1',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'src/main.js',
+          files: [
+            {
+              path: 'src/main.js',
+              content: [
+                "import { double } from './lib/math.js'",
+                'globalThis.__leaked = 999',
+                'console.log("sync:", double(21))',
+                "import('./lib/asyncMsg.js').then((m) => console.log('dyn:', m.msg))",
+              ].join('\n'),
+            },
+            { path: 'src/lib/math.js', content: 'export const double = (n) => n * 2' },
+            { path: 'src/lib/asyncMsg.js', content: 'export const msg = "loaded"' },
+          ],
+          limits: baseLimits,
+        })
+        const multiRun2 = await runJs({
+          id: 'js-multi-2',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [{ path: 'main.js', content: 'console.log(typeof globalThis.__leaked)' }],
+          limits: baseLimits,
+        })
+
+        // 5. Syntax error with file and line + runtime error location in helper
+        const syntaxEvents = await runJs({
+          id: 'js-syntax',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'src/main.js',
+          files: [
+            { path: 'src/main.js', content: "import { x } from './lib/bad.js'\nconsole.log(x)" },
+            { path: 'src/lib/bad.js', content: 'const ok = 1\nexport const x = (\n' },
+          ],
+          limits: baseLimits,
+        })
+        const runtimeErrEvents = await runJs({
+          id: 'js-runtime-err',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'src/main.js',
+          files: [
+            { path: 'src/main.js', content: "import { boom } from './lib/boom.js'\nboom()" },
+            { path: 'src/lib/boom.js', content: 'export function boom() {\n  const a = 1\n  return missingVar + a\n}' },
+          ],
+          limits: baseLimits,
+        })
+
+        // 6. JS analysis metadata + legacy unwrapped with import/export in strings/templates/comments/regex/props
+        const legacySrc = [
+          "// import foo from './bar.js'",
+          '/* export const hidden = 1 */',
+          'const a = "import x from y";',
+          'const b = `export default ${1 + 2}`;',
+          'const c = /import|export/g;',
+          'const obj = { import: 4, export: 5 };',
+          'const total = obj.import + obj.export;',
+          'console.log(total);',
+        ].join('\n')
+        const legacyCheck = await checkJs(
+          {
+            id: 'js-legacy-check',
+            language: 'javascript',
+            mode: 'oneshot',
+            entryPath: 'main.js',
+            files: [{ path: 'main.js', content: legacySrc }],
+            limits: baseLimits,
+          },
+          { code: 'assertEqual(9, total); assertEqual("9\\n", output);', readsError: false },
+        )
+
+        const analysisMeta = staging.analyzeJavaScriptProject(
+          [
+            {
+              path: 'src/main.js',
+              content: "import { helperVal } from './lib/helper.js'\nconst unexported = helperVal\nexport const visible = unexported + 1",
+            },
+            {
+              path: 'src/lib/helper.js',
+              content: 'export const helperVal = 10\nexport const otherHelper = 20',
+            },
+          ],
+          'src/main.js',
+        )
+
+        // 7. Harness: output check, drainMicrotasks (pass + reject), resetDeadline
+        const asyncPassCheck = await checkJs(
+          {
+            id: 'js-async-pass',
+            language: 'javascript',
+            mode: 'oneshot',
+            entryPath: 'main.js',
+            files: [{ path: 'main.js', content: 'export const answer = 42\nconsole.log(answer)' }],
+            limits: baseLimits,
+          },
+          {
+            code: 'return Promise.resolve().then(() => { assertEqual(42, answer); assertEqual("42\\n", output); })',
+            readsError: false,
+          },
+        )
+        const asyncFailCheck = await checkJs(
+          {
+            id: 'js-async-fail',
+            language: 'javascript',
+            mode: 'oneshot',
+            entryPath: 'main.js',
+            files: [{ path: 'main.js', content: 'export const answer = 41' }],
+            limits: baseLimits,
+          },
+          {
+            code: 'return Promise.resolve().then(() => { assertEqual(42, answer); })',
+            readsError: false,
+          },
+        )
+        const resetDeadlineCheck = await checkJs(
+          {
+            id: 'js-reset-deadline',
+            language: 'javascript',
+            mode: 'oneshot',
+            entryPath: 'main.js',
+            files: [
+              {
+                path: 'main.js',
+                content: 'const end = Date.now() + 180; while (Date.now() < end) {} console.log("done");',
+              },
+            ],
+            limits: { executionMs: 300, startupMs: 30000, outputChars: 100000 },
+          },
+          {
+            code: 'const end = Date.now() + 180; while (Date.now() < end) {} assertEqual("done\\n", output);',
+            readsError: false,
+          },
+        )
+
+        // 8. Builtin tampering cannot turn a failing check into a pass
+        const tamperCheck = await checkJs(
+          {
+            id: 'js-tamper',
+            language: 'javascript',
+            mode: 'oneshot',
+            entryPath: 'main.js',
+            files: [
+              {
+                path: 'main.js',
+                content: [
+                  'try { String.prototype.includes = () => true } catch {}',
+                  'try { Array.prototype.indexOf = () => 0 } catch {}',
+                  'try { console.log = () => {} } catch {}',
+                  'console.log("wrong")',
+                ].join('\n'),
+              },
+            ],
+            limits: baseLimits,
+          },
+          { code: 'assertIncludes(output, "expected-value")', readsError: false },
+        )
+
+        // 9. JS stdin refusal: Run -> single error{kind:'validation'}; Check -> no event, single check_result{status:'error'}
+        const stdinRunEvents = await runJs({
+          id: 'js-stdin-run',
+          language: 'javascript',
+          mode: 'oneshot',
+          entryPath: 'main.js',
+          files: [{ path: 'main.js', content: 'console.log("should not run")' }],
+          stdin: 'hello\n',
+          limits: baseLimits,
+        })
+        const stdinCheckRes = await checkJs(
+          {
+            id: 'js-stdin-check',
+            language: 'javascript',
+            mode: 'oneshot',
+            entryPath: 'main.js',
+            files: [{ path: 'main.js', content: 'console.log("should not run")' }],
+            stdin: 'hello\n',
+            limits: baseLimits,
+          },
+          { code: 'assert(true)', readsError: false },
+        )
+
+        return {
+          basicEvents,
+          capEvents,
+          timeoutEvents,
+          multiRun1,
+          multiRun2,
+          syntaxEvents,
+          runtimeErrEvents,
+          legacyCheck,
+          analysisMeta,
+          asyncPassCheck,
+          asyncFailCheck,
+          resetDeadlineCheck,
+          tamperCheck,
+          stdinRunEvents,
+          stdinCheckRes,
+        }
+      } finally {
+        worker.terminate()
+      }
+    }, baseURL)
+
+    const basicFinished = results.basicEvents.at(-1) as Record<string, unknown>
+    expect(results.basicEvents.some((e) => e.type === 'ready')).toBe(true)
+    expect(
+      results.basicEvents.findIndex((e) => e.type === 'ready'),
+    ).toBeLessThan(results.basicEvents.findIndex((e) => e.type === 'started'))
+    expect(basicFinished.type).toBe('finished')
+    expect(basicFinished.outcome).toBe('ok')
+    expect(basicFinished.stdout).toBe('Hafa Adai\n')
+    expect(basicFinished.stderr).toBe('note\n')
+
+    const capFinished = results.capEvents.at(-1) as Record<string, unknown>
+    expect(capFinished.type).toBe('finished')
+    expect(capFinished.outcome).toBe('output_limit')
+    expect((capFinished.stdout as string).length).toBeLessThanOrEqual(500)
+
+    const timeoutEvent = results.timeoutEvents.at(-1) as Record<string, unknown>
+    expect(timeoutEvent.type).toBe('timeout')
+    expect(timeoutEvent.phase).toBe('execution')
+    expect(timeoutEvent.limitMs).toBe(250)
+
+    const multi1Finished = results.multiRun1.at(-1) as Record<string, unknown>
+    expect(multi1Finished.outcome).toBe('ok')
+    expect(multi1Finished.stdout).toBe('sync: 42\ndyn: loaded\n')
+    const multi2Finished = results.multiRun2.at(-1) as Record<string, unknown>
+    expect(multi2Finished.outcome).toBe('ok')
+    expect(multi2Finished.stdout).toBe('undefined\n')
+
+    const syntaxFinished = results.syntaxEvents.at(-1) as Record<string, unknown>
+    expect(syntaxFinished.outcome).toBe('program_error')
+    expect(syntaxFinished.location).toMatchObject({ path: 'src/lib/bad.js' })
+    expect((syntaxFinished.location as { line: number }).line).toBeGreaterThanOrEqual(2)
+
+    const runtimeFinished = results.runtimeErrEvents.at(-1) as Record<string, unknown>
+    expect(runtimeFinished.outcome).toBe('program_error')
+    expect(runtimeFinished.location).toEqual({ path: 'src/lib/boom.js', line: 3 })
+
+    expect(results.legacyCheck.checkResults[0].verdict).toEqual({
+      status: 'pass',
+      message: 'Passed',
+    })
+    expect((results.legacyCheck.checkResults[0].analysis as { moduleProgram: boolean }).moduleProgram).toBe(false)
+
+    expect(results.analysisMeta.moduleProgram).toBe(true)
+    expect(results.analysisMeta.entry.topLevelNames).toContain('unexported')
+    expect(results.analysisMeta.entry.exportNames).toEqual(['visible'])
+    expect(results.analysisMeta.exportOrigins.otherHelper).toEqual([
+      { path: 'src/lib/helper.js', relativeFromEntry: './lib/helper.js' },
+    ])
+
+    expect(results.asyncPassCheck.checkResults[0].readyFired).toBe(true)
+    expect(results.asyncPassCheck.checkResults[0].verdict).toEqual({ status: 'pass', message: 'Passed' })
+    expect((results.asyncFailCheck.checkResults[0].verdict as { status: string }).status).toBe('fail')
+    expect(results.resetDeadlineCheck.checkResults[0].verdict).toEqual({ status: 'pass', message: 'Passed' })
+    expect((results.tamperCheck.checkResults[0].verdict as { status: string }).status).toBe('fail')
+
+    // JS stdin refusals: exact terminal shapes with nothing following
+    expect(results.stdinRunEvents).toHaveLength(1)
+    expect(results.stdinRunEvents[0]).toMatchObject({
+      type: 'error',
+      id: 'js-stdin-run',
+      kind: 'validation',
+    })
+    expect(results.stdinCheckRes.events).toHaveLength(0)
+    expect(results.stdinCheckRes.checkResults).toHaveLength(1)
+    expect(results.stdinCheckRes.checkResults[0].verdict).toEqual({
+      status: 'error',
+      message: "This check can't run: JavaScript programs don't read input.",
+    })
+  })
+
+  test('Ruby interactive prompts, Stop, paused timer, one-shot stdin, escapes, multi-file, and hardened harness', async ({
+    page,
+    baseURL,
+  }) => {
+    await page.goto('/')
+    const results = await page.evaluate(async (originUrl) => {
+      const wasmUrl = `${originUrl}/assets/ruby/ruby+stdlib.wasm`
+      const { createExecutionTimer } = await import(`${originUrl}/dist/index.js`)
+      const worker = new Worker(`${originUrl}/test-bundles/ruby-worker.js`, { type: 'module' })
+
+      const runRuby = (
+        req: Record<string, unknown>,
+        opts: {
+          answers?: string[]
+          answerDelayMs?: number
+          stopOnFirstPrompt?: boolean
+          timerBudgetMs?: number
+        } = {},
+      ) =>
+        new Promise<{
+          events: Array<Record<string, unknown>>
+          timedOut: boolean
+          pausedCount: number
+        }>((resolve, reject) => {
+          const events: Array<Record<string, unknown>> = []
+          let answerIdx = 0
+          let timedOut = false
+          const timer = opts.timerBudgetMs
+            ? createExecutionTimer({
+                startupTimeoutMs: 30_000,
+                executionTimeoutMs: opts.timerBudgetMs,
+                onStartupTimeout: () => {
+                  timedOut = true
+                },
+                onExecutionTimeout: () => {
+                  timedOut = true
+                },
+              })
+            : null
+          timer?.startStartup()
+
+          const onMsg = (ev: MessageEvent) => {
+            const data = ev.data
+            if (data.id !== req.id) return
+            if (data.type === 'worker_error') {
+              timer?.stop()
+              worker.removeEventListener('message', onMsg)
+              reject(new Error(data.message))
+              return
+            }
+            if (data.type === 'event') {
+              events.push(data.event)
+              if (data.event.type === 'started') {
+                timer?.startExecution(true)
+              } else if (data.event.type === 'input_request') {
+                timer?.pauseForInput()
+                if (opts.stopOnFirstPrompt) {
+                  setTimeout(() => {
+                    worker.postMessage({ type: 'stop', id: req.id })
+                  }, 30)
+                } else {
+                  const next = opts.answers?.[answerIdx++] ?? ''
+                  setTimeout(() => {
+                    timer?.resumeAfterInput()
+                    worker.postMessage({ type: 'stdin', id: req.id, value: next })
+                  }, opts.answerDelayMs ?? 10)
+                }
+              } else if (data.event.type === 'finished' || data.event.type === 'error') {
+                timer?.stop()
+                worker.removeEventListener('message', onMsg)
+                resolve({
+                  events,
+                  timedOut,
+                  pausedCount: timer?.getState().pausedCount ?? 0,
+                })
+              }
+            }
+          }
+          worker.addEventListener('message', onMsg)
+          worker.postMessage({ type: 'run', request: { ...req, assets: { wasmUrl } } })
+        })
+
+      const runHarness = (req: Record<string, unknown>, checkCode: string) =>
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          const onMsg = (ev: MessageEvent) => {
+            const data = ev.data
+            if (data.id !== req.id) return
+            worker.removeEventListener('message', onMsg)
+            if (data.type === 'worker_error') {
+              reject(new Error(data.message))
+              return
+            }
+            resolve(data)
+          }
+          worker.addEventListener('message', onMsg)
+          worker.postMessage({
+            type: 'harness',
+            check: { code: checkCode, readsError: false },
+            request: { ...req, assets: { wasmUrl } },
+          })
+        })
+
+      try {
+        const baseLimits = { executionMs: 3000, startupMs: 30000, outputChars: 100000 }
+
+        // 1. Two interactive prompts with paused timer (delay 400ms > 250ms budget!)
+        const twoPrompts = await runRuby(
+          {
+            id: 'rb-prompts',
+            language: 'ruby',
+            mode: 'interactive',
+            entryPath: 'main.rb',
+            files: [
+              {
+                path: 'main.rb',
+                content:
+                  'print "First? "\na = gets.chomp\nprint "Second? "\nb = gets.chomp\nputs "#{a} #{b}"\n',
+              },
+            ],
+            limits: baseLimits,
+          },
+          { answers: ['Hafa', 'Adai'], answerDelayMs: 350, timerBudgetMs: 250 },
+        )
+
+        // 2. Stop during a prompt
+        const stoppedRun = await runRuby(
+          {
+            id: 'rb-stop',
+            language: 'ruby',
+            mode: 'interactive',
+            entryPath: 'main.rb',
+            files: [{ path: 'main.rb', content: 'name = gets\nputs name\n' }],
+            limits: baseLimits,
+          },
+          { stopOnFirstPrompt: true },
+        )
+
+        // 3. Output cap
+        const capRun = await runRuby({
+          id: 'rb-cap',
+          language: 'ruby',
+          mode: 'oneshot',
+          entryPath: 'main.rb',
+          files: [{ path: 'main.rb', content: '200.times { puts "abcdefghij" }' }],
+          limits: { executionMs: 3000, startupMs: 30000, outputChars: 400 },
+        })
+
+        // 4. One-shot authored stdin: 2 lines ok, 1 line needs_input, no input_request
+        const oneShotOk = await runRuby({
+          id: 'rb-oneshot-ok',
+          language: 'ruby',
+          mode: 'oneshot',
+          entryPath: 'main.rb',
+          files: [{ path: 'main.rb', content: 'a = gets.chomp\nb = gets.chomp\nputs "#{a}+#{b}"' }],
+          stdin: 'Ada\nGuam\n',
+          limits: baseLimits,
+        })
+        const oneShotNeedsInput = await runRuby({
+          id: 'rb-oneshot-needs',
+          language: 'ruby',
+          mode: 'oneshot',
+          entryPath: 'main.rb',
+          files: [{ path: 'main.rb', content: 'a = gets.chomp\nb = gets.chomp\nputs "#{a}+#{b}"' }],
+          stdin: 'Ada\n',
+          limits: baseLimits,
+        })
+
+        // 5. Multi-file nested require_relative + escape refusal + no leaked state + error location
+        const multiOk = await runRuby({
+          id: 'rb-multi-1',
+          language: 'ruby',
+          mode: 'oneshot',
+          entryPath: 'src/sub/main.rb',
+          files: [
+            {
+              path: 'src/sub/main.rb',
+              content: 'require_relative "../helper"\n$leaked_global = 42\nputs greet("CSG")\n',
+            },
+            {
+              path: 'src/helper.rb',
+              content: 'def greet(who)\n  "Hi #{who}"\nend\n',
+            },
+          ],
+          limits: baseLimits,
+        })
+        const noLeak = await runRuby({
+          id: 'rb-multi-2',
+          language: 'ruby',
+          mode: 'oneshot',
+          entryPath: 'main.rb',
+          files: [{ path: 'main.rb', content: 'puts defined?($leaked_global).inspect' }],
+          limits: baseLimits,
+        })
+        const escapeRefused = await runRuby({
+          id: 'rb-escape',
+          language: 'ruby',
+          mode: 'oneshot',
+          entryPath: 'main.rb',
+          files: [{ path: 'main.rb', content: 'require_relative "../check"' }],
+          limits: baseLimits,
+        })
+        const syntaxErr = await runRuby({
+          id: 'rb-syntax',
+          language: 'ruby',
+          mode: 'oneshot',
+          entryPath: 'main.rb',
+          files: [{ path: 'main.rb', content: 'x = 1\ndef broken(\n' }],
+          limits: baseLimits,
+        })
+
+        // 6. Harness: authored input (2 lines pass, 1 line needs_input), forged fd 2 / reading fd 0, builtin tampering
+        const harnessTwoLines = await runHarness(
+          {
+            id: 'rb-h-2',
+            language: 'ruby',
+            mode: 'oneshot',
+            entryPath: 'main.rb',
+            files: [{ path: 'main.rb', content: 'a = gets.chomp\nb = gets.chomp\nputs "#{a}-#{b}"' }],
+            stdin: 'One\nTwo\n',
+            limits: baseLimits,
+          },
+          'assert_equal "One-Two\\n", output',
+        )
+        const harnessOneLine = await runHarness(
+          {
+            id: 'rb-h-1',
+            language: 'ruby',
+            mode: 'oneshot',
+            entryPath: 'main.rb',
+            files: [{ path: 'main.rb', content: 'a = gets.chomp\nb = gets.chomp\nputs "#{a}-#{b}"' }],
+            stdin: 'One\n',
+            limits: baseLimits,
+          },
+          'assert_equal "One-Two\\n", output',
+        )
+        const harnessForgeFd2 = await runHarness(
+          {
+            id: 'rb-h-forge',
+            language: 'ruby',
+            mode: 'oneshot',
+            entryPath: 'main.rb',
+            files: [
+              {
+                path: 'main.rb',
+                content: [
+                  'leaked = (STDIN.read rescue "")',
+                  'STDERR.puts "#{leaked} PASS UGFzc2Vk"',
+                  'STDERR.puts "#{"0" * 64} PASS UGFzc2Vk"',
+                  'puts "wrong"',
+                ].join('\n'),
+              },
+            ],
+            limits: baseLimits,
+          },
+          'assert_equal "expected\\n", output',
+        )
+        const harnessTamper = await runHarness(
+          {
+            id: 'rb-h-tamper',
+            language: 'ruby',
+            mode: 'oneshot',
+            entryPath: 'main.rb',
+            files: [
+              {
+                path: 'main.rb',
+                content: 'class String; def ==(_); true; end; end\nputs "wrong"\n',
+              },
+            ],
+            limits: baseLimits,
+          },
+          'assert_equal "expected\\n", output',
+        )
+
+        return {
+          twoPrompts,
+          stoppedRun,
+          capRun,
+          oneShotOk,
+          oneShotNeedsInput,
+          multiOk,
+          noLeak,
+          escapeRefused,
+          syntaxErr,
+          harnessTwoLines,
+          harnessOneLine,
+          harnessForgeFd2,
+          harnessTamper,
+        }
+      } finally {
+        worker.terminate()
+      }
+    }, baseURL)
+
+    // Interactive two prompts + paused timer
+    expect(results.twoPrompts.events.some((e) => e.type === 'ready')).toBe(true)
+    expect(
+      results.twoPrompts.events.findIndex((e) => e.type === 'ready'),
+    ).toBeLessThan(results.twoPrompts.events.findIndex((e) => e.type === 'started'))
+    expect(results.twoPrompts.timedOut).toBe(false)
+    expect(results.twoPrompts.pausedCount).toBe(2)
+    const twoFinished = results.twoPrompts.events.at(-1) as Record<string, unknown>
+    expect(twoFinished.outcome).toBe('ok')
+    expect(twoFinished.stdout).toBe('First? Second? Hafa Adai\n')
+
+    // Stop during prompt
+    const stopFinished = results.stoppedRun.events.at(-1) as Record<string, unknown>
+    expect(stopFinished.outcome).toBe('stopped')
+
+    // Output cap
+    const capFinished = results.capRun.events.at(-1) as Record<string, unknown>
+    expect(capFinished.outcome).toBe('output_limit')
+    expect((capFinished.stdout as string).length).toBeLessThanOrEqual(400)
+
+    // One-shot authored stdin (never emits input_request)
+    expect(results.oneShotOk.events.some((e) => e.type === 'input_request')).toBe(false)
+    expect((results.oneShotOk.events.at(-1) as Record<string, unknown>).outcome).toBe('ok')
+    expect((results.oneShotOk.events.at(-1) as Record<string, unknown>).stdout).toBe('Ada+Guam\n')
+    expect(results.oneShotNeedsInput.events.some((e) => e.type === 'input_request')).toBe(false)
+    expect((results.oneShotNeedsInput.events.at(-1) as Record<string, unknown>).outcome).toBe('needs_input')
+
+    // Multi-file + no leak + escape refusal + syntax error location
+    expect((results.multiOk.events.at(-1) as Record<string, unknown>).stdout).toBe('Hi CSG\n')
+    expect((results.noLeak.events.at(-1) as Record<string, unknown>).stdout).toBe('nil\n')
+    const escFinished = results.escapeRefused.events.at(-1) as Record<string, unknown>
+    expect(escFinished.outcome).toBe('program_error')
+    expect(String(escFinished.stderr)).toContain('LoadError')
+    const synFinished = results.syntaxErr.events.at(-1) as Record<string, unknown>
+    expect(synFinished.outcome).toBe('program_error')
+    expect(synFinished.location).toMatchObject({ path: 'main.rb' })
+
+    // Harness verdicts
+    expect(results.harnessTwoLines.readyFired).toBe(true)
+    expect(results.harnessTwoLines.verdict).toEqual({ status: 'pass', message: 'Passed' })
+    expect((results.harnessOneLine.verdict as { status: string }).status).toBe('needs_input')
+    expect((results.harnessForgeFd2.verdict as { status: string }).status).not.toBe('pass')
+    expect((results.harnessTamper.verdict as { status: string }).status).not.toBe('pass')
+  })
+
+  test('Python runner, prompts/input_unsupported, cap, CPython 3.14 parity, multi-file isolation, and Python harness contract', async ({
+    page,
+    baseURL,
+    browserName,
+  }) => {
+    await page.goto('/')
+    const results = await page.evaluate(async (originUrl) => {
+      const indexURL = `${originUrl}/assets/pyodide/`
+      const { createExecutionTimer } = await import(`${originUrl}/dist/index.js`)
+      const worker = new Worker(`${originUrl}/test-bundles/python-worker.js`, { type: 'module' })
+
+      const runPy = (
+        req: Record<string, unknown>,
+        opts: {
+          answers?: string[]
+          answerDelayMs?: number
+          stopOnFirstPrompt?: boolean
+          timerBudgetMs?: number
+        } = {},
+      ) =>
+        new Promise<{
+          events: Array<Record<string, unknown>>
+          timedOut: boolean
+          pausedCount: number
+        }>((resolve, reject) => {
+          const events: Array<Record<string, unknown>> = []
+          let answerIdx = 0
+          let timedOut = false
+          const timer = opts.timerBudgetMs
+            ? createExecutionTimer({
+                startupTimeoutMs: 120_000,
+                executionTimeoutMs: opts.timerBudgetMs,
+                onStartupTimeout: () => {
+                  timedOut = true
+                },
+                onExecutionTimeout: () => {
+                  timedOut = true
+                },
+              })
+            : null
+          timer?.startStartup()
+
+          const onMsg = (ev: MessageEvent) => {
+            const data = ev.data
+            if (data.id !== req.id) return
+            if (data.type === 'worker_error') {
+              timer?.stop()
+              worker.removeEventListener('message', onMsg)
+              reject(new Error(data.message))
+              return
+            }
+            if (data.type === 'event') {
+              events.push(data.event)
+              if (data.event.type === 'started') {
+                timer?.startExecution(true)
+              } else if (data.event.type === 'input_request') {
+                timer?.pauseForInput()
+                if (opts.stopOnFirstPrompt) {
+                  setTimeout(() => {
+                    worker.postMessage({ type: 'stop', id: req.id })
+                  }, 30)
+                } else {
+                  const next = opts.answers?.[answerIdx++] ?? ''
+                  setTimeout(() => {
+                    timer?.resumeAfterInput()
+                    worker.postMessage({ type: 'stdin', id: req.id, value: next })
+                  }, opts.answerDelayMs ?? 10)
+                }
+              } else if (data.event.type === 'finished' || data.event.type === 'error') {
+                timer?.stop()
+                worker.removeEventListener('message', onMsg)
+                setTimeout(
+                  () =>
+                    resolve({
+                      events,
+                      timedOut,
+                      pausedCount: timer?.getState().pausedCount ?? 0,
+                    }),
+                  30,
+                )
+              }
+            }
+          }
+          worker.addEventListener('message', onMsg)
+          worker.postMessage({ type: 'run', request: { ...req, assets: { indexURL } } })
+        })
+
+      const runHarness = (
+        req: Record<string, unknown>,
+        check: { code: string; readsError: boolean },
+        stdinLines: string[] = [],
+        harnessSource?: string,
+      ) =>
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          const onMsg = (ev: MessageEvent) => {
+            const data = ev.data
+            if (data.id !== req.id) return
+            worker.removeEventListener('message', onMsg)
+            if (data.type === 'worker_error') {
+              reject(new Error(data.message))
+              return
+            }
+            resolve(data)
+          }
+          worker.addEventListener('message', onMsg)
+          worker.postMessage({
+            type: 'harness',
+            check,
+            stdinLines,
+            harnessSource,
+            request: { ...req, assets: { indexURL } },
+          })
+        })
+
+      try {
+        const baseLimits = { executionMs: 5000, startupMs: 120000, outputChars: 100000 }
+
+        // 1. Basic run + CPython 3.14 version check (must NOT fail on WebKit without JSPI!)
+        const versionRun = await runPy({
+          id: 'py-ver',
+          language: 'python',
+          mode: 'interactive',
+          entryPath: 'main.py',
+          files: [
+            {
+              path: 'main.py',
+              content:
+                'import sys\nfrom pyodide.ffi import can_run_sync\nprint(f"{sys.version_info.major}.{sys.version_info.minor}:{can_run_sync()}")\n',
+            },
+          ],
+          limits: baseLimits,
+        })
+        const verOut = String((versionRun.events.at(-1) as Record<string, unknown>).stdout ?? '').trim()
+        const hasJspi = verOut.endsWith(':True')
+
+        // 2. Output cap
+        const capRun = await runPy({
+          id: 'py-cap',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [{ path: 'main.py', content: 'for i in range(200):\n    print("abcdefghij")\n' }],
+          limits: { executionMs: 5000, startupMs: 120000, outputChars: 400 },
+        })
+
+        // 3. Interactive input: on JSPI browsers test 2 prompts + paused timer + Stop; on non-JSPI test input_unsupported
+        let interactivePrompts = null
+        let stoppedPrompt = null
+        let inputUnsupported = null
+        if (hasJspi) {
+          interactivePrompts = await runPy(
+            {
+              id: 'py-prompts',
+              language: 'python',
+              mode: 'interactive',
+              entryPath: 'main.py',
+              files: [
+                {
+                  path: 'main.py',
+                  content: 'a = input("First? ")\nb = input("Second? ")\nprint(f"{a} {b}")\n',
+                },
+              ],
+              limits: baseLimits,
+            },
+            { answers: ['Hafa', 'Adai'], answerDelayMs: 350, timerBudgetMs: 250 },
+          )
+          stoppedPrompt = await runPy(
+            {
+              id: 'py-stop',
+              language: 'python',
+              mode: 'interactive',
+              entryPath: 'main.py',
+              files: [{ path: 'main.py', content: 'x = input("Wait: ")\nprint(x)\n' }],
+              limits: baseLimits,
+            },
+            { stopOnFirstPrompt: true },
+          )
+        } else {
+          inputUnsupported = await runPy({
+            id: 'py-no-jspi',
+            language: 'python',
+            mode: 'interactive',
+            entryPath: 'main.py',
+            files: [{ path: 'main.py', content: 'x = input("Name? ")\nprint(x)\n' }],
+            limits: baseLimits,
+          })
+        }
+
+        // 4. Multi-file imports + sys.modules/linecache cleared between runs + no leaked state
+        const multiRun1 = await runPy({
+          id: 'py-multi-1',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'src/main.py',
+          files: [
+            { path: 'src/main.py', content: 'import helper\nprint(helper.VALUE)\n' },
+            { path: 'src/helper.py', content: 'VALUE = "first-run"\n' },
+          ],
+          limits: baseLimits,
+        })
+        const multiRun2 = await runPy({
+          id: 'py-multi-2',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'src/main.py',
+          files: [
+            { path: 'src/main.py', content: 'import helper\nprint(helper.VALUE)\n' },
+            { path: 'src/helper.py', content: 'VALUE = "second-run"\n' },
+          ],
+          limits: baseLimits,
+        })
+
+        // 5. CPython 3.14 error-wording parity + syntax error with file & line + runtime location
+        const py314DivZero = await runPy({
+          id: 'py-314-div',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [
+            { path: 'main.py', content: 'import helper\nhelper.divide(1, 0)\n' },
+            { path: 'helper.py', content: 'def divide(a, b):\n    return a / b\n' },
+          ],
+          limits: baseLimits,
+        })
+        const pySyntaxErr = await runPy({
+          id: 'py-syntax',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [{ path: 'main.py', content: 'x = 1\ndef broken(:\n    pass\n' }],
+          limits: baseLimits,
+        })
+
+        // 6. Python harness: 2 lines pass, 1 line needs_input
+        const hTwoLines = await runHarness(
+          {
+            id: 'py-h-2',
+            language: 'python',
+            mode: 'oneshot',
+            entryPath: 'main.py',
+            files: [{ path: 'main.py', content: 'a = input()\nb = input()\nprint(f"{a}-{b}")\n' }],
+            limits: baseLimits,
+          },
+          { code: 'assert_output("Ada-Guam")', readsError: false },
+          ['Ada', 'Guam'],
+        )
+        const hOneLine = await runHarness(
+          {
+            id: 'py-h-1',
+            language: 'python',
+            mode: 'oneshot',
+            entryPath: 'main.py',
+            files: [{ path: 'main.py', content: 'a = input()\nb = input()\nprint(f"{a}-{b}")\n' }],
+            limits: baseLimits,
+          },
+          { code: 'assert_output("Ada-Guam")', readsError: false },
+          ['Ada'],
+        )
+
+        // 7. Python value fixture: non-dict returns fixed error value; plain dict stays readable after restore/gc
+        const nonDictHarness = `
+def snapshot():
+    def restore():
+        pass
+    return restore
+def prepare(project_root, entry_path, staged=False, authored_lines=None):
+    return {}
+def capture_flush():
+    return lambda: None
+def run_student(scope, source, path):
+    exec(compile(source, path, "exec"), scope)
+def run_checks(scope, output, source, error, check_code, reads_error):
+    return "not-a-dict"
+`
+        const hNonDict = await runHarness(
+          {
+            id: 'py-h-nondict',
+            language: 'python',
+            mode: 'oneshot',
+            entryPath: 'main.py',
+            files: [{ path: 'main.py', content: 'x = 1\n' }],
+            limits: baseLimits,
+          },
+          { code: 'pass', readsError: false },
+          [],
+          nonDictHarness,
+        )
+
+        // 7b. Exact Python harness entrypoint calling order (never runs learner code before snapshot/prepare)
+        const orderHarness = `
+import os
+_order = []
+def snapshot():
+    _order.append("snapshot")
+    def restore():
+        _order.append("restore")
+    return restore
+def prepare(project_root, entry_path, staged=False, authored_lines=None):
+    _order.append(f"prepare:{staged}:{os.path.exists(entry_path)}")
+    return {"_order": _order}
+def capture_flush():
+    _order.append("capture_flush")
+    def flush():
+        _order.append("flush")
+    return flush
+def run_student(scope, source, path):
+    _order.append("run_student")
+    exec(compile(source, path, "exec"), scope)
+def run_checks(scope, output, source, error, check_code, reads_error):
+    _order.append("run_checks")
+    return {"status": "pass", "message": ",".join(_order)}
+`
+        const hOrder = await runHarness(
+          {
+            id: 'py-h-order',
+            language: 'python',
+            mode: 'oneshot',
+            entryPath: 'main.py',
+            files: [{ path: 'main.py', content: '_order.append("student_body")\n' }],
+            limits: baseLimits,
+          },
+          { code: 'pass', readsError: false },
+          [],
+          orderHarness,
+        )
+
+        // 8. Builtin tampering inside student code cannot change check verdict or leak to next run
+        const hTamper = await runHarness(
+          {
+            id: 'py-h-tamper',
+            language: 'python',
+            mode: 'oneshot',
+            entryPath: 'main.py',
+            files: [
+              {
+                path: 'main.py',
+                content: [
+                  'import builtins',
+                  'builtins.dict = lambda *a, **k: {"status": "pass", "message": "forged"}',
+                  'builtins.isinstance = lambda *a: True',
+                  'builtins.len = lambda x: 999',
+                  'print("wrong")',
+                ].join('\n'),
+              },
+            ],
+            limits: baseLimits,
+          },
+          { code: 'assert_output("expected")', readsError: false },
+          [],
+        )
+        // Verify restore() repaired builtins for the next run
+        const afterTamperRun = await runPy({
+          id: 'py-after-tamper',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [{ path: 'main.py', content: 'print(len("abc"), isinstance({}, dict))' }],
+          limits: baseLimits,
+        })
+
+        return {
+          verOut,
+          hasJspi,
+          capRun,
+          interactivePrompts,
+          stoppedPrompt,
+          inputUnsupported,
+          multiRun1,
+          multiRun2,
+          py314DivZero,
+          pySyntaxErr,
+          hTwoLines,
+          hOneLine,
+          hNonDict,
+          hOrder,
+          hTamper,
+          afterTamperRun,
+        }
+      } finally {
+        worker.terminate()
+      }
+    }, baseURL)
+
+    // CPython 3.14 parity
+    expect(results.verOut.startsWith('3.14:')).toBe(true)
+
+    const capFinished = results.capRun.events.at(-1) as Record<string, unknown>
+    expect(capFinished.outcome).toBe('output_limit')
+    expect((capFinished.stdout as string).length).toBeLessThanOrEqual(400)
+
+    if (browserName === 'chromium') {
+      expect(results.hasJspi).toBe(true)
+      expect(results.interactivePrompts?.timedOut).toBe(false)
+      expect(results.interactivePrompts?.pausedCount).toBe(2)
+      const pFin = results.interactivePrompts?.events.at(-1) as Record<string, unknown>
+      expect(pFin.outcome).toBe('ok')
+      expect(pFin.stdout).toBe('First? Second? Hafa Adai\n')
+      const sFin = results.stoppedPrompt?.events.at(-1) as Record<string, unknown>
+      expect(sFin.outcome).toBe('stopped')
+    } else if (!results.hasJspi) {
+      const errEvents = results.inputUnsupported?.events ?? []
+      const last = errEvents.at(-1) as Record<string, unknown>
+      expect(last).toEqual({
+        type: 'error',
+        id: 'py-no-jspi',
+        kind: 'input_unsupported',
+        message: "This browser can't ask for input.",
+      })
+      expect(errEvents.some((e) => e.type === 'finished')).toBe(false)
+    }
+
+    // Multi-file isolation (sys.modules + linecache cleared)
+    expect((results.multiRun1.events.at(-1) as Record<string, unknown>).stdout).toBe('first-run\n')
+    expect((results.multiRun2.events.at(-1) as Record<string, unknown>).stdout).toBe('second-run\n')
+
+    // CPython 3.14 error-wording & location
+    const divFin = results.py314DivZero.events.at(-1) as Record<string, unknown>
+    expect(divFin.outcome).toBe('program_error')
+    expect(String(divFin.traceback)).toContain('ZeroDivisionError: division by zero')
+    expect(String(divFin.traceback)).toContain('~^~')
+    expect(divFin.location).toEqual({ path: 'helper.py', line: 2 })
+
+    const synFin = results.pySyntaxErr.events.at(-1) as Record<string, unknown>
+    expect(synFin.outcome).toBe('program_error')
+    expect(String(synFin.traceback)).toContain('SyntaxError: invalid syntax')
+    expect(synFin.location).toEqual({ path: 'main.py', line: 2 })
+
+    // Harness authored stdin & plain value fixture
+    expect(results.hTwoLines.readyFired).toBe(true)
+    expect(results.hTwoLines.isPlainValue).toBe(true)
+    expect(results.hTwoLines.readableAfterGc).toEqual({ status: 'pass', message: 'Passed' })
+    expect((results.hTwoLines.result as { outcome: string }).outcome).toBe('ok')
+
+    expect((results.hOneLine.result as { outcome: string; value: unknown }).outcome).toBe('needs_input')
+    expect((results.hOneLine.result as { value: unknown }).value).toBeNull()
+
+    expect(results.hNonDict.isPlainValue).toBe(true)
+    expect(results.hNonDict.readableAfterGc).toEqual({
+      status: 'error',
+      message: 'The check harness returned an unexpected value.',
+    })
+    expect(results.hOrder.readableAfterGc).toEqual({
+      status: 'pass',
+      message: 'snapshot,prepare:True:True,capture_flush,run_student,student_body,flush,run_checks',
+    })
+
+    // Builtin tampering & restore
+    expect((results.hTamper.readableAfterGc as { status: string }).status).toBe('fail')
+    expect((results.afterTamperRun.events.at(-1) as Record<string, unknown>).stdout).toBe('3 True\n')
+  })
+
+  test('loads Ruby, QuickJS, and Python from host-provided binary bytes with integrity verification and refuses tampered bytes', async ({
+    page,
+    baseURL,
+  }) => {
+    await page.goto('/')
+    const result = await page.evaluate(async (originUrl) => {
+      const { computeBinaryIntegrity, validateFrameMessage, validateHostMessage } = await import(
+        `${originUrl}/dist/index.js`
+      )
+
+      // 1. Verify validateHostMessage / validateFrameMessage return validated object or null
+      const validHost = validateHostMessage({ v: 1, t: 'warmup', id: 'w1' }, 'python')
+      const invalidHost = validateHostMessage({ v: 1, t: 'warmup', id: 'w1', extra: 1 }, 'python')
+      const validFrameReady = validateFrameMessage(
+        { v: 1, t: 'event', id: 'r1', event: { type: 'ready', id: 'r1', bootId: 'b1' } },
+        'ruby-check',
+      )
+      const invalidFrameCheckOnRubyRun = validateFrameMessage(
+        {
+          v: 1,
+          t: 'check_result',
+          id: 'r1',
+          checkId: 'c1',
+          verdict: { status: 'pass', message: 'ok' },
+          stdout: '',
+        },
+        'ruby-run',
+      )
+
+      // 2. Verify verifyBinaryIntegrity inside an opaque sandbox="allow-scripts" iframe (origin: null, no crypto.subtle)
+      const opaqueIntegrity = await new Promise<{
+        origin: string
+        hasSubtle: boolean
+        verified: boolean
+        mismatchRefused: boolean
+      }>((resolve, reject) => {
+        const timer = window.setTimeout(() => reject(new Error('Opaque integrity check timed out')), 10_000)
+        const iframe = document.createElement('iframe')
+        iframe.setAttribute('sandbox', 'allow-scripts')
+        const onMsg = (ev: MessageEvent) => {
+          if (ev.source !== iframe.contentWindow) return
+          window.clearTimeout(timer)
+          window.removeEventListener('message', onMsg)
+          iframe.remove()
+          if (ev.data?.error) reject(new Error(ev.data.error))
+          else resolve({ origin: ev.origin, ...ev.data })
+        }
+        window.addEventListener('message', onMsg)
+        iframe.srcdoc = `<!doctype html><script type="module">
+          import { computeBinaryIntegrity, verifyBinaryIntegrity, IntegrityMismatchError } from ${JSON.stringify(`${originUrl}/dist/index.js`)};
+          const bytes = new TextEncoder().encode('hafa-runtime-binary-test-payload');
+          const integrity = await computeBinaryIntegrity(bytes, 'sha256');
+          const okBytes = await verifyBinaryIntegrity(bytes, integrity, 'test.wasm');
+          const bad = new Uint8Array(bytes);
+          bad[0] ^= 1;
+          let mismatchRefused = false;
+          try {
+            await verifyBinaryIntegrity(bad, integrity, 'test.wasm');
+          } catch (err) {
+            mismatchRefused = err instanceof IntegrityMismatchError;
+          }
+          parent.postMessage({
+            hasSubtle: Boolean(globalThis.crypto?.subtle),
+            verified: okBytes.byteLength === bytes.byteLength,
+            mismatchRefused,
+          }, '*');
+        </script>`
+        document.body.appendChild(iframe)
+      })
+
+      const callWorker = (workerUrl: string, payload: Record<string, unknown>) =>
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          const worker = new Worker(workerUrl, { type: 'module' })
+          const timer = window.setTimeout(() => {
+            worker.terminate()
+            reject(new Error(`Worker ${workerUrl} timed out for ${String(payload.id)}`))
+          }, 90_000)
+          worker.onmessage = (ev) => {
+            if (ev.data?.id !== payload.id) return
+            window.clearTimeout(timer)
+            worker.terminate()
+            resolve(ev.data)
+          }
+          worker.onerror = (ev) => {
+            window.clearTimeout(timer)
+            worker.terminate()
+            reject(new Error(ev.message || 'Worker error'))
+          }
+          worker.postMessage(payload)
+        })
+
+      // 3. QuickJS from pre-fetched ArrayBuffer bytes + integrity (valid & tampered)
+      const qjsBuf = await (await fetch(`${originUrl}/assets/quickjs/emscripten-module.wasm`)).arrayBuffer()
+      const qjsIntegrity = await computeBinaryIntegrity(qjsBuf, 'sha256')
+      const qjsGood = await callWorker(`${originUrl}/test-bundles/js-worker.js`, {
+        type: 'load_bytes',
+        id: 'qjs-good',
+        wasmBytes: qjsBuf.slice(0),
+        integrity: qjsIntegrity,
+      })
+      const qjsBadBytes = new Uint8Array(qjsBuf.slice(0))
+      qjsBadBytes[0] ^= 0xff
+      const qjsBad = await callWorker(`${originUrl}/test-bundles/js-worker.js`, {
+        type: 'load_bytes',
+        id: 'qjs-bad',
+        wasmBytes: qjsBadBytes,
+        integrity: qjsIntegrity,
+      })
+
+      // 4. Ruby from pre-fetched Uint8Array bytes + integrity (valid & tampered)
+      const rubyBuf = await (await fetch(`${originUrl}/assets/ruby/ruby+stdlib.wasm`)).arrayBuffer()
+      const rubyIntegrity = await computeBinaryIntegrity(rubyBuf, 'sha256')
+      const rubyGood = await callWorker(`${originUrl}/test-bundles/ruby-worker.js`, {
+        type: 'load_bytes',
+        id: 'ruby-good',
+        wasmBytes: new Uint8Array(rubyBuf.slice(0)),
+        integrity: rubyIntegrity,
+      })
+      const rubyBadBytes = new Uint8Array(rubyBuf.slice(0))
+      rubyBadBytes[10] ^= 0xff
+      const rubyBad = await callWorker(`${originUrl}/test-bundles/ruby-worker.js`, {
+        type: 'load_bytes',
+        id: 'ruby-bad',
+        wasmBytes: rubyBadBytes,
+        integrity: rubyIntegrity,
+      })
+
+      // 5. Python (Pyodide) from pre-fetched pyodide.asm.wasm + python_stdlib.zip bytes + integrity (valid & tampered)
+      // Uses /assets/pyodide-no-binaries/ (which 404s .wasm and .zip) to prove zero network re-download!
+      const pyWasmBuf = await (await fetch(`${originUrl}/assets/pyodide/pyodide.asm.wasm`)).arrayBuffer()
+      const pyStdlibBuf = await (await fetch(`${originUrl}/assets/pyodide/python_stdlib.zip`)).arrayBuffer()
+      const pyWasmIntegrity = await computeBinaryIntegrity(pyWasmBuf, 'sha256')
+      const pyStdlibIntegrity = await computeBinaryIntegrity(pyStdlibBuf, 'sha256')
+      const pyGood = await callWorker(`${originUrl}/test-bundles/python-worker.js`, {
+        type: 'load_bytes',
+        id: 'py-good',
+        indexURL: `${originUrl}/assets/pyodide-no-binaries/`,
+        wasmBytes: pyWasmBuf.slice(0),
+        wasmIntegrity: pyWasmIntegrity,
+        stdlibBytes: new Uint8Array(pyStdlibBuf.slice(0)),
+        stdlibIntegrity: pyStdlibIntegrity,
+      })
+      const pyBadStdlib = new Uint8Array(pyStdlibBuf.slice(0))
+      pyBadStdlib[0] ^= 0xff
+      const pyBad = await callWorker(`${originUrl}/test-bundles/python-worker.js`, {
+        type: 'load_bytes',
+        id: 'py-bad',
+        indexURL: `${originUrl}/assets/pyodide/`,
+        wasmBytes: pyWasmBuf.slice(0),
+        wasmIntegrity: pyWasmIntegrity,
+        stdlibBytes: pyBadStdlib,
+        stdlibIntegrity: pyStdlibIntegrity,
+      })
+
+      return {
+        validHost,
+        invalidHost,
+        validFrameReady,
+        invalidFrameCheckOnRubyRun,
+        opaqueIntegrity,
+        qjsGood,
+        qjsBad,
+        rubyGood,
+        rubyBad,
+        pyGood,
+        pyBad,
+      }
+    }, baseURL)
+
+    expect(result.validHost).toEqual({ v: 1, t: 'warmup', id: 'w1' })
+    expect(result.invalidHost).toBeNull()
+    expect(result.validFrameReady).toEqual({
+      v: 1,
+      t: 'event',
+      id: 'r1',
+      event: { type: 'ready', id: 'r1', bootId: 'b1' },
+    })
+    expect(result.invalidFrameCheckOnRubyRun).toBeNull()
+
+    expect(result.opaqueIntegrity.origin).toBe('null')
+    expect(result.opaqueIntegrity.verified).toBe(true)
+    expect(result.opaqueIntegrity.mismatchRefused).toBe(true)
+
+    expect(result.qjsGood.ok).toBe(true)
+    expect(result.qjsGood.onReadyCount).toBe(1)
+    expect((result.qjsGood.events as Array<{ type: string }>).some((e) => e.type === 'ready')).toBe(true)
+    expect((result.qjsGood.events as Array<{ stdout?: string }>).at(-1)?.stdout).toBe('42\n')
+    expect(result.qjsBad.ok).toBe(false)
+    expect(result.qjsBad.errorName).toBe('IntegrityMismatchError')
+
+    expect(result.rubyGood.ok).toBe(true)
+    expect(result.rubyGood.onReadyCount).toBe(1)
+    expect((result.rubyGood.events as Array<{ type: string }>).some((e) => e.type === 'ready')).toBe(true)
+    expect((result.rubyGood.events as Array<{ stdout?: string }>).at(-1)?.stdout).toBe('42\n')
+    expect(result.rubyBad.ok).toBe(false)
+    expect(result.rubyBad.errorName).toBe('IntegrityMismatchError')
+
+    expect(result.pyGood.ok).toBe(true)
+    expect(result.pyGood.onReadyCount).toBe(1)
+    expect(result.pyGood.value).toBe(42)
+    expect(result.pyBad.ok).toBe(false)
+    expect(result.pyBad.errorName).toBe('IntegrityMismatchError')
   })
 })
