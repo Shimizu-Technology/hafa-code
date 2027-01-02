@@ -146,10 +146,10 @@ jobs:
       - name: Install package dependencies
         run: npm ci --ignore-scripts
 
-      - name: Lint and build package
+      - name: Build and lint package
         run: |
-          npm run lint
           npm run build
+          npm run lint
 
       - name: Test package and archive inspector
         run: npm test

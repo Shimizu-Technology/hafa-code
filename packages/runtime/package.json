@@ -1,6 +1,6 @@
 {
   "name": "@shimizu/hafa-runtime",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Shared browser language runtime package for Hafa Code and Hafa Class.",
   "type": "module",
@@ -20,6 +20,26 @@
       "types": "./dist/protocol.d.ts",
       "import": "./dist/protocol.js"
     },
+    "./limits": {
+      "types": "./dist/limits.d.ts",
+      "import": "./dist/limits.js"
+    },
+    "./file-staging": {
+      "types": "./dist/file-staging.d.ts",
+      "import": "./dist/file-staging.js"
+    },
+    "./stdin": {
+      "types": "./dist/stdin.d.ts",
+      "import": "./dist/stdin.js"
+    },
+    "./traceback": {
+      "types": "./dist/traceback.d.ts",
+      "import": "./dist/traceback.js"
+    },
+    "./frame-protocol": {
+      "types": "./dist/frame-protocol.d.ts",
+      "import": "./dist/frame-protocol.js"
+    },
     "./workers/python": {
       "types": "./dist/workers/python.d.ts",
       "import": "./dist/workers/python.js"
@@ -37,7 +57,7 @@
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "npm run clean && tsc -p tsconfig.json",
     "lint": "node scripts/lint-runtime.mjs",
-    "test": "node --test tests/*.test.mjs scripts/*.test.mjs",
+    "test": "node --test tests/*.test.mjs scripts/inspect-pack.test.mjs && node --test scripts/verify-consumer.test.mjs",
     "test:browser": "playwright test",
     "pack:inspect": "node scripts/pack-and-inspect.mjs"
   },
@@ -52,7 +72,14 @@
     "quickjs-emscripten": "^0.32.0"
   },
   "devDependencies": {
+    "@bjorn3/browser_wasi_shim": "0.4.2",
+    "@jitl/quickjs-wasmfile-release-sync": "^0.32.0",
     "@playwright/test": "1.63.0",
+    "@ruby/3.3-wasm-wasi": "^2.9.3-2.9.4",
+    "@ruby/wasm-wasi": "^2.9.3-2.9.4",
+    "esbuild": "^0.25.0",
+    "pyodide": "314.0.3",
+    "quickjs-emscripten": "^0.32.0",
     "typescript": "6.0.3"
   }
 }
