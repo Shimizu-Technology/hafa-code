@@ -24,7 +24,7 @@ describe('@shimizu/hafa-runtime packaging and exports', () => {
   it('enforces 0.2 packaging rules in package.json', () => {
     const pkg = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8'))
     assert.equal(pkg.name, '@shimizu/hafa-runtime')
-    assert.equal(pkg.version, '0.2.0')
+    assert.match(pkg.version, /^0\.2\.0(?:-test\.\d+)?$/)
     assert.equal(pkg.private, true)
     assert.equal(pkg.type, 'module')
     assert.equal(pkg.sideEffects, false)

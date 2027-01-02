@@ -37,9 +37,9 @@ export function createStdinBridge(onRequest: (prompt: string) => void): StdinBri
       if (pending) {
         return Promise.reject(new Error('Program input is already pending.'))
       }
-      onRequest(prompt)
       return new Promise<string>((resolve, reject) => {
         pending = { resolve, reject }
+        onRequest(prompt)
       })
     },
     write(value: string) {

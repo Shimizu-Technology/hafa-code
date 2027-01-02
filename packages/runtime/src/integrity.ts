@@ -363,6 +363,19 @@ export function assertValidIntegrityFormat(expectedIntegrity: string): void {
   parseIntegrity(expectedIntegrity)
 }
 
+/**
+ * Validates that an integrity digest string is a well-formed `sha512-...` SRI or `sha512:...` hex digest.
+ * Required whenever `preverified: true` is passed to a runtime loader.
+ */
+export function assertValidSha512IntegrityFormat(expectedIntegrity: string): void {
+  const { algorithm } = parseIntegrity(expectedIntegrity)
+  if (algorithm !== 'SHA-512') {
+    throw new RunnerValidationError(
+      'Preverified binary assets require a sha512 integrity digest.',
+    )
+  }
+}
+
 export function cloneBinarySource(source: BinarySource): Uint8Array<ArrayBuffer> {
   if (source instanceof Uint8Array) {
     const copy = new Uint8Array(new ArrayBuffer(source.byteLength))

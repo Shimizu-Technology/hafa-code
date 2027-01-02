@@ -36,6 +36,23 @@ describe('stdin: createStdinBridge', () => {
     await assert.rejects(pending, (err) => err instanceof RunStoppedError)
     await assert.rejects(bridge.read('Again? '), (err) => err instanceof RunStoppedError)
   })
+
+  it('supports synchronous write() and abort() inside onRequest (CR #10)', async () => {
+    let bridge
+    bridge = createStdinBridge((prompt) => {
+      bridge.write(`sync:${prompt}`)
+    })
+    assert.equal(await bridge.read('hi'), 'sync:hi')
+    assert.equal(bridge.isPending(), false)
+
+    let abortBridge
+    abortBridge = createStdinBridge(() => {
+      abortBridge.abort()
+    })
+    await assert.rejects(abortBridge.read('stop'), (err) => err instanceof RunStoppedError)
+    assert.equal(abortBridge.isAborted(), true)
+    assert.equal(abortBridge.isPending(), false)
+  })
 })
 
 describe('stdin: authored one-shot reader', () => {

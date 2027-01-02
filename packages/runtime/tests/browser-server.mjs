@@ -64,17 +64,19 @@ const HARNESS_HTML = `<!doctype html>
 </html>
 `
 
+const TEST_ORIGIN = `http://127.0.0.1:${port}`
+
 const CSP_FRAME_HTML = `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>hafa-runtime strict csp frame</title></head>
-<body><script type="module" src="/test-bundles/csp-frame-client.js"></script></body>
+<body><script src="/test-bundles/csp-frame-client.js"></script></body>
 </html>
 `
 
-// Mirrors p2.03's opaque frame CSP: connect-src 'self' explicitly omits blob: so any
-// blob: fetch (such as an invalid Pyodide stdLibURL) is blocked by the browser.
-const STRICT_FRAME_CSP =
-  "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self'"
+// Mirrors p2.03's opaque frame CSP: names the test origin explicitly (since 'self' does not
+// match inside an opaque sandbox="allow-scripts" frame in WebKit) and omits blob: from
+// connect-src so any blob: fetch (such as an invalid Pyodide stdLibURL) is blocked.
+const STRICT_FRAME_CSP = `default-src 'none'; script-src ${TEST_ORIGIN} 'wasm-unsafe-eval' blob:; worker-src blob:; connect-src ${TEST_ORIGIN}`
 
 async function buildTestBundles() {
   const alias = {
@@ -85,20 +87,42 @@ async function buildTestBundles() {
     '@hafa-runtime/workers/javascript': path.join(DIST_DIR, 'workers', 'javascript.js'),
   }
 
-  const entries = {
+  const esmEntries = {
     'python-worker.js': path.join(FIXTURES_DIR, 'python-test-worker.mjs'),
     'ruby-worker.js': path.join(FIXTURES_DIR, 'ruby-test-worker.mjs'),
     'js-worker.js': path.join(FIXTURES_DIR, 'js-test-worker.mjs'),
-    'csp-frame-client.js': path.join(FIXTURES_DIR, 'csp-frame-client.mjs'),
     'file-staging.js': path.join(DIST_DIR, 'file-staging.js'),
   }
 
+  // Classic IIFE bundles for opaque sandbox="allow-scripts" blob workers (matching p2.03,
+  // since Chromium refuses type:"module" blob workers inside opaque frames).
+  const iifeEntries = {
+    'python-worker-classic.js': path.join(FIXTURES_DIR, 'python-test-worker.mjs'),
+    'ruby-worker-classic.js': path.join(FIXTURES_DIR, 'ruby-test-worker.mjs'),
+    'js-worker-classic.js': path.join(FIXTURES_DIR, 'js-test-worker.mjs'),
+    'csp-frame-client.js': path.join(FIXTURES_DIR, 'csp-frame-client.mjs'),
+  }
+
   const bundles = new Map()
-  for (const [name, entryPoint] of Object.entries(entries)) {
+  for (const [name, entryPoint] of Object.entries(esmEntries)) {
     const result = await esbuild({
       entryPoints: [entryPoint],
       bundle: true,
       format: 'esm',
+      platform: 'browser',
+      target: ['es2022'],
+      write: false,
+      alias,
+      nodePaths: [NODE_MODULES],
+      external: ['node:*', 'ws'],
+    })
+    bundles.set(name, result.outputFiles[0].text)
+  }
+  for (const [name, entryPoint] of Object.entries(iifeEntries)) {
+    const result = await esbuild({
+      entryPoints: [entryPoint],
+      bundle: true,
+      format: 'iife',
       platform: 'browser',
       target: ['es2022'],
       write: false,

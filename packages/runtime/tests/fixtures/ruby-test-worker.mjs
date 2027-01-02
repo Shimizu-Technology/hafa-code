@@ -57,7 +57,12 @@ const MINIMAL_RUBY_HARNESS = `
       Kernel.instance_method(:raise).bind_call(nil, LoadError, "cannot load such file -- #{rel_path}") unless source
       return false if hafa_loaded[candidate]
       hafa_loaded[candidate] = true
-      Binding.instance_method(:eval).bind_call(TOPLEVEL_BINDING, source, candidate, 1)
+      begin
+        Binding.instance_method(:eval).bind_call(TOPLEVEL_BINDING, source, candidate, 1)
+      rescue Exception
+        hafa_loaded.delete(candidate)
+        Kernel.instance_method(:raise).bind_call(nil)
+      end
       true
     end
     module_function :gets, :require_relative
@@ -249,6 +254,31 @@ self.onmessage = async (event) => {
         id: msg.id,
         ok: false,
         errorName: error instanceof Error ? error.name : 'Error',
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+    return
+  }
+  if (msg.type === 'run_bad_module') {
+    const events = []
+    const badModule = /** @type {WebAssembly.Module} */ (/** @type {unknown} */ ({}))
+    try {
+      if (msg.request.mode === 'oneshot') {
+        await runRubyOneShot(badModule, msg.request, {
+          post: (ev) => events.push(ev),
+        })
+      } else {
+        await runRubyInteractive(badModule, msg.request, {
+          post: (ev) => events.push(ev),
+        })
+      }
+      self.postMessage({ type: 'bad_module_result', id: msg.request.id, events, threw: false })
+    } catch (error) {
+      self.postMessage({
+        type: 'bad_module_result',
+        id: msg.request.id,
+        events,
+        threw: true,
         message: error instanceof Error ? error.message : String(error),
       })
     }

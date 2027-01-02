@@ -25,6 +25,13 @@ interface AcornSyntaxError extends SyntaxError {
   loc?: { line: number; column: number }
 }
 
+interface ImportCheckSpec {
+  specifier: string
+  imported: string // 'default' for default import, '*' for namespace import, or named export
+  line: number
+  column: number
+}
+
 interface ParsedModuleInfo {
   path: string
   content: string
@@ -32,26 +39,50 @@ interface ParsedModuleInfo {
   hasEsmStatement: boolean
   topLevelNames: string[]
   directExports: string[]
+  localImports: Map<string, { specifier: string; imported: string }>
+  localExportAliases: Array<{ local: string; exported: string }>
   hasDirectDefault: boolean
   namedReExports: Array<{
     specifier: string
     imported: string
     exported: string
+    line: number
+    column: number
   }>
   wildcardReExports: Array<{
     specifier: string
     exportedNamespace: string | null
   }>
+  staticImportChecks: ImportCheckSpec[]
 }
+
+type BindingOrigin = { originPath: string; originName: string } | 'ambiguous'
 
 interface ResolvedExports {
   exportNames: string[]
   hasDefault: boolean
+  bindings: Map<string, BindingOrigin>
+  ambiguousNames: Set<string>
 }
 
 function isJavaScriptFilePath(filePath: string): boolean {
   const lower = filePath.toLowerCase()
   return lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')
+}
+
+function nodeLocation(
+  node: { loc?: { start?: { line?: number; column?: number } | null } | null } | null | undefined,
+): {
+  line: number
+  column: number
+} {
+  const line =
+    typeof node?.loc?.start?.line === 'number' && node.loc.start.line > 0 ? node.loc.start.line : 1
+  const column =
+    typeof node?.loc?.start?.column === 'number' && node.loc.start.column >= 0
+      ? node.loc.start.column + 1
+      : 1
+  return { line, column }
 }
 
 function parseAcornSyntaxError(filePath: string, error: unknown): JsSyntaxError {
@@ -82,10 +113,7 @@ function findTopLevelAwait(node: unknown): { line: number; column: number } | nu
     return null
   }
   if (type === 'AwaitExpression' || (type === 'ForOfStatement' && astNode.await === true)) {
-    const loc = astNode.loc as { start?: { line?: number; column?: number } } | undefined
-    const line = typeof loc?.start?.line === 'number' && loc.start.line > 0 ? loc.start.line : 1
-    const column = typeof loc?.start?.column === 'number' && loc.start.column >= 0 ? loc.start.column + 1 : 1
-    return { line, column }
+    return nodeLocation(astNode as { loc?: { start?: { line?: number; column?: number } } })
   }
   for (const key of Object.keys(astNode)) {
     if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'range') {
@@ -104,8 +132,10 @@ function findUnsupportedFeatureError(
   filePath: string,
   content: string,
   ast: Program,
+  isModule: boolean,
 ): JsSyntaxError | undefined {
-  if (content.startsWith('#!')) {
+  // Plain single-file scripts natively support hashbangs in QuickJS; only wrapped modules cannot.
+  if (isModule && content.startsWith('#!')) {
     return {
       path: filePath,
       line: 1,
@@ -244,8 +274,11 @@ function dedupePreserveOrder(names: readonly string[]): string[] {
 function inspectProgram(filePath: string, content: string, ast: Program): ParsedModuleInfo {
   const topLevelNames: string[] = []
   const directExports: string[] = []
+  const localImports = new Map<string, { specifier: string; imported: string }>()
+  const localExportAliases: Array<{ local: string; exported: string }> = []
   const namedReExports: ParsedModuleInfo['namedReExports'] = []
   const wildcardReExports: ParsedModuleInfo['wildcardReExports'] = []
+  const staticImportChecks: ImportCheckSpec[] = []
   let hasEsmStatement = false
   let hasDirectDefault = false
 
@@ -262,9 +295,32 @@ function inspectProgram(filePath: string, content: string, ast: Program): Parsed
       case 'ClassDeclaration':
         if (stmt.id) topLevelNames.push(stmt.id.name)
         break
-      case 'ImportDeclaration':
+      case 'ImportDeclaration': {
         hasEsmStatement = true
+        const specifier = String(stmt.source.value ?? '')
+        for (const spec of stmt.specifiers) {
+          const loc = nodeLocation(spec)
+          if (spec.type === 'ImportDefaultSpecifier') {
+            localImports.set(spec.local.name, { specifier, imported: 'default' })
+            staticImportChecks.push({
+              specifier,
+              imported: 'default',
+              line: loc.line,
+              column: loc.column,
+            })
+          } else if (spec.type === 'ImportSpecifier') {
+            const imported = getExportKeyName(spec.imported)
+            localImports.set(spec.local.name, { specifier, imported })
+            staticImportChecks.push({
+              specifier,
+              imported,
+              line: loc.line,
+              column: loc.column,
+            })
+          }
+        }
         break
+      }
       case 'ExportNamedDeclaration':
         hasEsmStatement = true
         if (stmt.declaration) {
@@ -283,11 +339,26 @@ function inspectProgram(filePath: string, content: string, ast: Program): Parsed
           for (const spec of stmt.specifiers) {
             const imported = getExportKeyName(spec.local)
             const exported = getExportKeyName(spec.exported)
-            namedReExports.push({ specifier, imported, exported })
+            const loc = nodeLocation(spec)
+            namedReExports.push({
+              specifier,
+              imported,
+              exported,
+              line: loc.line,
+              column: loc.column,
+            })
+            staticImportChecks.push({
+              specifier,
+              imported,
+              line: loc.line,
+              column: loc.column,
+            })
           }
         } else {
           for (const spec of stmt.specifiers) {
+            const local = getExportKeyName(spec.local)
             const exported = getExportKeyName(spec.exported)
+            localExportAliases.push({ local, exported })
             if (exported === 'default') {
               hasDirectDefault = true
             } else {
@@ -326,10 +397,18 @@ function inspectProgram(filePath: string, content: string, ast: Program): Parsed
     hasEsmStatement,
     topLevelNames: dedupePreserveOrder(topLevelNames),
     directExports: dedupePreserveOrder(directExports),
+    localImports,
+    localExportAliases,
     hasDirectDefault,
     namedReExports,
     wildcardReExports,
+    staticImportChecks,
   }
+}
+
+function sameOrigin(a: BindingOrigin, b: BindingOrigin): boolean {
+  if (a === 'ambiguous' || b === 'ambiguous') return false
+  return a.originPath === b.originPath && a.originName === b.originName
 }
 
 function resolveModuleExportsInner(
@@ -344,44 +423,150 @@ function resolveModuleExportsInner(
     return { result: cached, hitCycle: false }
   }
   if (visiting.has(filePath)) {
-    return { result: { exportNames: [], hasDefault: false }, hitCycle: true }
+    return {
+      result: {
+        exportNames: [],
+        hasDefault: false,
+        bindings: new Map(),
+        ambiguousNames: new Set(),
+      },
+      hitCycle: true,
+    }
   }
   const info = parsedMap.get(filePath)
   if (!info) {
-    return { result: { exportNames: [], hasDefault: false }, hitCycle: false }
-  }
-
-  visiting.add(filePath)
-  const names: string[] = [...info.directExports]
-  let hasDefault = info.hasDirectDefault
-  let hitCycle = false
-
-  for (const reExport of info.namedReExports) {
-    if (reExport.exported === 'default') {
-      hasDefault = true
-    } else {
-      names.push(reExport.exported)
+    return {
+      result: {
+        exportNames: [],
+        hasDefault: false,
+        bindings: new Map(),
+        ambiguousNames: new Set(),
+      },
+      hitCycle: false,
     }
   }
 
+  visiting.add(filePath)
+  const directBindings = new Map<string, BindingOrigin>()
+  const orderedNames: string[] = []
+  let hasDefault = info.hasDirectDefault
+  let hitCycle = false
+
+  const addDirect = (name: string, origin: BindingOrigin) => {
+    if (!directBindings.has(name)) {
+      directBindings.set(name, origin)
+      orderedNames.push(name)
+    }
+  }
+
+  // 1. Direct declarations & local `export { local as exported }`
+  const aliasMap = new Map<string, string>()
+  for (const alias of info.localExportAliases) {
+    aliasMap.set(alias.exported, alias.local)
+  }
+  for (const name of info.directExports) {
+    const localName = aliasMap.get(name) ?? name
+    const imp = info.localImports.get(localName)
+    if (imp) {
+      const targetPath = resolveModuleSpecifier(filePath, imp.specifier, modulePaths)
+      const target = resolveModuleExportsInner(targetPath, parsedMap, modulePaths, memo, visiting)
+      if (target.hitCycle) hitCycle = true
+      const targetOrigin =
+        imp.imported === 'default'
+          ? { originPath: targetPath, originName: 'default' }
+          : target.result.bindings.get(imp.imported) ?? {
+              originPath: targetPath,
+              originName: imp.imported,
+            }
+      addDirect(name, targetOrigin)
+    } else {
+      addDirect(name, { originPath: filePath, originName: localName })
+    }
+  }
+
+  // 2. Named re-exports (`export { a as b } from './mod.js'`)
+  for (const reExport of info.namedReExports) {
+    if (reExport.exported === 'default') {
+      hasDefault = true
+      continue
+    }
+    const targetPath = resolveModuleSpecifier(filePath, reExport.specifier, modulePaths)
+    const target = resolveModuleExportsInner(targetPath, parsedMap, modulePaths, memo, visiting)
+    if (target.hitCycle) hitCycle = true
+    const targetOrigin =
+      reExport.imported === 'default'
+        ? { originPath: targetPath, originName: 'default' }
+        : target.result.bindings.get(reExport.imported) ?? {
+            originPath: targetPath,
+            originName: reExport.imported,
+          }
+    addDirect(reExport.exported, targetOrigin)
+  }
+
+  // 3. Namespace re-exports (`export * as ns from './mod.js'`)
   for (const wild of info.wildcardReExports) {
     if (wild.exportedNamespace) {
       if (wild.exportedNamespace === 'default') {
         hasDefault = true
       } else {
-        names.push(wild.exportedNamespace)
+        addDirect(wild.exportedNamespace, {
+          originPath: filePath,
+          originName: wild.exportedNamespace,
+        })
       }
-      continue
     }
+  }
+
+  // 4. Wildcard re-exports (`export * from './mod.js'`) with ambiguity detection (ES spec).
+  const starBindings = new Map<string, BindingOrigin>()
+  const starOrder: string[] = []
+  for (const wild of info.wildcardReExports) {
+    if (wild.exportedNamespace) continue
     const targetPath = resolveModuleSpecifier(filePath, wild.specifier, modulePaths)
     const target = resolveModuleExportsInner(targetPath, parsedMap, modulePaths, memo, visiting)
     if (target.hitCycle) hitCycle = true
-    // Per ES spec, `export * from` forwards all named exports except `default`.
-    names.push(...target.result.exportNames)
+
+    for (const [expName, expOrigin] of target.result.bindings.entries()) {
+      if (expName === 'default') continue
+      // Direct/named exports always shadow `export *`.
+      if (directBindings.has(expName)) continue
+
+      const existing = starBindings.get(expName)
+      if (existing === undefined) {
+        starBindings.set(expName, expOrigin)
+        starOrder.push(expName)
+      } else if (existing === 'ambiguous' || expOrigin === 'ambiguous') {
+        starBindings.set(expName, 'ambiguous')
+      } else if (!sameOrigin(existing, expOrigin)) {
+        // Two different bindings exported under the same name -> ambiguous (excluded).
+        starBindings.set(expName, 'ambiguous')
+      }
+      // If `sameOrigin(existing, expOrigin)` -> valid diamond re-export; keep existing binding.
+    }
   }
 
   visiting.delete(filePath)
-  const result: ResolvedExports = { exportNames: dedupePreserveOrder(names), hasDefault }
+
+  const bindings = new Map<string, BindingOrigin>(directBindings)
+  const ambiguousNames = new Set<string>()
+  const finalNames: string[] = [...orderedNames]
+
+  for (const name of starOrder) {
+    const origin = starBindings.get(name)!
+    bindings.set(name, origin)
+    if (origin === 'ambiguous') {
+      ambiguousNames.add(name)
+    } else {
+      finalNames.push(name)
+    }
+  }
+
+  const result: ResolvedExports = {
+    exportNames: dedupePreserveOrder(finalNames),
+    hasDefault,
+    bindings,
+    ambiguousNames,
+  }
   if (!hitCycle || visiting.size === 0) {
     memo.set(filePath, result)
   }
@@ -395,6 +580,57 @@ function resolveModuleExports(
   memo: Map<string, ResolvedExports>,
 ): ResolvedExports {
   return resolveModuleExportsInner(filePath, parsedMap, modulePaths, memo, new Set()).result
+}
+
+/**
+ * Validates static named imports, default imports, and named re-exports against existing
+ * target modules in `parsedMap`. Missing files are left to runtime `__hafa_require__` so
+ * missing-module errors report at the learner's import line.
+ */
+function validateModuleLinks(
+  orderedFiles: readonly RuntimeFile[],
+  parsedMap: ReadonlyMap<string, ParsedModuleInfo>,
+  modulePaths: ReadonlySet<string>,
+  exportMemo: Map<string, ResolvedExports>,
+): JsSyntaxError | undefined {
+  for (const file of orderedFiles) {
+    const info = parsedMap.get(file.path)
+    if (!info) continue
+    for (const check of info.staticImportChecks) {
+      const targetPath = resolveModuleSpecifier(file.path, check.specifier, modulePaths)
+      if (!parsedMap.has(targetPath)) continue
+      const targetExports = resolveModuleExports(targetPath, parsedMap, modulePaths, exportMemo)
+      if (check.imported === 'default') {
+        if (!targetExports.hasDefault) {
+          return {
+            path: file.path,
+            line: check.line,
+            column: check.column,
+            message: `The requested module '${check.specifier}' does not provide an export named 'default'`,
+          }
+        }
+      } else {
+        const binding = targetExports.bindings.get(check.imported)
+        if (!binding) {
+          return {
+            path: file.path,
+            line: check.line,
+            column: check.column,
+            message: `The requested module '${check.specifier}' does not provide an export named '${check.imported}'`,
+          }
+        }
+        if (binding === 'ambiguous') {
+          return {
+            path: file.path,
+            line: check.line,
+            column: check.column,
+            message: `The requested module '${check.specifier}' contains conflicting star exports for name '${check.imported}'`,
+          }
+        }
+      }
+    }
+  }
+  return undefined
 }
 
 function collectJsFiles(files: readonly RuntimeFile[], entryPath: string): {
@@ -411,7 +647,7 @@ function collectJsFiles(files: readonly RuntimeFile[], entryPath: string): {
 /**
  * Parses and analyzes a JavaScript project with `acorn` (no regular expressions over program text).
  * Returns module mode, top-level entry bindings, resolved entry exports, non-entry export origins,
- * and syntax error coordinates when parsing fails.
+ * and syntax error coordinates when parsing or static module linking fails.
  */
 export function analyzeJavaScriptProject(
   files: readonly RuntimeFile[],
@@ -442,7 +678,6 @@ export function analyzeJavaScriptProject(
           allowHashBang: true,
         })
       } catch (scriptError) {
-        // Keep the module error if script also failed; report exact file/line/column.
         syntaxError = parseAcornSyntaxError(safeEntry, scriptError ?? moduleError)
       }
     }
@@ -461,8 +696,13 @@ export function analyzeJavaScriptProject(
       }
     }
 
-    const unsupportedError = findUnsupportedFeatureError(safeEntry, entryFile.content, ast)
     const info = inspectProgram(safeEntry, entryFile.content, ast)
+    const unsupportedError = findUnsupportedFeatureError(
+      safeEntry,
+      entryFile.content,
+      ast,
+      info.hasEsmStatement,
+    )
     if (!info.hasEsmStatement) {
       return {
         moduleProgram: false,
@@ -480,9 +720,10 @@ export function analyzeJavaScriptProject(
     const parsedMap = new Map<string, ParsedModuleInfo>([[safeEntry, info]])
     const exportMemo = new Map<string, ResolvedExports>()
     const resolvedEntry = resolveModuleExports(safeEntry, parsedMap, modulePaths, exportMemo)
+    const linkError = unsupportedError ?? validateModuleLinks([entryFile], parsedMap, modulePaths, exportMemo)
     return {
       moduleProgram: true,
-      ...(unsupportedError ? { syntaxError: unsupportedError } : {}),
+      ...(linkError ? { syntaxError: linkError } : {}),
       entry: {
         path: safeEntry,
         topLevelNames: info.topLevelNames,
@@ -506,7 +747,7 @@ export function analyzeJavaScriptProject(
         locations: true,
         allowHashBang: true,
       })
-      const unsupportedError = findUnsupportedFeatureError(file.path, file.content, ast)
+      const unsupportedError = findUnsupportedFeatureError(file.path, file.content, ast, true)
       if (unsupportedError && !firstSyntaxError) {
         firstSyntaxError = unsupportedError
       }
@@ -519,10 +760,14 @@ export function analyzeJavaScriptProject(
   }
 
   const exportMemo = new Map<string, ResolvedExports>()
+  if (!firstSyntaxError) {
+    firstSyntaxError = validateModuleLinks(orderedFiles, parsedMap, modulePaths, exportMemo)
+  }
+
   const entryInfo = parsedMap.get(safeEntry)
   const entryResolved = entryInfo
     ? resolveModuleExports(safeEntry, parsedMap, modulePaths, exportMemo)
-    : { exportNames: [], hasDefault: false }
+    : { exportNames: [], hasDefault: false, bindings: new Map(), ambiguousNames: new Set() }
 
   const exportOrigins: Record<string, JsExportOrigin[]> = Object.create(null)
   for (const file of jsFiles) {
@@ -585,6 +830,8 @@ function preserveLines(originalSlice: string, replacement: string): string {
 
 function applyTextEdits(source: string, edits: readonly TextEdit[]): string {
   if (edits.length === 0) return source
+  // Apply from end to start; if an insertion shares a boundary with a range ending there,
+  // sort higher `end` first so zero-length trailing insertions (like `;`) run first.
   const sorted = [...edits].sort((a, b) => b.start - a.start || b.end - a.end)
   let output = source
   for (const edit of sorted) {
@@ -672,12 +919,17 @@ function collectBlockLexicalDecls(statements: readonly unknown[], out: Set<strin
   }
 }
 
-function collectLiveBindingEdits(
+/**
+ * Walks the module AST to rewrite:
+ * - all non-shadowed references to imported live bindings (with ES-spec parameter-initializer
+ *   and class-expression scoping), and
+ * - `import.meta` MetaProperty nodes to `__hafa_meta__`.
+ */
+function collectModuleBodyRewriteEdits(
   ast: Program,
   importedBindings: ReadonlyMap<string, LiveImportBinding>,
   edits: TextEdit[],
 ): void {
-  if (importedBindings.size === 0) return
   const scopeStack: Set<string>[] = []
 
   const isShadowed = (name: string): boolean => {
@@ -688,7 +940,7 @@ function collectLiveBindingEdits(
   }
 
   const lookupBinding = (name: string): LiveImportBinding | undefined => {
-    if (isShadowed(name)) return undefined
+    if (importedBindings.size === 0 || isShadowed(name)) return undefined
     return importedBindings.get(name)
   }
 
@@ -783,30 +1035,33 @@ function collectLiveBindingEdits(
   }
 
   const visitFunction = (fn: Record<string, unknown>): void => {
-    const scope = new Set<string>()
+    // Parameter-initializer scope contains the function-expression name and parameter names,
+    // NOT body `var`/`let`/`const` declarations (per ES spec: `function f(a = x) { var x = 99 }`).
+    const paramScope = new Set<string>()
     if (fn.type === 'FunctionExpression' && fn.id && typeof fn.id === 'object') {
       const idName = (fn.id as { name?: string }).name
-      if (idName) scope.add(idName)
+      if (idName) paramScope.add(idName)
     }
     const params = fn.params as Pattern[]
     const paramNames: string[] = []
     for (const param of params) collectPatternNames(param, paramNames)
-    for (const name of paramNames) scope.add(name)
+    for (const name of paramNames) paramScope.add(name)
 
-    const body = fn.body as Record<string, unknown>
-    if (body.type === 'BlockStatement') {
-      collectVarDeclsInFunction(body.body, scope)
-      collectBlockLexicalDecls(body.body as unknown[], scope)
-    }
-
-    scopeStack.push(scope)
+    scopeStack.push(paramScope)
     for (const param of params) {
       visitPattern(param, 'binding')
     }
+
+    const body = fn.body as Record<string, unknown>
     if (body.type === 'BlockStatement') {
+      const bodyScope = new Set<string>()
+      collectVarDeclsInFunction(body.body, bodyScope)
+      collectBlockLexicalDecls(body.body as unknown[], bodyScope)
+      scopeStack.push(bodyScope)
       for (const stmt of body.body as unknown[]) {
         visitStmt(stmt)
       }
+      scopeStack.pop()
     } else {
       visitExpr(body, false)
     }
@@ -814,9 +1069,9 @@ function collectLiveBindingEdits(
   }
 
   const visitClass = (cls: Record<string, unknown>): void => {
-    if (cls.superClass) {
-      visitExpr(cls.superClass, false)
-    }
+    // Introduce the class-expression name BEFORE visiting `superClass` so
+    // `const C = class Base extends Base {}` preserves TDZ ReferenceError instead of
+    // resolving `extends Base` to an outer import.
     let pushed = false
     if (cls.type === 'ClassExpression' && cls.id && typeof cls.id === 'object') {
       const idName = (cls.id as { name?: string }).name
@@ -824,6 +1079,9 @@ function collectLiveBindingEdits(
         scopeStack.push(new Set([idName]))
         pushed = true
       }
+    }
+    if (cls.superClass) {
+      visitExpr(cls.superClass, false)
     }
     const body = cls.body as { body?: Array<Record<string, unknown>> } | undefined
     for (const member of body?.body ?? []) {
@@ -857,6 +1115,18 @@ function collectLiveBindingEdits(
             start: expr.start as number,
             end: expr.end as number,
             replacement: asCallee ? bindingCalleeExpr(binding) : bindingReadExpr(binding),
+          })
+        }
+        break
+      }
+      case 'MetaProperty': {
+        const meta = expr.meta as { name?: string } | undefined
+        const prop = expr.property as { name?: string } | undefined
+        if (meta?.name === 'import' && prop?.name === 'meta') {
+          edits.push({
+            start: expr.start as number,
+            end: expr.end as number,
+            replacement: '__hafa_meta__',
           })
         }
         break
@@ -955,7 +1225,6 @@ function collectLiveBindingEdits(
       case 'ImportExpression':
         visitExpr(expr.source, false)
         break
-      case 'MetaProperty':
       case 'Literal':
       case 'ThisExpression':
       case 'Super':
@@ -1150,6 +1419,7 @@ function transformModuleSource(
   filePath: string,
   source: string,
   modulePaths: ReadonlySet<string>,
+  ambiguousNames: ReadonlySet<string>,
 ): string {
   const ast = parse(source, {
     ecmaVersion: 'latest',
@@ -1160,24 +1430,27 @@ function transformModuleSource(
   })
 
   const edits: TextEdit[] = []
-  const hoistedExportLines: string[] = []
-  const trailingExportLines: string[] = []
+  // Prefix order on line 1 (zero newlines added so original line numbers remain exact):
+  // 1. Local export getter registrations (available immediately for cyclic dependencies).
+  // 2. Hoisted static imports & re-export requires (in source order).
+  // 3. Re-export getters referencing hoisted imports & wildcard `export *` loops.
+  const hoistedLocalExports: string[] = []
+  const hoistedDependencyInits: string[] = []
+  const hoistedPostImportExports: string[] = []
+  const hoistedStarExports: string[] = []
   const counter = { next: 0 }
   const importedBindings = new Map<string, LiveImportBinding>()
 
-  // First pass: register all imports so `export { importedName }` knows live bindings even if reordered.
+  // First pass: register all static imports and hoist their initialization to line 1.
   for (const stmt of ast.body) {
     if (stmt.type === 'ImportDeclaration') {
+      hoistedDependencyInits.push(
+        formatImportDeclaration(stmt, filePath, modulePaths, counter, importedBindings),
+      )
       edits.push({
         start: stmt.start,
         end: stmt.end,
-        replacement: formatImportDeclaration(
-          stmt,
-          filePath,
-          modulePaths,
-          counter,
-          importedBindings,
-        ),
+        replacement: ';',
       })
     }
   }
@@ -1190,7 +1463,6 @@ function transformModuleSource(
     if (stmt.type === 'ExportNamedDeclaration') {
       const exportStmt = stmt as ExportNamedDeclaration
       if (exportStmt.declaration) {
-        // Strip only `export ` prefix so inner nodes (like dynamic import() or live bindings) remain disjoint.
         edits.push({
           start: exportStmt.start,
           end: exportStmt.declaration.start,
@@ -1202,44 +1474,45 @@ function transformModuleSource(
             collectPatternNames(decl.id, names)
           }
           for (const name of names) {
-            trailingExportLines.push(formatLiveExportLine(name, name))
+            hoistedLocalExports.push(formatLiveExportLine(name, name))
           }
         } else if (exportStmt.declaration.type === 'FunctionDeclaration' && exportStmt.declaration.id) {
           const name = exportStmt.declaration.id.name
-          hoistedExportLines.push(formatLiveExportLine(name, name))
+          hoistedLocalExports.push(formatLiveExportLine(name, name))
         } else if (exportStmt.declaration.type === 'ClassDeclaration' && exportStmt.declaration.id) {
           const name = exportStmt.declaration.id.name
-          trailingExportLines.push(formatLiveExportLine(name, name))
+          hoistedLocalExports.push(formatLiveExportLine(name, name))
         }
       } else if (exportStmt.source) {
         const specifier = String(exportStmt.source.value ?? '')
         const resolved = resolveModuleSpecifier(filePath, specifier, modulePaths)
         const tempVar = `__hafa_re_${counter.next++}__`
-        const pieces = [`const ${tempVar} = __hafa_require__(${JSON.stringify(resolved)});`]
+        hoistedDependencyInits.push(`const ${tempVar} = __hafa_require__(${JSON.stringify(resolved)});`)
         for (const spec of exportStmt.specifiers) {
           const imported = getExportKeyName(spec.local)
           const exported = getExportKeyName(spec.exported)
-          pieces.push(
-            `Object.defineProperty(__hafa_exports__, ${JSON.stringify(exported)}, { enumerable: true, configurable: true, get: function() { return ${tempVar}[${JSON.stringify(imported)}]; } });`,
+          hoistedPostImportExports.push(
+            formatLiveExportLine(exported, `${tempVar}[${JSON.stringify(imported)}]`),
           )
         }
         edits.push({
           start: exportStmt.start,
           end: exportStmt.end,
-          replacement: pieces.join(' '),
+          replacement: ';',
         })
       } else {
         for (const spec of exportStmt.specifiers) {
           const local = getExportKeyName(spec.local)
           const exported = getExportKeyName(spec.exported)
           const binding = importedBindings.get(local)
-          const localExpr = binding
-            ? `${binding.tempVar}[${JSON.stringify(binding.prop)}]`
-            : local
-          trailingExportLines.push(formatLiveExportLine(exported, localExpr))
+          if (binding) {
+            hoistedPostImportExports.push(
+              formatLiveExportLine(exported, `${binding.tempVar}[${JSON.stringify(binding.prop)}]`),
+            )
+          } else {
+            hoistedLocalExports.push(formatLiveExportLine(exported, local))
+          }
         }
-        // Replace removed `export { ... }` with `;` so a prior line without a semicolon
-        // cannot merge with a following line starting with `(` or `[`.
         edits.push({
           start: exportStmt.start,
           end: exportStmt.end,
@@ -1261,19 +1534,23 @@ function transformModuleSource(
           end: decl.start,
           replacement: '',
         })
-        const line = formatLiveExportLine('default', decl.id.name)
-        if (decl.type === 'FunctionDeclaration') {
-          hoistedExportLines.push(line)
-        } else {
-          trailingExportLines.push(line)
-        }
+        hoistedLocalExports.push(formatLiveExportLine('default', decl.id.name))
       } else {
         edits.push({
           start: defaultStmt.start,
           end: decl.start,
           replacement: 'const __hafa_default__ = ',
         })
-        trailingExportLines.push(formatLiveExportLine('default', '__hafa_default__'))
+        // Terminate anonymous default function/class declarations with `;` so a following
+        // line starting with `(` or `[` cannot merge into the initializer.
+        if (decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') {
+          edits.push({
+            start: decl.end,
+            end: defaultStmt.end,
+            replacement: ';',
+          })
+        }
+        hoistedLocalExports.push(formatLiveExportLine('default', '__hafa_default__'))
       }
       continue
     }
@@ -1284,24 +1561,30 @@ function transformModuleSource(
       const resolved = resolveModuleSpecifier(filePath, specifier, modulePaths)
       if (allStmt.exported) {
         const exported = getExportKeyName(allStmt.exported)
-        edits.push({
-          start: allStmt.start,
-          end: allStmt.end,
-          replacement: `__hafa_exports__[${JSON.stringify(exported)}] = __hafa_require__(${JSON.stringify(resolved)});`,
-        })
+        const tempVar = `__hafa_ns_${counter.next++}__`
+        hoistedDependencyInits.push(`const ${tempVar} = __hafa_require__(${JSON.stringify(resolved)});`)
+        hoistedPostImportExports.push(formatLiveExportLine(exported, tempVar))
       } else {
         const tempVar = `__hafa_star_${counter.next++}__`
-        edits.push({
-          start: allStmt.start,
-          end: allStmt.end,
-          replacement: `const ${tempVar} = __hafa_require__(${JSON.stringify(resolved)}); for (const __hafa_k__ of Object.keys(${tempVar})) { if (__hafa_k__ !== "default" && !Object.prototype.hasOwnProperty.call(__hafa_exports__, __hafa_k__)) { Object.defineProperty(__hafa_exports__, __hafa_k__, Object.getOwnPropertyDescriptor(${tempVar}, __hafa_k__)); } };`,
-        })
+        hoistedDependencyInits.push(`const ${tempVar} = __hafa_require__(${JSON.stringify(resolved)});`)
+        const ambiguousCheck =
+          ambiguousNames.size > 0
+            ? ` && !__hafa_ambiguous__.has(__hafa_k__)`
+            : ''
+        hoistedStarExports.push(
+          `for (const __hafa_k__ of Object.keys(${tempVar})) { if (__hafa_k__ !== "default"${ambiguousCheck} && !Object.prototype.hasOwnProperty.call(__hafa_exports__, __hafa_k__)) { Object.defineProperty(__hafa_exports__, __hafa_k__, Object.getOwnPropertyDescriptor(${tempVar}, __hafa_k__)); } };`,
+        )
       }
+      edits.push({
+        start: allStmt.start,
+        end: allStmt.end,
+        replacement: ';',
+      })
     }
   }
 
-  // Rewrite all live references to imported bindings (respecting lexical shadowing).
-  collectLiveBindingEdits(ast, importedBindings, edits)
+  // Rewrite live references to imported bindings and `import.meta`.
+  collectModuleBodyRewriteEdits(ast, importedBindings, edits)
 
   // Rewrite every dynamic `import(expr)` via disjoint prefix/suffix edits.
   const importExpressions: ImportExpression[] = []
@@ -1320,9 +1603,16 @@ function transformModuleSource(
   }
 
   const transformedBody = applyTextEdits(source, edits)
-  const prefix = hoistedExportLines.length > 0 ? `${hoistedExportLines.join(' ')} ` : ''
-  const suffix = trailingExportLines.length > 0 ? `\n${trailingExportLines.join('\n')}` : ''
-  return `${prefix}${transformedBody}${suffix}`
+  const prefixParts: string[] = []
+  if (ambiguousNames.size > 0 && hoistedStarExports.length > 0) {
+    prefixParts.push(`const __hafa_ambiguous__ = new Set(${JSON.stringify([...ambiguousNames])});`)
+  }
+  prefixParts.push(...hoistedLocalExports)
+  prefixParts.push(...hoistedDependencyInits)
+  prefixParts.push(...hoistedPostImportExports)
+  prefixParts.push(...hoistedStarExports)
+  const prefix = prefixParts.length > 0 ? `${prefixParts.join(' ')} ` : ''
+  return `${prefix}${transformedBody}`
 }
 
 /**
@@ -1330,7 +1620,7 @@ function transformModuleSource(
  * - Single-file programs with no ESM statement (or unparseable legacy programs) return verbatim,
  *   unwrapped, so top-level bindings remain global and QuickJS reports any syntax error directly.
  * - Module programs (multi-file or containing import/export statements) are wrapped in per-module
- *   scopes with live ES module bindings; the bundle evaluates to the entry module's exports object.
+ *   scopes with hoisted live ES module bindings; the bundle evaluates to the entry module's exports object.
  */
 export function bundleJavaScriptProject(
   files: readonly RuntimeFile[],
@@ -1357,9 +1647,27 @@ export function bundleJavaScriptProject(
   }
 
   const modulePaths = new Set(jsFiles.map((file) => file.path))
+  const parsedMap = new Map<string, ParsedModuleInfo>()
+  for (const file of jsFiles) {
+    const ast = parse(file.content, {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      locations: true,
+      allowHashBang: true,
+    })
+    parsedMap.set(file.path, inspectProgram(file.path, file.content, ast))
+  }
+  const exportMemo = new Map<string, ResolvedExports>()
+
   const modules: Record<string, string> = Object.create(null)
   for (const file of jsFiles) {
-    modules[file.path] = transformModuleSource(file.path, file.content, modulePaths)
+    const resolved = resolveModuleExports(file.path, parsedMap, modulePaths, exportMemo)
+    modules[file.path] = transformModuleSource(
+      file.path,
+      file.content,
+      modulePaths,
+      resolved.ambiguousNames,
+    )
   }
 
   const moduleObject = JSON.stringify(modules).split('<').join('\\u003c')
@@ -1393,16 +1701,27 @@ function __hafa_resolve__(fromPath, specifier) {
   return base;
 }
 function __hafa_require__(path) {
-  if (Object.prototype.hasOwnProperty.call(__hafa_cache__, path)) return __hafa_cache__[path].exports;
+  if (Object.prototype.hasOwnProperty.call(__hafa_cache__, path)) {
+    const cached = __hafa_cache__[path];
+    if (cached.failed) throw cached.error;
+    return cached.exports;
+  }
   if (!Object.prototype.hasOwnProperty.call(__hafa_modules__, path)) throw new Error("Cannot find module " + path);
   const source = __hafa_modules__[path];
-  const __hafa_module__ = { exports: Object.create(null) };
+  const __hafa_module__ = { exports: Object.create(null), failed: false, error: undefined };
   __hafa_cache__[path] = __hafa_module__;
   const __hafa_exports__ = __hafa_module__.exports;
-  const fn = typeof __hafa_compile_module__ === "function"
-    ? __hafa_compile_module__(path, source)
-    : new Function("__hafa_require__", "__hafa_dynamic_import__", "__hafa_exports__", "__hafa_module__", "__hafa_get__", "'use strict';" + source + "\\nreturn __hafa_module__.exports;");
-  __hafa_module__.exports = fn(__hafa_require__, __hafa_dynamic_import__, __hafa_exports__, __hafa_module__, __hafa_get__);
+  const __hafa_meta__ = Object.assign(Object.create(null), { url: "file:///" + path });
+  try {
+    const fn = typeof __hafa_compile_module__ === "function"
+      ? __hafa_compile_module__(path, source)
+      : new Function("__hafa_require__", "__hafa_dynamic_import__", "__hafa_exports__", "__hafa_module__", "__hafa_get__", "__hafa_meta__", "'use strict';" + source + "\\nreturn __hafa_module__.exports;");
+    __hafa_module__.exports = fn(__hafa_require__, __hafa_dynamic_import__, __hafa_exports__, __hafa_module__, __hafa_get__, __hafa_meta__);
+  } catch (err) {
+    __hafa_module__.failed = true;
+    __hafa_module__.error = err;
+    throw err;
+  }
   return __hafa_module__.exports;
 }
 function __hafa_dynamic_import__(fromPath, specifier) {

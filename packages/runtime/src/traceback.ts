@@ -7,9 +7,9 @@ const PYTHON_FRAME_LINE = /^(\s*)File "([^"]+)", line (\d+)(.*)$/
 const RUBY_EMBEDDED_SYNTAX_LINE = /:in\s+[`'][^`']*[`']:\s+([^\s:][^:\n]*):(\d+)(?::|$)/
 const RUBY_FRAME_LINE =
   /^\s*(?:from\s+|[A-Za-z_][\w:]*:\s+)?([^\s:][^:\n]*):(\d+)(?::|$)/
-const JS_PAREN_FRAME_LINE = /^\s*at\s+.*?\(([^()\n]+?):(\d+)(?::\d+)?\)\s*$/
+const JS_PAREN_FRAME_LINE = /^\s*at\s+(?:.*?\s+)?\(([^:\n]+?):(\d+)(?::\d+)?\)\s*$/
 const JS_BARE_FRAME_LINE = /^\s*at\s+([^\s()\n]+?):(\d+)(?::\d+)?\s*$/
-const JS_SYNTAX_LINE = /\(([^()\n]+?):(\d+)(?::\d+)?\)\s*$/
+const JS_SYNTAX_LINE = /\(([^:\n]+?):(\d+)(?::\d+)?\)\s*$/
 
 export interface CleanedTraceback {
   text: string

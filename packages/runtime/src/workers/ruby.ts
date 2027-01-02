@@ -1,5 +1,4 @@
 import {
-  ConsoleStdout,
   Directory,
   Fd,
   File,
@@ -11,7 +10,7 @@ import {
 } from '@bjorn3/browser_wasi_shim'
 import { RubyVM } from '@ruby/wasm-wasi'
 import {
-  assertValidIntegrityFormat,
+  assertValidSha512IntegrityFormat,
   cloneBinarySource,
   verifyBinaryIntegrity,
   type BinaryAsset,
@@ -26,6 +25,7 @@ import {
   stageProjectFiles,
 } from '../project-files.js'
 import {
+  MAX_PROMPT_CHARS,
   MAX_STDIN_CHARS,
   randomHex,
   RUNTIME_VERSIONS,
@@ -58,11 +58,12 @@ export interface RubyLoadOptions {
   wasmUrl?: string
   /** Optional pre-fetched `ruby.wasm` bytes handed in by the host (verified before compiling unless `preverified: true`). */
   wasmBytes?: BinarySource
-  /** Pinned SRI/hex integrity digest (required whenever `wasmBytes` is supplied; also checked on fetch if set). */
+  /** Pinned SRI/hex integrity digest (required whenever `wasmBytes` is supplied; sha-512 required with `preverified: true`; also checked on fetch if set). */
   integrity?: string
   /**
-   * Set to `true` ONLY when the host frame document already verified `wasmBytes` against `integrity`
-   * (for example via `crypto.subtle`) before passing them into a worker. Ignored on fetch paths.
+   * Set to `true` ONLY when the host frame document already verified `wasmBytes` against a
+   * `sha512` integrity digest (for example via `crypto.subtle`) before passing them into a
+   * worker. Ignored on fetch paths.
    */
   preverified?: boolean
   /** Optional `{ bytes, integrity, preverified? }` bundle alternative to `wasmBytes` + `integrity`. */
@@ -147,43 +148,56 @@ class BoundedConsoleFd extends Fd {
   }
 }
 
+interface SharedOutputBudget {
+  remaining: number
+  limited: boolean
+}
+
 /**
- * File-backed WASI stdout fd for `runRubyHarness` (`/csg/stdout.txt`) that enforces the
- * output character cap live during `fd_write`, truncating at the limit and returning
- * `ERRNO_FBIG` so runaway Ruby loops raise `Errno::EFBIG` immediately into the harness.
+ * File-backed WASI stdout fd for `runRubyHarness` (`/csg/stdout.txt`) that enforces a shared
+ * output character budget live during `fd_write` while keeping UTF-8 chunk boundaries exact
+ * (buffering incomplete multi-byte prefixes in `TextDecoder` instead of storing broken prefixes).
  */
 class BoundedStdoutFile extends OpenFile {
-  private readonly maxChars: number
+  private readonly budget: SharedOutputBudget
   private readonly decoder = new TextDecoder()
-  private charsWritten = 0
-  private _limited = false
 
-  constructor(file: File, maxChars: number) {
+  constructor(file: File, budget: SharedOutputBudget) {
     super(file)
-    this.maxChars = Math.max(0, Math.floor(maxChars))
-  }
-
-  get limited(): boolean {
-    return this._limited
+    this.budget = budget
   }
 
   override fd_write(data: Uint8Array) {
-    if (this._limited) {
+    if (this.budget.limited) {
       return { ret: wasiDefs.ERRNO_FBIG, nwritten: 0 }
     }
     const decoded = this.decoder.decode(data, { stream: true })
-    if (this.charsWritten + decoded.length > this.maxChars) {
-      const remaining = Math.max(0, this.maxChars - this.charsWritten)
-      const allowed = decoded.slice(0, remaining)
+    if (!decoded) {
+      return { ret: 0, nwritten: data.byteLength }
+    }
+    if (decoded.length > this.budget.remaining) {
+      const allowed = decoded.slice(0, Math.max(0, this.budget.remaining))
       if (allowed) {
         super.fd_write(utf8Encoder.encode(allowed))
-        this.charsWritten += allowed.length
       }
-      this._limited = true
+      this.budget.remaining = 0
+      this.budget.limited = true
       return { ret: wasiDefs.ERRNO_FBIG, nwritten: 0 }
     }
-    this.charsWritten += decoded.length
-    return super.fd_write(data)
+    this.budget.remaining -= decoded.length
+    super.fd_write(utf8Encoder.encode(decoded))
+    return { ret: 0, nwritten: data.byteLength }
+  }
+
+  flushTrailing(): void {
+    if (this.budget.limited) return
+    const tail = this.decoder.decode()
+    if (!tail) return
+    const allowed = tail.slice(0, Math.max(0, this.budget.remaining))
+    if (allowed) {
+      super.fd_write(utf8Encoder.encode(allowed))
+      this.budget.remaining -= allowed.length
+    }
   }
 }
 
@@ -241,8 +255,9 @@ function disableJsBridge(imports: WebAssembly.Imports): void {
 /**
  * Generates the Ruby `require_relative` method body using the exported `RUBY_REQUIRE_RELATIVE_RESOLVER`.
  * Falls back to `Kernel.require` for non-project callers outside `/csg/` (such as Ruby stdlib files
- * like `csv.rb` calling `require_relative "csv/fields_converter"`), while keeping project callers
- * strictly confined to staged project files.
+ * like `csv.rb` calling `require_relative "csv/fields_converter"`), removes the loaded marker if
+ * evaluation raises (matching standard Ruby retry behavior), and keeps project callers strictly
+ * confined to staged project files.
  */
 function buildRubyRequireRelativeBody(
   filesExpr: string,
@@ -264,7 +279,12 @@ function buildRubyRequireRelativeBody(
     Kernel.instance_method(:raise).bind_call(nil, LoadError, "cannot load such file -- #{rel_path}") unless source
     return false if ${loadedExpr}[candidate]
     ${loadedExpr}[candidate] = true
-    Binding.instance_method(:eval).bind_call(TOPLEVEL_BINDING, source, candidate, 1)
+    begin
+      Binding.instance_method(:eval).bind_call(TOPLEVEL_BINDING, source, candidate, 1)
+    rescue Exception
+      ${loadedExpr}.delete(candidate)
+      raise
+    end
     true
   `
 }
@@ -272,8 +292,9 @@ function buildRubyRequireRelativeBody(
 /**
  * Loads and compiles the Ruby WebAssembly module.
  * - Accepts pre-fetched `ruby.wasm` bytes (`ArrayBuffer | Uint8Array`) with a pinned `integrity`
- *   digest, verifying the integrity BEFORE calling `WebAssembly.compile` (refusing on mismatch).
- * - Falls back to fetching `wasmUrl` when no bytes are provided (and verifies `integrity` if given).
+ *   digest, verifying the integrity BEFORE calling `WebAssembly.compile` (refusing on mismatch)
+ *   unless `preverified: true` is passed with a `sha512` digest.
+ * - Falls back to fetching `wasmUrl` when no bytes are provided (always verifying `integrity` if given).
  */
 export async function loadRubyModule(
   wasmUrlOrOptions: string | RubyLoadOptions,
@@ -289,10 +310,9 @@ export async function loadRubyModule(
     if (!integrity) {
       throw new RunnerValidationError('Ruby wasmBytes require a pinned integrity digest.')
     }
-    // Always verify bytes BEFORE touching the cache or compiling, unless explicitly preverified by host.
     let bytesToCompile: Uint8Array<ArrayBuffer>
     if (preverified) {
-      assertValidIntegrityFormat(integrity)
+      assertValidSha512IntegrityFormat(integrity)
       bytesToCompile = cloneBinarySource(wasmBytes)
     } else {
       bytesToCompile = await verifyBinaryIntegrity(wasmBytes, integrity, 'ruby.wasm')
@@ -356,7 +376,9 @@ export function resetRubyModuleCache(): void {
 /**
  * Interactive Ruby runner (`ruby-run` frame only).
  * Enables `require 'js'` for async `gets` via `JS.global.__hafa_gets.await` and streams
- * stdout/stderr directly from WASI fds without monkey-patching `console.log`.
+ * stdout/stderr directly from bounded WASI fds without monkey-patching `console.log`.
+ * Guarantees exactly one terminal event (`finished` or `error`) on every path, including
+ * VM instantiation failure.
  */
 export async function runRubyInteractive(
   mod: WebAssembly.Module,
@@ -364,6 +386,10 @@ export async function runRubyInteractive(
   ctx: RubyRunContext,
 ): Promise<void> {
   let terminalPosted = false
+  const postEvent = (event: RunEvent) => {
+    if (terminalPosted) return
+    ctx.post(event)
+  }
   const postTerminal = (event: RunEvent) => {
     if (terminalPosted) return
     terminalPosted = true
@@ -397,7 +423,7 @@ export async function runRubyInteractive(
 
   const startedAt = performance.now()
   const bootId = randomHex(16)
-  const output = createRunOutput(req.id, ctx.post, {
+  const output = createRunOutput(req.id, postEvent, {
     maxChars: req.limits.outputChars,
     onLimit: () => {
       postTerminal({
@@ -419,46 +445,67 @@ export async function runRubyInteractive(
   let exitCode = 0
   let traceback: string | undefined
   let location: { path: string; line: number } | undefined
+  let internalError: string | null = null
 
   const inputBridge = createStdinBridge((prompt) => {
+    if (terminalPosted || output.limited) {
+      inputBridge.abort()
+      return
+    }
     output.flush()
-    ctx.post({ type: 'input_request', id: req.id, prompt })
+    postEvent({
+      type: 'input_request',
+      id: req.id,
+      prompt: prompt.slice(0, MAX_PROMPT_CHARS),
+    })
   })
   ctx.onInputBridge?.(inputBridge)
 
-  globalTarget.__hafa_gets = () =>
-    inputBridge.read('').then((value) => (value.endsWith('\n') ? value : `${value}\n`))
+  globalTarget.__hafa_gets = () => {
+    if (terminalPosted || output.limited) {
+      return Promise.reject(new RunStoppedError('Output limit reached'))
+    }
+    return inputBridge.read('').then((value) => (value.endsWith('\n') ? value : `${value}\n`))
+  }
 
   try {
-    const projectDir = buildDirectoryTree(staged.files)
-    const csgDir = new Map<string, Inode>([['project', projectDir]])
-    const stdoutFd = new BoundedConsoleFd((bytes: Uint8Array) => {
-      if (output.limited) return false
-      const text = stdoutDecoder.decode(bytes, { stream: true })
-      if (!text) return true
-      return output.write('stdout', text)
-    })
-    const stderrFd = new BoundedConsoleFd((bytes: Uint8Array) => {
-      if (output.limited) return false
-      const text = stderrDecoder.decode(bytes, { stream: true })
-      if (!text) return true
-      return output.write('stderr', text)
-    })
-    const fds = [
-      new OpenFile(new File([])),
-      stdoutFd,
-      stderrFd,
-      new PreopenDirectory('/csg', csgDir),
-    ]
-    const wasi = new WASI(RUBY_WASI_ARGS, [], fds, { debug: false })
-    const { vm } = await RubyVM.instantiateModule({
-      module: mod,
-      wasip1: wasi,
-      args: RUBY_WASI_ARGS,
-    } as Parameters<typeof RubyVM.instantiateModule>[0])
+    let vm: Awaited<ReturnType<typeof RubyVM.instantiateModule>>['vm']
+    try {
+      const projectDir = buildDirectoryTree(staged.files)
+      const csgDir = new Map<string, Inode>([['project', projectDir]])
+      const stdoutFd = new BoundedConsoleFd((bytes: Uint8Array) => {
+        if (output.limited) return false
+        const text = stdoutDecoder.decode(bytes, { stream: true })
+        if (!text) return true
+        return output.write('stdout', text)
+      })
+      const stderrFd = new BoundedConsoleFd((bytes: Uint8Array) => {
+        if (output.limited) return false
+        const text = stderrDecoder.decode(bytes, { stream: true })
+        if (!text) return true
+        return output.write('stderr', text)
+      })
+      const fds = [
+        new OpenFile(new File([])),
+        stdoutFd,
+        stderrFd,
+        new PreopenDirectory('/csg', csgDir),
+      ]
+      const wasi = new WASI(RUBY_WASI_ARGS, [], fds, { debug: false })
+      const instantiated = await RubyVM.instantiateModule({
+        module: mod,
+        wasip1: wasi,
+        args: RUBY_WASI_ARGS,
+      } as Parameters<typeof RubyVM.instantiateModule>[0])
+      vm = instantiated.vm
+    } catch (bootError) {
+      internalError =
+        bootError instanceof Error ? bootError.message : `Ruby VM failed to start: ${String(bootError)}`
+      return
+    }
 
-    ctx.post({ type: 'ready', id: req.id, runtime: 'ruby', bootId })
-    ctx.post({ type: 'started', id: req.id, bootId })
+    postEvent({ type: 'ready', id: req.id, runtime: 'ruby', bootId })
+    postEvent({ type: 'started', id: req.id, bootId })
 
     const rubyHash = Object.entries(fileTable.fileMap)
       .map(([filePath, content]) => `${rubyStringLiteral(filePath)} => ${rubyStringLiteral(content)}`)
@@ -508,7 +555,10 @@ export async function runRubyInteractive(
         outcome = 'program_error'
         exitCode = numericStatus
         traceback = `SystemExit: Program exited with status ${numericStatus}`
-        output.write('stderr', `${traceback}\n`)
+        const remainingBudget = Math.max(0, req.limits.outputChars - output.totalChars)
+        if (remainingBudget > 0) {
+          output.write('stderr', `${traceback}\n`.slice(0, remainingBudget))
+        }
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -527,7 +577,11 @@ export async function runRubyInteractive(
           message,
           staged.files.map((file) => file.path),
         )
-        output.write('stderr', message.endsWith('\n') ? message : `${message}\n`)
+        const diag = message.endsWith('\n') ? message : `${message}\n`
+        const remainingBudget = Math.max(0, req.limits.outputChars - output.totalChars)
+        if (remainingBudget > 0) {
+          output.write('stderr', diag.slice(0, remainingBudget))
+        }
       }
     }
 
@@ -546,6 +600,14 @@ export async function runRubyInteractive(
     globalTarget.__hafa_gets = previousGets
     inputBridge.abort()
     output.flush()
+    if (internalError !== null) {
+      postTerminal({
+        type: 'error',
+        id: req.id,
+        kind: 'internal',
+        message: internalError,
+      })
+    }
   }
 
   postTerminal({
@@ -563,9 +625,10 @@ export async function runRubyInteractive(
 
 /**
  * One-shot Ruby runner with NO JavaScript bridge (`ruby-check` frame / staff runs).
- * Never emits `input_request`. Authored `stdin` is read synchronously (`gets`, `$stdin.read`,
- * `$stdin.readlines`, `readlines`, `readline`); exhausting it on `gets`/`readline` finishes
- * with `outcome: 'needs_input'`.
+ * Never emits `input_request`. Enforces the output cap live on BOTH stdout and stderr.
+ * Authored `stdin` is read synchronously (`gets`, `$stdin.read`, `$stdin.readlines`,
+ * `readlines`, `readline`); exhausting it on `gets`/`readline` finishes with `needs_input`
+ * while preserving prior stderr output. Guarantees exactly one terminal event on every path.
  */
 export async function runRubyOneShot(
   mod: WebAssembly.Module,
@@ -573,6 +636,10 @@ export async function runRubyOneShot(
   ctx: { post(event: RunEvent): void },
 ): Promise<void> {
   let terminalPosted = false
+  const postEvent = (event: RunEvent) => {
+    if (terminalPosted) return
+    ctx.post(event)
+  }
   const postTerminal = (event: RunEvent) => {
     if (terminalPosted) return
     terminalPosted = true
@@ -624,7 +691,7 @@ export async function runRubyOneShot(
 
   const startedAt = performance.now()
   const bootId = randomHex(16)
-  const output = createRunOutput(req.id, ctx.post, {
+  const output = createRunOutput(req.id, postEvent, {
     maxChars: req.limits.outputChars,
     onLimit: () => {
       postTerminal({
@@ -640,7 +707,7 @@ export async function runRubyOneShot(
   })
   const stdoutDecoder = new TextDecoder()
   const stderrDecoder = new TextDecoder()
-  const rawStderrChunks: string[] = []
+  const statusChunks: string[] = []
   const normalizedStdin = (req.stdin ?? '').replace(/\r\n/g, '\n')
   const sentinel = randomHex(16)
   const needsInputMarker = `__HAFA_NEEDS_INPUT_${sentinel}__`
@@ -651,41 +718,58 @@ export async function runRubyOneShot(
   let exitCode = 0
   let traceback: string | undefined
   let location: { path: string; line: number } | undefined
+  let internalError: string | null = null
 
   try {
-    const projectDir = buildDirectoryTree(staged.files)
-    const csgDir = new Map<string, Inode>([
-      ['project', projectDir],
-      ['files.json', new File(utf8Encoder.encode(JSON.stringify(fileTable.fileMap)), { readonly: true })],
-      ['entry.txt', new File(utf8Encoder.encode(fileTable.entryPath), { readonly: true })],
-      ['authored_stdin.txt', new File(utf8Encoder.encode(normalizedStdin), { readonly: true })],
-    ])
-    const stdoutFd = new BoundedConsoleFd((bytes: Uint8Array) => {
-      if (output.limited) return false
-      const text = stdoutDecoder.decode(bytes, { stream: true })
-      if (!text) return true
-      return output.write('stdout', text)
-    })
-    const stderrFd = new ConsoleStdout((bytes: Uint8Array) => {
-      const text = stderrDecoder.decode(bytes, { stream: true })
-      if (text) rawStderrChunks.push(text)
-    })
-    const fds = [
-      new OneShotStdin(''),
-      stdoutFd,
-      stderrFd,
-      new PreopenDirectory('/csg', csgDir),
-    ]
-    const wasi = new WASI(RUBY_WASI_ARGS, [], fds, { debug: false })
-    const { vm } = await RubyVM.instantiateModule({
-      module: mod,
-      wasip1: wasi,
-      args: RUBY_WASI_ARGS,
-      addToImports: disableJsBridge,
-    } as Parameters<typeof RubyVM.instantiateModule>[0])
+    let vm: Awaited<ReturnType<typeof RubyVM.instantiateModule>>['vm']
+    try {
+      const projectDir = buildDirectoryTree(staged.files)
+      const csgDir = new Map<string, Inode>([
+        ['project', projectDir],
+        ['files.json', new File(utf8Encoder.encode(JSON.stringify(fileTable.fileMap)), { readonly: true })],
+        ['entry.txt', new File(utf8Encoder.encode(fileTable.entryPath), { readonly: true })],
+        ['authored_stdin.txt', new File(utf8Encoder.encode(normalizedStdin), { readonly: true })],
+      ])
+      const stdoutFd = new BoundedConsoleFd((bytes: Uint8Array) => {
+        if (output.limited) return false
+        const text = stdoutDecoder.decode(bytes, { stream: true })
+        if (!text) return true
+        return output.write('stdout', text)
+      })
+      const stderrFd = new BoundedConsoleFd((bytes: Uint8Array) => {
+        const text = stderrDecoder.decode(bytes, { stream: true })
+        if (!text) return true
+        // Wrapper-emitted internal status lines carry the unguessable per-run sentinel;
+        // keep them off the learner output budget so status/traceback is always captured.
+        if (text.includes(sentinel)) {
+          statusChunks.push(text)
+          return true
+        }
+        if (output.limited) return false
+        return output.write('stderr', text)
+      })
+      const fds = [
+        new OneShotStdin(''),
+        stdoutFd,
+        stderrFd,
+        new PreopenDirectory('/csg', csgDir),
+      ]
+      const wasi = new WASI(RUBY_WASI_ARGS, [], fds, { debug: false })
+      const instantiated = await RubyVM.instantiateModule({
+        module: mod,
+        wasip1: wasi,
+        args: RUBY_WASI_ARGS,
+        addToImports: disableJsBridge,
+      } as Parameters<typeof RubyVM.instantiateModule>[0])
+      vm = instantiated.vm
+    } catch (bootError) {
+      internalError =
+        bootError instanceof Error ? bootError.message : `Ruby VM failed to start: ${String(bootError)}`
+      return
+    }
 
-    ctx.post({ type: 'ready', id: req.id, runtime: 'ruby', bootId })
-    ctx.post({ type: 'started', id: req.id, bootId })
+    postEvent({ type: 'ready', id: req.id, runtime: 'ruby', bootId })
+    postEvent({ type: 'started', id: req.id, bootId })
 
     try {
       vm.eval(`
@@ -773,17 +857,14 @@ export async function runRubyOneShot(
         begin
           TOPLEVEL_BINDING.eval(hafa_files.fetch(hafa_entry), hafa_entry, 1)
         rescue needs_input_err
-          STDERR.write(${JSON.stringify(`\n${needsInputMarker}\n`)})
+          STDERR.syswrite(${JSON.stringify(`\n${needsInputMarker}\n`)})
         rescue SystemExit => e
           unless e.success?
-            STDERR.write(${JSON.stringify(`\n${exitCodeMarker}:`)} + "#{e.status}\\n")
-            STDERR.write(${JSON.stringify(`\n${errorMarker}:`)})
-            STDERR.write("SystemExit: Program exited with status #{e.status}\\n")
+            STDERR.syswrite(${JSON.stringify(`\n${exitCodeMarker}:`)} + "#{e.status}\\n" + ${JSON.stringify(`${errorMarker}:`)} + "SystemExit: Program exited with status #{e.status}\\n")
           end
         rescue Exception => e
           bt = (e.backtrace || []).join("\\n")
-          STDERR.write(${JSON.stringify(`\n${errorMarker}:`)})
-          STDERR.write("#{e.class}: #{e.message}\\n#{bt}\\n")
+          STDERR.syswrite(${JSON.stringify(`\n${errorMarker}:`)} + "#{e.class}: #{e.message}\\n#{bt}\\n")
         ensure
           STDOUT.flush rescue nil
           STDERR.flush rescue nil
@@ -806,63 +887,64 @@ export async function runRubyOneShot(
     if (!output.limited) {
       const tailOut = stdoutDecoder.decode()
       if (tailOut) output.write('stdout', tailOut)
+      const tailErr = stderrDecoder.decode()
+      if (tailErr) {
+        if (tailErr.includes(sentinel)) statusChunks.push(tailErr)
+        else output.write('stderr', tailErr)
+      }
     }
-    const tailErr = stderrDecoder.decode()
-    if (tailErr) rawStderrChunks.push(tailErr)
 
-    let rawStderr = stripRubyCrashNoise(rawStderrChunks.join(''))
+    let statusText = stripRubyCrashNoise(statusChunks.join(''))
     let parsedExitStatus: number | null = null
     const exitPrefix = `${exitCodeMarker}:`
-    const exitIdx = rawStderr.indexOf(exitPrefix)
+    const exitIdx = statusText.indexOf(exitPrefix)
     if (exitIdx !== -1) {
-      const afterPrefix = rawStderr.slice(exitIdx + exitPrefix.length)
+      const afterPrefix = statusText.slice(exitIdx + exitPrefix.length)
       const lineEnd = afterPrefix.indexOf('\n')
-      const statusText = (lineEnd === -1 ? afterPrefix : afterPrefix.slice(0, lineEnd)).trim()
-      const parsed = Number.parseInt(statusText, 10)
+      const rawStatus = (lineEnd === -1 ? afterPrefix : afterPrefix.slice(0, lineEnd)).trim()
+      const parsed = Number.parseInt(rawStatus, 10)
       if (Number.isInteger(parsed)) {
         parsedExitStatus = parsed
       }
-      const removeEnd = lineEnd === -1 ? rawStderr.length : exitIdx + exitPrefix.length + lineEnd + 1
-      rawStderr = rawStderr.slice(0, exitIdx) + rawStderr.slice(removeEnd)
+      const removeEnd = lineEnd === -1 ? statusText.length : exitIdx + exitPrefix.length + lineEnd + 1
+      statusText = statusText.slice(0, exitIdx) + statusText.slice(removeEnd)
     }
 
     if (output.limited) {
       outcome = 'output_limit'
       exitCode = 1
-    } else if (rawStderr.includes(needsInputMarker)) {
+    } else if (statusText.includes(needsInputMarker)) {
+      // Learner stderr was already streamed directly to `output` and is preserved.
       outcome = 'needs_input'
       exitCode = 1
-    } else if (rawStderr.includes(`${errorMarker}:`)) {
-      const idx = rawStderr.indexOf(`${errorMarker}:`)
-      const before = rawStderr.slice(0, idx).trim()
-      const errDetail = rawStderr.slice(idx + errorMarker.length + 1).trim()
-      const combinedErr = [before, errDetail].filter(Boolean).join('\n')
+    } else if (statusText.includes(`${errorMarker}:`)) {
+      const idx = statusText.indexOf(`${errorMarker}:`)
+      const errDetail = statusText.slice(idx + errorMarker.length + 1).trim()
       outcome = 'program_error'
       exitCode = parsedExitStatus ?? 1
-      traceback = combinedErr
+      traceback = errDetail
       location = locateError(
         'ruby',
         errDetail,
         staged.files.map((file) => file.path),
       )
-      if (!output.limited && combinedErr) {
-        output.write('stderr', `${combinedErr}\n`)
+      if (errDetail) {
+        const remainingBudget = Math.max(0, req.limits.outputChars - output.totalChars)
+        if (remainingBudget > 0) {
+          output.write('stderr', `${errDetail}\n`.slice(0, remainingBudget))
+        }
       }
     } else if (traceback) {
-      const cleanBefore = rawStderr.trim()
-      const combinedErr = [cleanBefore, traceback].filter(Boolean).join('\n')
       exitCode = parsedExitStatus ?? 1
-      traceback = combinedErr
       location = locateError(
         'ruby',
-        combinedErr,
+        traceback,
         staged.files.map((file) => file.path),
       )
-      if (!output.limited && combinedErr) {
-        output.write('stderr', `${combinedErr}\n`)
+      const remainingBudget = Math.max(0, req.limits.outputChars - output.totalChars)
+      if (remainingBudget > 0) {
+        output.write('stderr', `${traceback}\n`.slice(0, remainingBudget))
       }
-    } else if (rawStderr.trim()) {
-      output.write('stderr', rawStderr)
     }
 
     if (output.limited) {
@@ -871,6 +953,14 @@ export async function runRubyOneShot(
     }
   } finally {
     output.flush()
+    if (internalError !== null) {
+      postTerminal({
+        type: 'error',
+        id: req.id,
+        kind: 'internal',
+        message: internalError,
+      })
+    }
   }
 
   postTerminal({
@@ -892,7 +982,7 @@ export async function runRubyOneShot(
  * - `extraFiles` staged at `/csg/<name>` outside `/csg/project`
  * - fd 0 = `OneShotStdin(h.nonce)` (64-char hex nonce; goes ONLY through fd 0)
  * - fd 1 = bounded `/csg/stdout.txt` (readable by the harness as `output`; raises `Errno::EFBIG` at cap)
- * - fd 2 = raw stderr returned as `fd2Raw`
+ * - fd 2 = bounded raw stderr returned as `fd2Raw` (shares output cap with fd 1; harness lines carrying `h.nonce` are always preserved)
  * - `rb-js-abi-host` disabled
  * - harness main script launched with `vm.eval(h.source)`, never mounted under `/csg/project`
  */
@@ -918,7 +1008,8 @@ export async function runRubyHarness(
   const projectDir = buildDirectoryTree(staged.files)
   const stdoutFile = new File([])
   const maxOutputChars = Math.max(0, Math.floor(req.limits.outputChars))
-  const stdoutFd = new BoundedStdoutFile(stdoutFile, maxOutputChars)
+  const budget: SharedOutputBudget = { remaining: maxOutputChars, limited: false }
+  const stdoutFd = new BoundedStdoutFile(stdoutFile, budget)
   const csgEntries = new Map<string, Inode>([
     ['project', projectDir],
     ['stdout.txt', stdoutFile],
@@ -934,9 +1025,27 @@ export async function runRubyHarness(
 
   const stderrDecoder = new TextDecoder()
   const stderrChunks: string[] = []
-  const stderrFd = new ConsoleStdout((bytes: Uint8Array) => {
+  const stderrFd = new BoundedConsoleFd((bytes: Uint8Array) => {
     const text = stderrDecoder.decode(bytes, { stream: true })
-    if (text) stderrChunks.push(text)
+    if (!text) return true
+    // Always preserve harness protocol lines carrying the 64-hex verdict nonce.
+    if (text.includes(h.nonce)) {
+      stderrChunks.push(text)
+      return true
+    }
+    if (budget.limited) {
+      return false
+    }
+    if (text.length > budget.remaining) {
+      const allowed = text.slice(0, Math.max(0, budget.remaining))
+      if (allowed) stderrChunks.push(allowed)
+      budget.remaining = 0
+      budget.limited = true
+      return false
+    }
+    budget.remaining -= text.length
+    stderrChunks.push(text)
+    return true
   })
 
   const fds = [
@@ -960,14 +1069,25 @@ export async function runRubyHarness(
   try {
     vm.eval(h.source)
   } catch {
-    outcome = stdoutFd.limited ? 'output_limit' : 'program_error'
+    outcome = budget.limited ? 'output_limit' : 'program_error'
   }
 
+  stdoutFd.flushTrailing()
   const tailErr = stderrDecoder.decode()
-  if (tailErr) stderrChunks.push(tailErr)
+  if (tailErr) {
+    if (tailErr.includes(h.nonce)) {
+      stderrChunks.push(tailErr)
+    } else if (!budget.limited && budget.remaining > 0) {
+      const allowed = tailErr.slice(0, budget.remaining)
+      if (allowed) {
+        stderrChunks.push(allowed)
+        budget.remaining -= allowed.length
+      }
+    }
+  }
 
   let stdout = new TextDecoder().decode(stdoutFile.data)
-  if (stdoutFd.limited || stdout.length > maxOutputChars) {
+  if (budget.limited || stdout.length > maxOutputChars) {
     stdout = stdout.slice(0, maxOutputChars)
     outcome = 'output_limit'
   }

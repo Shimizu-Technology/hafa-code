@@ -1,6 +1,6 @@
 import { loadPyodide, type PyodideInterface } from 'pyodide'
 import {
-  assertValidIntegrityFormat,
+  assertValidSha512IntegrityFormat,
   cloneBinarySource,
   verifyBinaryIntegrity,
   type BinaryAsset,
@@ -9,6 +9,7 @@ import {
 import { createRunOutput, type RunOutput } from '../limits.js'
 import { parentDirectory, stageProjectFiles } from '../project-files.js'
 import {
+  MAX_PROMPT_CHARS,
   MAX_STDIN_CHARS,
   randomHex,
   RUNTIME_VERSIONS,
@@ -34,6 +35,50 @@ const UNEXPECTED_HARNESS_VALUE_MESSAGE = 'The check harness returned an unexpect
 const INPUT_UNSUPPORTED_MESSAGE = "This browser can't ask for input."
 
 const pyodideCache = new Map<string, Promise<PyodideInterface>>()
+const pyodideCacheKeys = new WeakMap<PyodideInterface, Set<string>>()
+const brokenPyodideInstances = new WeakSet<PyodideInterface>()
+
+// Serialize Pyodide boots so overlapping loads can never capture or leave behind each other's
+// `globalThis.fetch` override.
+let pythonBootTail: Promise<void> = Promise.resolve()
+
+function acquirePythonBootLock(): Promise<() => void> {
+  let release!: () => void
+  const next = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const prev = pythonBootTail
+  pythonBootTail = prev.then(() => next)
+  return prev.then(() => release)
+}
+
+function registerPyodideInstance(cacheKey: string, py: PyodideInterface): void {
+  let keys = pyodideCacheKeys.get(py)
+  if (!keys) {
+    keys = new Set<string>()
+    pyodideCacheKeys.set(py, keys)
+  }
+  keys.add(cacheKey)
+}
+
+function evictPyodideInstance(py: PyodideInterface): void {
+  brokenPyodideInstances.add(py)
+  const keys = pyodideCacheKeys.get(py)
+  if (keys) {
+    for (const key of keys) {
+      pyodideCache.delete(key)
+    }
+    keys.clear()
+  }
+}
+
+function isPythonException(error: unknown): boolean {
+  return Boolean(
+    error &&
+      typeof error === 'object' &&
+      ('type' in error || (error as { name?: unknown }).name === 'PythonError'),
+  )
+}
 
 function createOutputLimitErrnoError(): Error & { code: string } {
   return Object.assign(new Error('Output limit reached'), { code: 'EFBIG' })
@@ -61,7 +106,7 @@ export interface PythonLoadOptions {
   stdlib?: BinaryAsset
   /**
    * Set to `true` ONLY when the host frame document already verified the supplied bytes against
-   * their pinned integrity digests (for example via `crypto.subtle`) before passing them into a
+   * `sha512` integrity digests (for example via `crypto.subtle`) before passing them into a
    * worker. Ignored on any fetch path where the loader downloads bytes itself.
    */
   preverified?: boolean
@@ -151,11 +196,12 @@ async function fetchAndVerifyAsset(
  *
  * - When the host supplies `pyodide.asm.wasm` and/or `python_stdlib.zip` bytes alongside
  *   their pinned integrity digests, verifies every digest BEFORE consulting the cache or
- *   instantiating Pyodide (refusing on mismatch) and serves the verified bytes through the
- *   fetch override with no `blob:` URL (preserving strict `connect-src 'self'` CSPs).
+ *   instantiating Pyodide (refusing on mismatch) unless `preverified: true` is passed with
+ *   a `sha512` digest, and serves the bytes through the fetch override with no `blob:` URL.
  * - When a digest is supplied without bytes, fetches the file, verifies its digest first,
  *   and feeds the verified bytes through the same fetch override. Nothing unverified is
  *   ever cached.
+ * - Serializes boots so overlapping loads can never corrupt or leak `globalThis.fetch`.
  * - Fails the load if verified bytes were not consumed by Pyodide during boot.
  */
 export async function loadPythonRuntime(options: PythonLoadOptions): Promise<PyodideInterface> {
@@ -172,14 +218,14 @@ export async function loadPythonRuntime(options: PythonLoadOptions): Promise<Pyo
   const stdlibPreverified = (options.stdlib?.preverified ?? options.preverified) === true
 
   // Always verify caller-provided bytes BEFORE consulting any cache or instantiating,
-  // unless the caller explicitly declares `preverified: true`.
+  // unless the caller explicitly declares `preverified: true` with a sha512 digest.
   let verifiedWasm: Uint8Array<ArrayBuffer> | null = null
   if (wasmBytes !== undefined) {
     if (!wasmIntegrity) {
       throw new RunnerValidationError('Python wasmBytes require a pinned integrity digest.')
     }
     if (wasmPreverified) {
-      assertValidIntegrityFormat(wasmIntegrity)
+      assertValidSha512IntegrityFormat(wasmIntegrity)
       verifiedWasm = cloneBinarySource(wasmBytes)
     } else {
       verifiedWasm = await verifyBinaryIntegrity(wasmBytes, wasmIntegrity, 'pyodide.asm.wasm')
@@ -192,7 +238,7 @@ export async function loadPythonRuntime(options: PythonLoadOptions): Promise<Pyo
       throw new RunnerValidationError('Python stdlibBytes require a pinned integrity digest.')
     }
     if (stdlibPreverified) {
-      assertValidIntegrityFormat(stdlibIntegrity)
+      assertValidSha512IntegrityFormat(stdlibIntegrity)
       verifiedStdlib = cloneBinarySource(stdlibBytes)
     } else {
       verifiedStdlib = await verifyBinaryIntegrity(stdlibBytes, stdlibIntegrity, 'python_stdlib.zip')
@@ -212,41 +258,45 @@ export async function loadPythonRuntime(options: PythonLoadOptions): Promise<Pyo
   const existing = pyodideCache.get(cacheKey)
   if (existing) {
     const py = await existing
-    options.onReady?.()
-    return py
+    if (!brokenPyodideInstances.has(py)) {
+      options.onReady?.()
+      return py
+    }
+    pyodideCache.delete(cacheKey)
   }
 
   const bootPromise = (async () => {
+    const releaseLock = await acquirePythonBootLock()
     const wasmTargetUrl = new URL('pyodide.asm.wasm', normalizedUrl).href
     const stdlibTargetUrl = new URL('python_stdlib.zip', normalizedUrl).href
     const originalFetch = globalThis.fetch
 
-    // If a digest was given without pre-fetched bytes, fetch and verify BEFORE instantiating
-    // or serving anything to Pyodide so nothing unverified can ever be cached.
-    let activeWasm = verifiedWasm
-    if (!activeWasm && wasmIntegrity) {
-      activeWasm = await fetchAndVerifyAsset(
-        originalFetch,
-        wasmTargetUrl,
-        wasmIntegrity,
-        'pyodide.asm.wasm',
-      )
-    }
-
-    let activeStdlib = verifiedStdlib
-    if (!activeStdlib && stdlibIntegrity) {
-      activeStdlib = await fetchAndVerifyAsset(
-        originalFetch,
-        stdlibTargetUrl,
-        stdlibIntegrity,
-        'python_stdlib.zip',
-      )
-    }
-
-    let wasmConsumed = false
-    let stdlibConsumed = false
-
     try {
+      // If a digest was given without pre-fetched bytes, fetch and verify BEFORE instantiating
+      // or serving anything to Pyodide so nothing unverified can ever be cached.
+      let activeWasm = verifiedWasm
+      if (!activeWasm && wasmIntegrity) {
+        activeWasm = await fetchAndVerifyAsset(
+          originalFetch,
+          wasmTargetUrl,
+          wasmIntegrity,
+          'pyodide.asm.wasm',
+        )
+      }
+
+      let activeStdlib = verifiedStdlib
+      if (!activeStdlib && stdlibIntegrity) {
+        activeStdlib = await fetchAndVerifyAsset(
+          originalFetch,
+          stdlibTargetUrl,
+          stdlibIntegrity,
+          'python_stdlib.zip',
+        )
+      }
+
+      let wasmConsumed = false
+      let stdlibConsumed = false
+
       if (activeWasm || activeStdlib) {
         globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
           const href = resolveRequestHref(input)
@@ -286,11 +336,11 @@ export async function loadPythonRuntime(options: PythonLoadOptions): Promise<Pyo
         throw new Error('Pyodide boot did not consume the verified python_stdlib.zip bytes.')
       }
 
+      registerPyodideInstance(cacheKey, py)
       return py
     } finally {
-      if (globalThis.fetch !== originalFetch) {
-        globalThis.fetch = originalFetch
-      }
+      globalThis.fetch = originalFetch
+      releaseLock()
     }
   })().catch((error) => {
     pyodideCache.delete(cacheKey)
@@ -420,6 +470,9 @@ function flushPythonStreams(pyodide: PyodideInterface): void {
  * Emits `error{kind:'input_unsupported'}` in interactive mode without JSPI ONLY when
  * the program calls `input()`.
  *
+ * Host contract: when `finished{outcome:'output_limit'}` is emitted, the host frame should
+ * terminate the worker (learner code may catch `OSError` and continue looping).
+ *
  * Interpreter reuse note: between runs on a reused Pyodide instance, `builtins`,
  * `sys.modules` keys, `sys.path`, `linecache`, and `/home/pyodide/project` are restored
  * and cleared, but in-place mutations to attributes of already-imported stdlib module
@@ -432,6 +485,10 @@ export async function runPython(
   ctx: PythonRunContext,
 ): Promise<void> {
   let terminalPosted = false
+  const postEvent = (event: RunEvent) => {
+    if (terminalPosted) return
+    ctx.post(event)
+  }
   const postTerminal = (event: RunEvent) => {
     if (terminalPosted) return
     terminalPosted = true
@@ -456,8 +513,16 @@ export async function runPython(
     })
     return
   }
+  if (brokenPyodideInstances.has(py)) {
+    postTerminal({
+      type: 'error',
+      id: req.id,
+      kind: 'internal',
+      message: 'Python interpreter failed in a previous run and must be reloaded.',
+    })
+    return
+  }
 
-  let staged: ReturnType<typeof stagePythonProject>
   try {
     // Validate before touching Pyodide state.
     stageProjectFiles(req.files, req.entryPath)
@@ -473,7 +538,7 @@ export async function runPython(
 
   const startedAt = performance.now()
   const bootId = randomHex(16)
-  const output = createRunOutput(req.id, ctx.post, {
+  const output = createRunOutput(req.id, postEvent, {
     maxChars: req.limits.outputChars,
     onLimit: () => {
       postTerminal({
@@ -487,13 +552,16 @@ export async function runPython(
       })
     },
   })
+
+  let staged: ReturnType<typeof stagePythonProject> | null = null
   let fullTraceback: string | undefined
   let cleanedTraceback: string | undefined
   let location: { path: string; line: number } | undefined
   let outcome: RunOutcome = 'ok'
   let exitCode = 0
+  let internalError: string | null = null
+  let studentExecutionStarted = false
 
-  // Snapshot interpreter state before staging so consecutive runs do not leak project state.
   let restoreSnapshot: unknown = null
   let inputBridge: StdinBridge | null = null
   let boundInput: unknown = null
@@ -556,13 +624,24 @@ _hafa_make_oneshot_input
       boundInput = (makeInputHelper as (lines: unknown) => unknown)(pyAuthoredLines)
     } else {
       inputBridge = createStdinBridge((prompt) => {
+        if (terminalPosted || output.limited) {
+          inputBridge?.abort(createOutputLimitErrnoError())
+          return
+        }
         output.flush()
-        ctx.post({ type: 'input_request', id: req.id, prompt })
+        postEvent({
+          type: 'input_request',
+          id: req.id,
+          prompt: prompt.slice(0, MAX_PROMPT_CHARS),
+        })
       })
       ctx.onInputBridge?.(inputBridge)
 
       makeInputHelper = py.runPython(`
 class _HafaInputUnsupported(BaseException):
+    pass
+
+class _HafaOutputLimit(BaseException):
     pass
 
 def _hafa_make_interactive_input(readline_fn, write_prompt_fn):
@@ -574,7 +653,8 @@ def _hafa_make_interactive_input(readline_fn, write_prompt_fn):
         sys.stdout.flush()
         prompt_text = str(prompt) if prompt else ""
         if prompt_text:
-            write_prompt_fn(prompt_text)
+            if not write_prompt_fn(prompt_text):
+                raise _HafaOutputLimit("Output limit reached")
         return run_sync(readline_fn(prompt_text))
     return _input
 _hafa_make_interactive_input
@@ -583,12 +663,18 @@ _hafa_make_interactive_input
       boundInput = (
         makeInputHelper as (
           read: (prompt: string) => Promise<string>,
-          writePrompt: (prompt: string) => void,
+          writePrompt: (prompt: string) => boolean,
         ) => unknown
       )(
-        (prompt: string) => activeBridge.read(prompt),
         (prompt: string) => {
-          if (prompt) output.write('stdout', prompt)
+          if (terminalPosted || output.limited) {
+            return Promise.reject(createOutputLimitErrnoError())
+          }
+          return activeBridge.read(prompt)
+        },
+        (prompt: string) => {
+          if (output.limited) return false
+          return output.write('stdout', prompt)
         },
       )
     }
@@ -600,9 +686,10 @@ builtins.input = __hafa_bound_input__
 del __hafa_bound_input__
 `)
 
-    ctx.post({ type: 'ready', id: req.id, runtime: 'python', bootId })
-    ctx.post({ type: 'started', id: req.id, bootId })
+    postEvent({ type: 'ready', id: req.id, runtime: 'python', bootId })
+    postEvent({ type: 'started', id: req.id, bootId })
 
+    studentExecutionStarted = true
     const runResult = await py.runPythonAsync(`
 import runpy
 try:
@@ -628,7 +715,7 @@ except SystemExit as _hafa_se:
         ? String((error as { type?: unknown }).type)
         : ''
 
-    if (output.limited) {
+    if (output.limited || errorType === '_HafaOutputLimit') {
       outcome = 'output_limit'
       exitCode = 1
     } else if (inputBridge?.isAborted() || error instanceof RunStoppedError) {
@@ -645,6 +732,11 @@ except SystemExit as _hafa_se:
     } else if (errorType === '_HafaNeedsInput') {
       outcome = 'needs_input'
       exitCode = 1
+    } else if (!studentExecutionStarted || !isPythonException(error)) {
+      // Fatal interpreter / WASM / staging error: drop the cached interpreter so future runs
+      // reload a fresh instance instead of blaming learner code.
+      evictPyodideInstance(py)
+      internalError = message || 'Python interpreter error.'
     } else {
       outcome = 'program_error'
       exitCode = 1
@@ -653,9 +745,12 @@ except SystemExit as _hafa_se:
       if (cleaned.hiddenFrames > 0) {
         fullTraceback = message
       }
-      location = staged! ? locateError('python', cleaned.text, staged.stagedPaths) : undefined
+      location = staged ? locateError('python', cleaned.text, staged.stagedPaths) : undefined
       const stderrText = cleaned.text.endsWith('\n') ? cleaned.text : `${cleaned.text}\n`
-      output.write('stderr', stderrText)
+      const remainingBudget = Math.max(0, req.limits.outputChars - output.totalChars)
+      if (remainingBudget > 0) {
+        output.write('stderr', stderrText.slice(0, remainingBudget))
+      }
     }
   } finally {
     destroySafe(pyAuthoredLines)
@@ -667,15 +762,32 @@ except SystemExit as _hafa_se:
     deleteGlobalSafe(py, '_hafa_make_interactive_input')
     deleteGlobalSafe(py, '_HafaNeedsInput')
     deleteGlobalSafe(py, '_HafaInputUnsupported')
+    deleteGlobalSafe(py, '_HafaOutputLimit')
     try {
       if (typeof restoreSnapshot === 'function') {
         ;(restoreSnapshot as () => void)()
+      }
+    } catch (restoreError) {
+      evictPyodideInstance(py)
+      if (internalError === null && !terminalPosted) {
+        internalError =
+          restoreError instanceof Error ? restoreError.message : String(restoreError)
       }
     } finally {
       destroySafe(restoreSnapshot)
     }
     inputBridge?.abort()
     output.flush()
+  }
+
+  if (internalError !== null) {
+    postTerminal({
+      type: 'error',
+      id: req.id,
+      kind: 'internal',
+      message: internalError,
+    })
+    return
   }
 
   postTerminal({
@@ -720,6 +832,9 @@ export async function runPythonHarness(
   }
   if (typeof h.source !== 'string' || !h.source.trim()) {
     throw new RunnerValidationError('Python harness source must be a non-empty string.')
+  }
+  if (brokenPyodideInstances.has(py)) {
+    throw new Error('Python interpreter failed in a previous run and must be reloaded.')
   }
 
   // Validate project files before touching interpreter state.
@@ -828,7 +943,6 @@ _hafa_load_harness
     destroySafe(setupFactory)
     deleteGlobalSafe(py, '_hafa_load_harness')
 
-    // Extract each callable proxy from the returned Python tuple.
     const tuple = entrypointsTuple as { [index: number]: unknown }
     snapshotFn = tuple[0]
     prepareFn = tuple[1]
@@ -884,11 +998,19 @@ _hafa_load_harness
         outcome = 'output_limit'
       } else if (errorType === '_HafaNeedsInput') {
         outcome = 'needs_input'
+      } else if (!isPythonException(error)) {
+        evictPyodideInstance(py)
+        throw error
       } else {
         outcome = 'program_error'
         const cleaned = cleanPythonTraceback(message)
         studentError = message.trimEnd().split('\n').at(-1) || 'Python error'
-        stderr += cleaned.hiddenFrames > 0 ? cleaned.text : studentError
+        const diag = cleaned.hiddenFrames > 0 ? cleaned.text : studentError
+        if (remaining > 0) {
+          const clipped = diag.slice(0, remaining)
+          stderr += clipped
+          remaining -= clipped.length
+        }
       }
     }
 
@@ -979,6 +1101,8 @@ _hafa_load_harness
       if (typeof restoreFn === 'function') {
         ;(restoreFn as () => void)()
       }
+    } catch {
+      evictPyodideInstance(py)
     } finally {
       destroySafe(restoreFn)
     }

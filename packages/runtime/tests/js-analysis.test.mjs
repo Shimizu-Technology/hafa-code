@@ -318,7 +318,7 @@ describe('file-staging: analyzeJavaScriptProject and bundleJavaScriptProject (ac
     assert.ok(elapsedMs < 500, `Expected memoised diamond to finish quickly, took ${elapsedMs}ms`)
   })
 
-  it('reports clear syntaxError messages for top-level await and hashbangs', () => {
+  it('reports clear syntaxError messages for top-level await and module hashbangs while allowing plain script hashbangs', () => {
     const tlaFiles = [{ path: 'main.js', content: 'export const x = await Promise.resolve(1)\n' }]
     const tla = analyzeJavaScriptProject(tlaFiles, 'main.js')
     assert.ok(tla.syntaxError)
@@ -326,11 +326,157 @@ describe('file-staging: analyzeJavaScriptProject and bundleJavaScriptProject (ac
     assert.equal(tla.syntaxError.line, 1)
     assert.match(tla.syntaxError.message, /Top-level await is not supported/i)
 
-    const hbFiles = [{ path: 'main.js', content: '#!/usr/bin/env node\nexport const x = 1\n' }]
-    const hb = analyzeJavaScriptProject(hbFiles, 'main.js')
-    assert.ok(hb.syntaxError)
-    assert.equal(hb.syntaxError.path, 'main.js')
-    assert.equal(hb.syntaxError.line, 1)
-    assert.match(hb.syntaxError.message, /Hashbang/i)
+    const hbModuleFiles = [{ path: 'main.js', content: '#!/usr/bin/env node\nexport const x = 1\n' }]
+    const hbMod = analyzeJavaScriptProject(hbModuleFiles, 'main.js')
+    assert.ok(hbMod.syntaxError)
+    assert.equal(hbMod.syntaxError.path, 'main.js')
+    assert.equal(hbMod.syntaxError.line, 1)
+    assert.match(hbMod.syntaxError.message, /Hashbang/i)
+
+    // Plain single-file scripts starting with a hashbang run natively without error
+    const hbScriptFiles = [{ path: 'main.js', content: '#!/usr/bin/env node\nconst x = 42\n' }]
+    const hbScript = analyzeJavaScriptProject(hbScriptFiles, 'main.js')
+    assert.equal(hbScript.moduleProgram, false)
+    assert.equal(hbScript.syntaxError, undefined)
+  })
+
+  it('hoists static imports, handles cyclic function exports, and rewrites import.meta (CR #3, #5, #6)', () => {
+    // Hoisted import used above its declaration line
+    const hoistedFiles = [
+      {
+        path: 'main.js',
+        content: [
+          'export const doubled = value * 2',
+          "import { value } from './val.js'",
+        ].join('\n'),
+      },
+      { path: 'val.js', content: 'export const value = 21' },
+    ]
+    const hoistedAnalysis = analyzeJavaScriptProject(hoistedFiles, 'main.js')
+    assert.equal(hoistedAnalysis.syntaxError, undefined)
+    const hoistedOut = new Function(`return ${bundleJavaScriptProject(hoistedFiles, 'main.js', hoistedAnalysis).code}`)()
+    assert.equal(hoistedOut.doubled, 42)
+
+    // Cyclic modules: b.js calls exported function from a.js during evaluation
+    const cyclicFiles = [
+      { path: 'a.js', content: "import { y } from './b.js'\nexport function f() { return 42 }\nexport const z = y" },
+      { path: 'b.js', content: "import { f } from './a.js'\nexport const y = f()" },
+    ]
+    const cyclicAnalysis = analyzeJavaScriptProject(cyclicFiles, 'a.js')
+    assert.equal(cyclicAnalysis.syntaxError, undefined)
+    const cyclicOut = new Function(`return ${bundleJavaScriptProject(cyclicFiles, 'a.js', cyclicAnalysis).code}`)()
+    assert.equal(cyclicOut.z, 42)
+
+    // import.meta.url inside nested module
+    const metaFiles = [
+      { path: 'src/main.js', content: 'export const url = import.meta.url' },
+    ]
+    const metaAnalysis = analyzeJavaScriptProject(metaFiles, 'src/main.js')
+    assert.equal(metaAnalysis.syntaxError, undefined)
+    const metaOut = new Function(`return ${bundleJavaScriptProject(metaFiles, 'src/main.js', metaAnalysis).code}`)()
+    assert.equal(metaOut.url, 'file:///src/main.js')
+  })
+
+  it('handles parameter-initializer scope, class-expression superClass scope, and anonymous default exports (CR #1, #2, #7)', () => {
+    // Parameter initializer references imported x, NOT body var x
+    const paramFiles = [
+      {
+        path: 'main.js',
+        content: [
+          "import { x } from './dep.js'",
+          'export function f(a = x) { var x = 1; return a + x }',
+        ].join('\n'),
+      },
+      { path: 'dep.js', content: 'export const x = 41' },
+    ]
+    const paramAnalysis = analyzeJavaScriptProject(paramFiles, 'main.js')
+    assert.equal(paramAnalysis.syntaxError, undefined)
+    const paramOut = new Function(`return ${bundleJavaScriptProject(paramFiles, 'main.js', paramAnalysis).code}`)()
+    assert.equal(paramOut.f(), 42)
+
+    // ClassExpression name binding is in scope for superClass (self-reference TDZ, not outer import)
+    const clsFiles = [
+      {
+        path: 'main.js',
+        content: [
+          "import { Base } from './dep.js'",
+          'export function make() { return (class Base extends Base {}) }',
+        ].join('\n'),
+      },
+      { path: 'dep.js', content: 'export class Base {}' },
+    ]
+    const clsAnalysis = analyzeJavaScriptProject(clsFiles, 'main.js')
+    assert.equal(clsAnalysis.syntaxError, undefined)
+    const clsOut = new Function(`return ${bundleJavaScriptProject(clsFiles, 'main.js', clsAnalysis).code}`)()
+    assert.throws(() => clsOut.make(), ReferenceError)
+
+    // Anonymous export default function/class followed by ( or [ on the next line
+    const anonFiles = [
+      {
+        path: 'main.js',
+        content: [
+          'export default function() { return 7 }',
+          '(function() { return 1 })()',
+        ].join('\n'),
+      },
+    ]
+    const anonAnalysis = analyzeJavaScriptProject(anonFiles, 'main.js')
+    assert.equal(anonAnalysis.syntaxError, undefined)
+    const anonOut = new Function(`return ${bundleJavaScriptProject(anonFiles, 'main.js', anonAnalysis).code}`)()
+    assert.equal(anonOut.default(), 7)
+  })
+
+  it('validates missing named imports, excludes ambiguous export * (preserving diamonds), and retains module eval errors (CR #4, #8, #9)', () => {
+    // Missing named export from existing module -> syntaxError pointing to importer
+    const missingFiles = [
+      { path: 'main.js', content: "import { nope } from './dep.js'\nconsole.log(nope)" },
+      { path: 'dep.js', content: 'export const ok = 1' },
+    ]
+    const missingAnalysis = analyzeJavaScriptProject(missingFiles, 'main.js')
+    assert.ok(missingAnalysis.syntaxError)
+    assert.equal(missingAnalysis.syntaxError.path, 'main.js')
+    assert.match(missingAnalysis.syntaxError.message, /does not provide an export named 'nope'/)
+
+    // Ambiguous export * excluded, diamond export * preserved
+    const starFiles = [
+      {
+        path: 'main.js',
+        content: "export * from './left.js'\nexport * from './right.js'\nexport const own = 1",
+      },
+      { path: 'left.js', content: "export * from './shared.js'\nexport const dup = 'L'\nexport const leftOnly = 2" },
+      { path: 'right.js', content: "export * from './shared.js'\nexport const dup = 'R'\nexport const rightOnly = 3" },
+      { path: 'shared.js', content: 'export const diamond = 99' },
+    ]
+    const starAnalysis = analyzeJavaScriptProject(starFiles, 'main.js')
+    assert.equal(starAnalysis.syntaxError, undefined)
+    assert.ok(!starAnalysis.entry.exportNames.includes('dup'))
+    assert.ok(starAnalysis.entry.exportNames.includes('diamond'))
+    const starOut = new Function(`return ${bundleJavaScriptProject(starFiles, 'main.js', starAnalysis).code}`)()
+    assert.equal('dup' in starOut, false)
+    assert.equal(starOut.diamond, 99)
+    assert.equal(starOut.leftOnly, 2)
+    assert.equal(starOut.rightOnly, 3)
+
+    // Failed module retains its thrown error on subsequent imports
+    const failFiles = [
+      {
+        path: 'main.js',
+        content: [
+          'export const errors = []',
+          "export async function run() {",
+          "  for (let i = 0; i < 2; i++) {",
+          "    try { await import('./boom.js') } catch (e) { errors.push(e.message) }",
+          '  }',
+          '  return errors',
+          '}',
+        ].join('\n'),
+      },
+      { path: 'boom.js', content: "export const ok = 1\nthrow new Error('init-boom')" },
+    ]
+    const failAnalysis = analyzeJavaScriptProject(failFiles, 'main.js')
+    const failOut = new Function(`return ${bundleJavaScriptProject(failFiles, 'main.js', failAnalysis).code}`)()
+    return failOut.run().then((errs) => {
+      assert.deepEqual(errs, ['init-boom', 'init-boom'])
+    })
   })
 })

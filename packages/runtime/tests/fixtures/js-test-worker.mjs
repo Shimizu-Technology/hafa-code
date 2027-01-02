@@ -37,6 +37,61 @@ const MINIMAL_JS_HELPERS = `(() => {
   };
 })()`
 
+const RESERVED_PARAM_NAMES = new Set([
+  'arguments',
+  'await',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'const',
+  'continue',
+  'debugger',
+  'default',
+  'delete',
+  'do',
+  'else',
+  'enum',
+  'eval',
+  'export',
+  'extends',
+  'false',
+  'finally',
+  'for',
+  'function',
+  'if',
+  'implements',
+  'import',
+  'in',
+  'instanceof',
+  'interface',
+  'let',
+  'new',
+  'null',
+  'package',
+  'private',
+  'protected',
+  'public',
+  'return',
+  'static',
+  'super',
+  'switch',
+  'this',
+  'throw',
+  'true',
+  'try',
+  'typeof',
+  'var',
+  'void',
+  'while',
+  'with',
+  'yield',
+])
+
+function isValidBareParamName(name) {
+  return /^[$_\p{ID_Start}][$_\u200C\u200D\p{ID_Continue}]*$/u.test(name) && !RESERVED_PARAM_NAMES.has(name)
+}
+
 function formatVmError(value) {
   if (value && typeof value === 'object' && 'message' in value) {
     const name = value.name && value.name !== 'Error' ? `${value.name}: ` : ''
@@ -197,7 +252,7 @@ self.onmessage = async (event) => {
                 params.push('exports')
                 args.push(ctx.exports)
                 for (const name of ctx.analysis.entry.exportNames) {
-                  if (!params.includes(name)) {
+                  if (isValidBareParamName(name) && !params.includes(name)) {
                     params.push(name)
                     args.push(keep(vm.getProp(ctx.exports, name)))
                   }

@@ -186,7 +186,6 @@ self.onmessage = async (event) => {
         type: 'load_bytes_result',
         id: msg.id,
         ok: true,
-        value: 42,
         events,
         onReadyCount,
       })

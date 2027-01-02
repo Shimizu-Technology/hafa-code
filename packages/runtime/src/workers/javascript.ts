@@ -9,7 +9,7 @@ import {
   type QuickJSWASMModule,
 } from 'quickjs-emscripten'
 import {
-  assertValidIntegrityFormat,
+  assertValidSha512IntegrityFormat,
   cloneBinarySource,
   verifyBinaryIntegrity,
   type BinaryAsset,
@@ -37,10 +37,15 @@ export const JS_CHECK_STDIN_REFUSAL =
   "This check can't run: JavaScript programs don't read input."
 
 const MEMORY_LIMIT_BYTES = 8 * 1024 * 1024
-// Kept at 128 KB so QuickJS triggers a clean JS "stack overflow" instead of aborting
-// the Emscripten/WASM C stack during recursion or JS_FreeRuntime in Chromium and WebKit.
-const MAX_STACK_SIZE_BYTES = 128 * 1024
+// Kept at 96 KB (~555 levels of recursion) so QuickJS triggers a clean JS "stack overflow"
+// inside macOS/WebKit's smaller 512 KB worker thread stack as well as Chromium and Linux,
+// instead of aborting the host/WASM C stack.
+const MAX_STACK_SIZE_BYTES = 96 * 1024
+// Bounded batch size for microtask draining so endless `.then(f)` chains always yield to
+// deadline checks between batches (never calling unbounded `executePendingJobs()`).
+const PENDING_JOB_BATCH_SIZE = 200
 const INTERNAL_BUNDLE_FILENAME = '<hafa-bundle>'
+const OOM_ERROR_MESSAGE = 'InternalError: out of memory (8 MB limit exceeded)'
 
 const quickJsCache = new Map<string, Promise<QuickJSWASMModule>>()
 const moduleCacheKeys = new WeakMap<QuickJSWASMModule, Set<string>>()
@@ -71,11 +76,12 @@ export interface QuickJsLoadOptions {
   wasmUrl?: string
   /** Optional pre-fetched QuickJS WASM bytes handed in by the host (verified before compiling unless `preverified: true`). */
   wasmBytes?: BinarySource
-  /** Pinned SRI/hex integrity digest (required whenever `wasmBytes` is supplied; also checked on fetch if set). */
+  /** Pinned SRI/hex integrity digest (required whenever `wasmBytes` is supplied; sha-512 required with `preverified: true`; also checked on fetch if set). */
   integrity?: string
   /**
-   * Set to `true` ONLY when the host frame document already verified `wasmBytes` against `integrity`
-   * (for example via `crypto.subtle`) before passing them into a worker. Ignored on fetch paths.
+   * Set to `true` ONLY when the host frame document already verified `wasmBytes` against a
+   * `sha512` integrity digest (for example via `crypto.subtle`) before passing them into a
+   * worker. Ignored on fetch paths.
    */
   preverified?: boolean
   /** Optional `{ bytes, integrity, preverified? }` bundle alternative to `wasmBytes` + `integrity`. */
@@ -116,8 +122,9 @@ export interface JsHarnessResult<V> {
 /**
  * Loads the QuickJS WASM module.
  * - Accepts pre-fetched QuickJS WASM bytes (`ArrayBuffer | Uint8Array`) with a pinned `integrity`
- *   digest, verifying the integrity BEFORE instantiating (refusing on mismatch).
- * - Falls back to fetching `wasmUrl` when no bytes are provided (and verifies `integrity` if given).
+ *   digest, compiling them to a `WebAssembly.Module` (`wasmModule`) before instantiating.
+ * - Verifies bytes before caching/compiling unless `preverified: true` is passed with a `sha512` digest.
+ * - Falls back to fetching `wasmUrl` when no bytes are provided (always verifying `integrity` if given).
  * - Never returns a QuickJS module that previously aborted.
  */
 export async function loadQuickJs(
@@ -134,10 +141,9 @@ export async function loadQuickJs(
     if (!integrity) {
       throw new RunnerValidationError('QuickJS wasmBytes require a pinned integrity digest.')
     }
-    // Always verify bytes BEFORE consulting cache or compiling, unless explicitly preverified by host.
     let bytesToCompile: Uint8Array<ArrayBuffer>
     if (preverified) {
-      assertValidIntegrityFormat(integrity)
+      assertValidSha512IntegrityFormat(integrity)
       bytesToCompile = cloneBinarySource(wasmBytes)
     } else {
       bytesToCompile = await verifyBinaryIntegrity(wasmBytes, integrity, 'quickjs.wasm')
@@ -228,11 +234,68 @@ export function stringifyQuickJsValue(value: unknown): string {
   }
 }
 
+function isNearMemoryLimit(vm: QuickJSContext, runtime: QuickJSRuntime): boolean {
+  try {
+    const memHandle = runtime.computeMemoryUsage()
+    try {
+      const usage = vm.dump(memHandle) as { malloc_size?: number } | null
+      return typeof usage?.malloc_size === 'number' && usage.malloc_size >= MEMORY_LIMIT_BYTES * 0.75
+    } finally {
+      memHandle.dispose()
+    }
+  } catch {
+    return true
+  }
+}
+
+function dumpQuickJsError(
+  vm: QuickJSContext,
+  runtime: QuickJSRuntime,
+  errorHandle: QuickJSHandle,
+): unknown {
+  // Temporarily lift the memory cap while dumping so formatting an error at the 8 MB
+  // boundary does not itself OOM and turn the error into `null`.
+  let lifted = false
+  try {
+    runtime.setMemoryLimit(-1)
+    lifted = true
+  } catch {
+    // Ignore if runtime is already shutting down.
+  }
+  try {
+    const dumped = vm.dump(errorHandle)
+    if (dumped === null && isNearMemoryLimit(vm, runtime)) {
+      return { name: 'InternalError', message: 'out of memory (8 MB limit exceeded)' }
+    }
+    return dumped
+  } catch {
+    return { name: 'InternalError', message: 'out of memory (8 MB limit exceeded)' }
+  } finally {
+    if (lifted) {
+      try {
+        runtime.setMemoryLimit(MEMORY_LIMIT_BYTES)
+      } catch {
+        // Ignore on teardown.
+      }
+    }
+  }
+}
+
 function formatQuickJsError(value: unknown): { message: string; stack: string } {
+  if (value === null) {
+    return { message: OOM_ERROR_MESSAGE, stack: OOM_ERROR_MESSAGE }
+  }
   if (value && typeof value === 'object') {
     const obj = value as { name?: unknown; message?: unknown; stack?: unknown }
     const name = typeof obj.name === 'string' && obj.name ? obj.name : 'Error'
     const rawMsg = obj.message !== undefined ? String(obj.message) : ''
+    if (name === 'InternalError' && rawMsg === 'out of memory') {
+      const stack = typeof obj.stack === 'string' ? obj.stack.trim() : ''
+      return {
+        message: OOM_ERROR_MESSAGE,
+        stack: stack ? `${OOM_ERROR_MESSAGE}\n${stack}` : OOM_ERROR_MESSAGE,
+      }
+    }
     const headline = rawMsg ? `${name}: ${rawMsg}` : name
     const stack = typeof obj.stack === 'string' ? obj.stack.trim() : ''
     return {
@@ -258,7 +321,8 @@ function isUnsupportedFeatureSyntaxError(analysis: JsAnalysis): boolean {
   if (!msg) return false
   return (
     msg.startsWith('Hashbang (#!) lines are not supported') ||
-    msg.startsWith('Top-level await is not supported')
+    msg.startsWith('Top-level await is not supported') ||
+    msg.startsWith('The requested module ')
   )
 }
 
@@ -307,15 +371,16 @@ function installConsoleGlobals(
 }
 
 interface PromiseRejectionTracker {
-  takeUnhandledRejection(): { has: boolean; error?: unknown }
+  findUnhandledRejection(runtime: QuickJSRuntime): { has: boolean; error?: unknown }
   clearUnhandled(): void
 }
 
 /**
- * Installs a tamper-resistant Promise subclass and internal `__hafa_track__` helper before
- * learner code or `prepare(vm)` runs so unhandled rejections (including `Promise.reject`,
- * `.then()` throws, and discarded `async` calls) are surfaced as `program_error` without
- * false-positiving on `try { await p } catch {}`.
+ * Records promises created via `Promise.prototype.then`, `Promise.reject`, `Promise.all/race/any`,
+ * `new Promise(...)`, and `async` functions WITHOUT replacing or subclassing global `Promise`.
+ * Preserves native `(async () => 1)() instanceof Promise === true` and exact ECMAScript
+ * microtask ordering. After draining, the host inspects recorded unhandled candidates directly
+ * via `vm.getPromiseState`.
  */
 function installPromiseRejectionTracker(
   vm: QuickJSContext,
@@ -325,73 +390,73 @@ function installPromiseRejectionTracker(
     handles.push(handle)
     return handle
   }
+
   const setupCode = `(() => {
     const NativePromise = Promise;
     const origThen = NativePromise.prototype.then;
-    const unhandled = new Map();
+    const origReject = NativePromise.reject;
+    const origAll = NativePromise.all;
+    const origRace = NativePromise.race;
+    const origAny = NativePromise.any;
+    const origAllSettled = NativePromise.allSettled;
+    const unhandled = new Set();
     const handled = new WeakSet();
-    let observing = false;
+    const MAX_TRACKED = 4096;
 
-    function observe(p) {
-      observing = true;
-      try {
-        origThen.call(p, undefined, function(reason) {
-          if (!handled.has(p)) unhandled.set(p, reason);
-        });
-      } finally {
-        observing = false;
+    function record(p) {
+      if (p && typeof p === 'object' && !handled.has(p) && unhandled.size < MAX_TRACKED) {
+        unhandled.add(p);
       }
       return p;
     }
 
-    class TrackedPromise extends NativePromise {
-      constructor(executor) {
-        super(executor);
-        if (!observing) observe(this);
+    function markHandled(p) {
+      if (p && typeof p === 'object') {
+        handled.add(p);
+        unhandled.delete(p);
       }
-      then(onFulfilled, onRejected) {
-        handled.add(this);
-        unhandled.delete(this);
-        return origThen.call(this, onFulfilled, onRejected);
-      }
+      return p;
     }
 
-    Object.defineProperty(TrackedPromise, 'name', { value: 'Promise' });
-    TrackedPromise.reject = function(reason) {
-      return new TrackedPromise(function(_, reject) { reject(reason); });
+    NativePromise.prototype.then = function then(onFulfilled, onRejected) {
+      markHandled(this);
+      const child = origThen.call(this, onFulfilled, onRejected);
+      return record(child);
     };
-    TrackedPromise.resolve = function(value) {
-      if (value instanceof TrackedPromise) return value;
-      return new TrackedPromise(function(resolve) { resolve(value); });
+    NativePromise.reject = function reject(reason) {
+      return record(origReject.call(this, reason));
+    };
+    NativePromise.all = function all(iterable) {
+      return record(origAll.call(this, iterable));
+    };
+    NativePromise.race = function race(iterable) {
+      return record(origRace.call(this, iterable));
+    };
+    NativePromise.any = function any(iterable) {
+      return record(origAny.call(this, iterable));
+    };
+    NativePromise.allSettled = function allSettled(iterable) {
+      return record(origAllSettled.call(this, iterable));
     };
 
-    const track = function(value) {
-      if (value instanceof TrackedPromise) return value;
-      if (value instanceof NativePromise) {
-        return new TrackedPromise(function(resolve, reject) {
-          origThen.call(value, resolve, reject);
-        });
-      }
-      return value;
-    };
-
-    globalThis.Promise = TrackedPromise;
-    Object.defineProperty(globalThis, '__hafa_track__', {
-      value: track,
+    Object.defineProperty(globalThis, '__hafa_rec__', {
+      value: record,
+      writable: false,
+      enumerable: false,
+      configurable: false,
+    });
+    Object.defineProperty(globalThis, '__hafa_await__', {
+      value: markHandled,
       writable: false,
       enumerable: false,
       configurable: false,
     });
 
     return {
-      hasUnhandled() {
-        return unhandled.size > 0;
+      getCandidates() {
+        return Array.from(unhandled);
       },
-      firstUnhandledReason() {
-        for (const reason of unhandled.values()) return reason;
-        return undefined;
-      },
-      clearUnhandled() {
+      clear() {
         unhandled.clear();
       },
     };
@@ -404,30 +469,45 @@ function installPromiseRejectionTracker(
     throw new Error(formatQuickJsError(dumped).message)
   }
   const trackerHandle = keep(setup.value)
-  const hasFn = keep(vm.getProp(trackerHandle, 'hasUnhandled'))
-  const firstReasonFn = keep(vm.getProp(trackerHandle, 'firstUnhandledReason'))
-  const clearFn = keep(vm.getProp(trackerHandle, 'clearUnhandled'))
+  const getCandidatesFn = keep(vm.getProp(trackerHandle, 'getCandidates'))
+  const clearFn = keep(vm.getProp(trackerHandle, 'clear'))
 
   return {
-    takeUnhandledRejection() {
-      const hasRes = vm.callFunction(hasFn, trackerHandle)
-      if (hasRes.error) {
-        hasRes.error.dispose()
+    findUnhandledRejection(runtime: QuickJSRuntime) {
+      const candRes = vm.callFunction(getCandidatesFn, trackerHandle)
+      if (candRes.error) {
+        candRes.error.dispose()
         return { has: false }
       }
-      const has = Boolean(vm.dump(hasRes.value))
-      hasRes.value.dispose()
-      if (!has) return { has: false }
-
-      const reasonRes = vm.callFunction(firstReasonFn, trackerHandle)
-      if (reasonRes.error) {
-        const dumped = vm.dump(reasonRes.error)
-        reasonRes.error.dispose()
-        return { has: true, error: dumped }
+      const arrHandle = candRes.value
+      try {
+        const lenHandle = vm.getProp(arrHandle, 'length')
+        const len = Number(vm.dump(lenHandle))
+        lenHandle.dispose()
+        for (let i = 0; i < len; i += 1) {
+          const itemHandle = vm.getProp(arrHandle, i)
+          try {
+            const pState = vm.getPromiseState(itemHandle)
+            if (pState.type === 'rejected') {
+              const dumped = dumpQuickJsError(vm, runtime, pState.error)
+              pState.error.dispose()
+              return { has: true, error: dumped }
+            }
+            if (
+              pState.type === 'fulfilled' &&
+              !pState.notAPromise &&
+              pState.value !== itemHandle
+            ) {
+              pState.value.dispose()
+            }
+          } finally {
+            itemHandle.dispose()
+          }
+        }
+        return { has: false }
+      } finally {
+        arrHandle.dispose()
       }
-      const dumped = vm.dump(reasonRes.value)
-      reasonRes.value.dispose()
-      return { has: true, error: dumped }
     },
     clearUnhandled() {
       const clearRes = vm.callFunction(clearFn, trackerHandle)
@@ -437,12 +517,30 @@ function installPromiseRejectionTracker(
   }
 }
 
+interface AsyncRewriteEdit {
+  start: number
+  end: number
+  text: string
+  // Lower order runs first when edits share the same insertion point (after reverse sort).
+  order: number
+}
+
 /**
- * Wraps statement-level CallExpressions (excluding `super(...)`) with `__hafa_track__(...)`
- * so fire-and-forget `async` calls whose return values are discarded still report unhandled
- * rejections in QuickJS. Adds zero newlines so original line numbers are preserved.
+ * Instruments `async` functions/methods/arrows, `await` expressions, and `new Promise(...)`
+ * so native async promises (including `items.forEach(async ...)` and `const p = f()`) are
+ * recorded for host `vm.getPromiseState` inspection without touching synchronous loops or
+ * replacing `globalThis.Promise`. Adds zero newlines so all line numbers remain exact.
  */
-function instrumentFireAndForgetCalls(source: string): string {
+function instrumentAsyncForRejectionTracking(source: string): string {
+  // Fast path: pure synchronous code pays zero parse or runtime overhead.
+  if (
+    !source.includes('async') &&
+    !source.includes('await') &&
+    !source.includes('Promise')
+  ) {
+    return source
+  }
+
   let ast: ReturnType<typeof parse>
   try {
     ast = parse(source, {
@@ -454,58 +552,157 @@ function instrumentFireAndForgetCalls(source: string): string {
     return source
   }
 
-  const spans: Array<{ start: number; end: number }> = []
-  const walk = (node: unknown): void => {
+  const edits: AsyncRewriteEdit[] = []
+  let depth = 0
+
+  const findAsyncKeywordRange = (searchStart: number, searchEnd: number): [number, number] | null => {
+    const slice = source.slice(searchStart, searchEnd)
+    const match = /\basync\b/.exec(slice)
+    if (!match) return null
+    return [searchStart + match.index, searchStart + match.index + 5]
+  }
+
+  const walk = (node: unknown, parent: Record<string, unknown> | null): void => {
     if (!node || typeof node !== 'object') return
     if (Array.isArray(node)) {
-      for (const item of node) walk(item)
+      for (const item of node) walk(item, parent)
       return
     }
     const n = node as Record<string, unknown>
-    if (n.type === 'ExpressionStatement') {
-      const expr = n.expression as Record<string, unknown> | undefined
-      if (
-        expr &&
-        expr.type === 'CallExpression' &&
-        (expr.callee as Record<string, unknown> | undefined)?.type !== 'Super'
-      ) {
-        spans.push({ start: expr.start as number, end: expr.end as number })
+    depth += 1
+    const myDepth = depth
+
+    if (n.type === 'AwaitExpression') {
+      const arg = n.argument as { start: number; end: number } | undefined
+      if (arg) {
+        edits.push({ start: arg.start, end: arg.start, text: '__hafa_await__(', order: myDepth })
+        edits.push({ start: arg.end, end: arg.end, text: ')', order: -myDepth })
+      }
+    } else if (
+      n.type === 'NewExpression' &&
+      (n.callee as Record<string, unknown> | undefined)?.type === 'Identifier' &&
+      (n.callee as { name?: string }).name === 'Promise'
+    ) {
+      edits.push({ start: n.start as number, end: n.start as number, text: '__hafa_rec__(', order: myDepth })
+      edits.push({ start: n.end as number, end: n.end as number, text: ')', order: -myDepth })
+    } else if (
+      (n.type === 'FunctionDeclaration' ||
+        n.type === 'FunctionExpression' ||
+        n.type === 'ArrowFunctionExpression') &&
+      n.async === true &&
+      n.generator !== true
+    ) {
+      const isMethod =
+        parent !== null &&
+        ((parent.type === 'MethodDefinition' && parent.value === n) ||
+          (parent.type === 'Property' && parent.method === true && parent.value === n))
+
+      const asyncRange = isMethod
+        ? findAsyncKeywordRange(
+            parent.start as number,
+            ((parent.key as { start?: number } | undefined)?.start ?? (n.start as number)),
+          )
+        : source.slice(n.start as number, (n.start as number) + 5) === 'async'
+          ? [n.start as number, (n.start as number) + 5]
+          : null
+
+      const body = n.body as { type: string; start: number; end: number } | undefined
+      if (asyncRange && body) {
+        edits.push({ start: asyncRange[0], end: asyncRange[1], text: '', order: 0 })
+        if (body.type === 'BlockStatement') {
+          edits.push({
+            start: body.start + 1,
+            end: body.start + 1,
+            text: 'return __hafa_rec__((async () => {',
+            order: myDepth,
+          })
+          edits.push({
+            start: body.end - 1,
+            end: body.end - 1,
+            text: '})());',
+            order: -myDepth,
+          })
+        } else {
+          edits.push({
+            start: body.start,
+            end: body.start,
+            text: '__hafa_rec__((async () => (',
+            order: myDepth,
+          })
+          edits.push({
+            start: body.end,
+            end: body.end,
+            text: '))())',
+            order: -myDepth,
+          })
+        }
       }
     }
+
     for (const key of Object.keys(n)) {
       if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'range') {
         continue
       }
       const child = n[key]
-      if (child && typeof child === 'object') walk(child)
+      if (child && typeof child === 'object') walk(child, n)
     }
+    depth -= 1
   }
-  walk(ast)
-  if (spans.length === 0) return source
 
-  const edits: Array<{ pos: number; text: string }> = []
-  for (const span of spans) {
-    edits.push({ pos: span.end, text: ')' })
-    edits.push({ pos: span.start, text: '__hafa_track__(' })
-  }
-  // Apply from end to start; if start == end (impossible for CallExpression), close before open.
-  edits.sort((a, b) => b.pos - a.pos || (a.text === ')' ? -1 : 1))
+  walk(ast, null)
+  if (edits.length === 0) return source
+
+  // Apply from end to start. At identical positions: higher `order` (deeper openings / outer closings)
+  // are applied first so outer prefixes wrap inner prefixes and inner suffixes precede outer suffixes.
+  edits.sort((a, b) => b.start - a.start || b.end - a.end || b.order - a.order)
   let out = source
   for (const edit of edits) {
-    out = out.slice(0, edit.pos) + edit.text + out.slice(edit.pos)
+    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end)
   }
   return out
+}
+
+function drainBoundedPendingJobs(
+  runtime: QuickJSRuntime,
+  vm: QuickJSContext,
+  opts: {
+    isOutputLimited: () => boolean
+    isDeadlineExceeded: () => boolean
+    getDeadline: () => number
+    markDeadlineExceeded: () => void
+  },
+): { hasError: boolean; dumpedError: unknown } {
+  while (!opts.isOutputLimited() && !opts.isDeadlineExceeded() && runtime.hasPendingJob()) {
+    if (Date.now() > opts.getDeadline()) {
+      opts.markDeadlineExceeded()
+      break
+    }
+    const jobs = runtime.executePendingJobs(PENDING_JOB_BATCH_SIZE)
+    if (jobs.error) {
+      const dumped = dumpQuickJsError(vm, runtime, jobs.error)
+      jobs.error.dispose()
+      if (Date.now() > opts.getDeadline()) {
+        opts.markDeadlineExceeded()
+      }
+      return { hasError: true, dumpedError: dumped }
+    }
+    if (Date.now() > opts.getDeadline()) {
+      opts.markDeadlineExceeded()
+      break
+    }
+  }
+  return { hasError: false, dumpedError: null }
 }
 
 function installModuleCompiler(vm: QuickJSContext, handles: QuickJSHandle[]): void {
   const compiler = vm.newFunction('__hafa_compile_module__', (pathHandle, sourceHandle) => {
     const modPath = String(vm.dump(pathHandle))
     const rawSource = String(vm.dump(sourceHandle))
-    const modSource = instrumentFireAndForgetCalls(rawSource)
+    const modSource = instrumentAsyncForRejectionTracking(rawSource)
     // Keep `'use strict';` and the wrapper header on line 1 so line numbers inside `modSource`
     // match the learner's original file, and use internal parameter names (`__hafa_module__`)
     // so learner code can freely declare `const module = ...`.
-    const wrapped = `(function(__hafa_require__, __hafa_dynamic_import__, __hafa_exports__, __hafa_module__, __hafa_get__) {'use strict';${modSource}\nreturn __hafa_module__.exports;\n})`
+    const wrapped = `(function(__hafa_require__, __hafa_dynamic_import__, __hafa_exports__, __hafa_module__, __hafa_get__, __hafa_meta__) {'use strict';${modSource}\nreturn __hafa_module__.exports;\n})`
     const compiled = vm.evalCode(wrapped, modPath)
     if (compiled.error) {
       return { error: compiled.error }
@@ -553,7 +750,8 @@ function disposeQuickJsSafely(
 /**
  * Runs a JavaScript project (prints only, no stdin).
  * Refuses any request carrying `stdin` with a single terminal `error{kind:'validation'}` event.
- * Guarantees exactly one terminal event (`finished`, `timeout`, or `error`) on every path.
+ * Guarantees exactly one terminal event (`finished`, `timeout`, or `error`) on every path,
+ * with no events emitted after the terminal event.
  */
 export async function runJavaScript(
   qjs: QuickJSWASMModule,
@@ -561,6 +759,10 @@ export async function runJavaScript(
   ctx: JsRunContext,
 ): Promise<void> {
   let terminalPosted = false
+  const postEvent = (event: RunEvent) => {
+    if (terminalPosted) return
+    ctx.post(event)
+  }
   const postTerminal = (event: RunEvent) => {
     if (terminalPosted) return
     terminalPosted = true
@@ -612,7 +814,7 @@ export async function runJavaScript(
 
   const startedAt = performance.now()
   const bootId = randomHex(16)
-  const output = createRunOutput(req.id, ctx.post, { maxChars: req.limits.outputChars })
+  const output = createRunOutput(req.id, postEvent, { maxChars: req.limits.outputChars })
 
   let analysis: JsAnalysis
   let bundled: ReturnType<typeof bundleJavaScriptProject>
@@ -630,8 +832,8 @@ export async function runJavaScript(
     return
   }
 
-  ctx.post({ type: 'ready', id: req.id, runtime: 'javascript', bootId })
-  ctx.post({ type: 'started', id: req.id, bootId })
+  postEvent({ type: 'ready', id: req.id, runtime: 'javascript', bootId })
+  postEvent({ type: 'started', id: req.id, bootId })
 
   if (
     analysis.syntaxError &&
@@ -639,7 +841,10 @@ export async function runJavaScript(
   ) {
     const err = analysis.syntaxError
     const traceback = `SyntaxError: ${err.message} (${err.path}:${err.line}:${err.column})`
-    output.write('stderr', `${traceback}\n`)
+    const remainingBudget = Math.max(0, req.limits.outputChars - output.totalChars)
+    if (remainingBudget > 0) {
+      output.write('stderr', `${traceback}\n`.slice(0, remainingBudget))
+    }
     output.flush()
     postTerminal({
       type: 'finished',
@@ -698,26 +903,29 @@ export async function runJavaScript(
 
     const codeToEval = bundled.moduleProgram
       ? bundled.code
-      : instrumentFireAndForgetCalls(bundled.code)
+      : instrumentAsyncForRejectionTracking(bundled.code)
     const evalFilename = bundled.moduleProgram ? INTERNAL_BUNDLE_FILENAME : bundled.entryPath
 
     const evalResult = vm.evalCode(codeToEval, evalFilename)
     if (evalResult.error) {
       hasError = true
-      dumpedError = vm.dump(evalResult.error)
+      dumpedError = dumpQuickJsError(vm, runtime, evalResult.error)
       evalResult.error.dispose()
     } else {
       const completionHandle = evalResult.value
       handles.push(completionHandle)
 
-      while (!output.limited && !deadlineExceeded && runtime.hasPendingJob()) {
-        const jobs = runtime.executePendingJobs()
-        if (jobs.error) {
-          hasError = true
-          dumpedError = vm.dump(jobs.error)
-          jobs.error.dispose()
-          break
-        }
+      const drained = drainBoundedPendingJobs(runtime, vm, {
+        isOutputLimited: () => output.limited,
+        isDeadlineExceeded: () => deadlineExceeded,
+        getDeadline: () => deadline,
+        markDeadlineExceeded: () => {
+          deadlineExceeded = true
+        },
+      })
+      if (drained.hasError) {
+        hasError = true
+        dumpedError = drained.dumpedError
       }
 
       if (!output.limited && !deadlineExceeded && !hasError) {
@@ -725,15 +933,19 @@ export async function runJavaScript(
         const pState = vm.getPromiseState(completionHandle)
         if (pState.type === 'rejected') {
           hasError = true
-          dumpedError = vm.dump(pState.error)
+          dumpedError = dumpQuickJsError(vm, runtime, pState.error)
           pState.error.dispose()
-        } else if (pState.type === 'fulfilled' && !pState.notAPromise && pState.value !== completionHandle) {
+        } else if (
+          pState.type === 'fulfilled' &&
+          !pState.notAPromise &&
+          pState.value !== completionHandle
+        ) {
           pState.value.dispose()
         }
       }
 
       if (!output.limited && !deadlineExceeded && !hasError) {
-        const unhandled = tracker.takeUnhandledRejection()
+        const unhandled = tracker.findUnhandledRejection(runtime)
         if (unhandled.has) {
           hasError = true
           dumpedError = unhandled.error
@@ -757,7 +969,10 @@ export async function runJavaScript(
           (!analysis.moduleProgram && analysis.syntaxError
             ? { path: analysis.syntaxError.path, line: analysis.syntaxError.line }
             : undefined)
-        output.write('stderr', `${formatted.message}\n`)
+        const remainingBudget = Math.max(0, req.limits.outputChars - output.totalChars)
+        if (remainingBudget > 0) {
+          output.write('stderr', `${formatted.message}\n`.slice(0, remainingBudget))
+        }
       }
     }
   } catch (error) {
@@ -916,16 +1131,20 @@ export async function runJavaScriptHarness<V>(
     ) {
       outcome = 'program_error'
       studentError = `SyntaxError: ${analysis.syntaxError.message}`
-      appendOutput('stderr', `${studentError}\n`)
+      const clipped = `${studentError}\n`.slice(0, remaining)
+      if (clipped) {
+        stderrChunks.push(clipped)
+        remaining -= clipped.length
+      }
     } else {
       const codeToEval = bundled.moduleProgram
         ? bundled.code
-        : instrumentFireAndForgetCalls(bundled.code)
+        : instrumentAsyncForRejectionTracking(bundled.code)
       const evalFilename = bundled.moduleProgram ? INTERNAL_BUNDLE_FILENAME : bundled.entryPath
 
       const result = vm.evalCode(codeToEval, evalFilename)
       if (result.error) {
-        const dumped = vm.dump(result.error)
+        const dumped = dumpQuickJsError(vm, runtime, result.error)
         result.error.dispose()
         if (outputLimited) {
           outcome = 'output_limit'
@@ -941,21 +1160,23 @@ export async function runJavaScriptHarness<V>(
           exportsHandle = completionHandle
         }
 
-        // Drain student-initiated microtasks (e.g., dynamic import()) within the student budget.
-        while (!outputLimited && !deadlineExceeded && runtime.hasPendingJob()) {
-          const jobs = runtime.executePendingJobs()
-          if (jobs.error) {
-            const dumped = vm.dump(jobs.error)
-            jobs.error.dispose()
-            if (outputLimited) {
-              outcome = 'output_limit'
-            } else if (deadlineExceeded || isQuickJsInterrupt(dumped)) {
-              outcome = 'timeout'
-            } else {
-              outcome = 'program_error'
-              studentError = formatQuickJsError(dumped).message
-            }
-            break
+        // Drain student-initiated microtasks in bounded batches within the student budget.
+        const drained = drainBoundedPendingJobs(runtime, vm, {
+          isOutputLimited: () => outputLimited,
+          isDeadlineExceeded: () => deadlineExceeded,
+          getDeadline: () => deadline,
+          markDeadlineExceeded: () => {
+            deadlineExceeded = true
+          },
+        })
+        if (drained.hasError) {
+          if (outputLimited) {
+            outcome = 'output_limit'
+          } else if (deadlineExceeded || isQuickJsInterrupt(drained.dumpedError)) {
+            outcome = 'timeout'
+          } else {
+            outcome = 'program_error'
+            studentError = formatQuickJsError(drained.dumpedError).message
           }
         }
 
@@ -966,7 +1187,7 @@ export async function runJavaScriptHarness<V>(
         } else if (outcome === 'ok') {
           const pState = vm.getPromiseState(completionHandle)
           if (pState.type === 'rejected') {
-            const dumped = vm.dump(pState.error)
+            const dumped = dumpQuickJsError(vm, runtime, pState.error)
             pState.error.dispose()
             outcome = 'program_error'
             studentError = formatQuickJsError(dumped).message
@@ -980,7 +1201,7 @@ export async function runJavaScriptHarness<V>(
         }
 
         if (outcome === 'ok') {
-          const unhandled = tracker.takeUnhandledRejection()
+          const unhandled = tracker.findUnhandledRejection(runtime)
           if (unhandled.has) {
             outcome = 'program_error'
             studentError = formatQuickJsError(unhandled.error).message
@@ -1002,19 +1223,19 @@ export async function runJavaScriptHarness<V>(
       if (deadlineExceeded) {
         return { error: { name: 'InternalError', message: 'interrupted' } }
       }
-      while (!deadlineExceeded && activeRuntime.hasPendingJob()) {
-        const jobs = activeRuntime.executePendingJobs()
-        if (jobs.error) {
-          const err = activeVm.dump(jobs.error)
-          jobs.error.dispose()
-          if (deadlineExceeded) {
-            return { error: { name: 'InternalError', message: 'interrupted' } }
-          }
-          return { error: err }
-        }
-      }
+      const drained = drainBoundedPendingJobs(activeRuntime, activeVm, {
+        isOutputLimited: () => false,
+        isDeadlineExceeded: () => deadlineExceeded,
+        getDeadline: () => deadline,
+        markDeadlineExceeded: () => {
+          deadlineExceeded = true
+        },
+      })
       if (deadlineExceeded) {
         return { error: { name: 'InternalError', message: 'interrupted' } }
+      }
+      if (drained.hasError) {
+        return { error: drained.dumpedError }
       }
       return {}
     }

@@ -113,5 +113,17 @@ describe('traceback: locateError', () => {
       path: 'src/broken.js',
       line: 5,
     })
+
+    // Filenames containing parentheses (CR #11)
+    const parenStack = 'ReferenceError: x is not defined\n    at boom (my(main).js:3:2)'
+    assert.deepEqual(locateError('javascript', parenStack, ['my(main).js']), {
+      path: 'my(main).js',
+      line: 3,
+    })
+    const parenSyntax = 'SyntaxError: Unexpected token (my(main).js:4:1)'
+    assert.deepEqual(locateError('javascript', parenSyntax, ['my(main).js']), {
+      path: 'my(main).js',
+      line: 4,
+    })
   })
 })

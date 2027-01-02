@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { describe, it } from 'node:test'
 import {
+  assertValidSha512IntegrityFormat,
   computeBinaryIntegrity,
   IntegrityMismatchError,
   RunnerValidationError,
@@ -80,5 +81,19 @@ describe('integrity: computeBinaryIntegrity and verifyBinaryIntegrity', () => {
       () => verifyBinaryIntegrity(sub, 'md5-abc', 'sub.wasm'),
       (err) => err instanceof RunnerValidationError,
     )
+  })
+
+  it('restricts preverified integrity strings to SHA-512 (assertValidSha512IntegrityFormat)', async () => {
+    const sample = new TextEncoder().encode('hello')
+    const s512 = await computeBinaryIntegrity(sample, 'sha512')
+    const s256 = await computeBinaryIntegrity(sample, 'sha256')
+    const s384 = await computeBinaryIntegrity(sample, 'sha384')
+    const hex512 = `sha512:${createHash('sha512').update(sample).digest('hex')}`
+
+    assert.doesNotThrow(() => assertValidSha512IntegrityFormat(s512))
+    assert.doesNotThrow(() => assertValidSha512IntegrityFormat(hex512))
+    assert.throws(() => assertValidSha512IntegrityFormat(s256), (err) => err instanceof RunnerValidationError)
+    assert.throws(() => assertValidSha512IntegrityFormat(s384), (err) => err instanceof RunnerValidationError)
+    assert.throws(() => assertValidSha512IntegrityFormat(''), (err) => err instanceof RunnerValidationError)
   })
 })

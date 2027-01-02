@@ -17,21 +17,20 @@ window.addEventListener('message', async (event) => {
       `
       : ''
     const workerSource = `${subtlePatch}
-      import(${JSON.stringify(`${originUrl}${workerPath}`)})
-        .then(() => {
-          self.postMessage({ type: '__csp_worker_ready__', id: ${JSON.stringify(id)} });
-        })
-        .catch((err) => {
-          self.postMessage({
-            id: ${JSON.stringify(id)},
-            ok: false,
-            errorName: err instanceof Error ? err.name : 'Error',
-            message: err instanceof Error ? err.message : String(err),
-          });
+      try {
+        importScripts(${JSON.stringify(`${originUrl}${workerPath}`)});
+        self.postMessage({ type: '__csp_worker_ready__', id: ${JSON.stringify(id)} });
+      } catch (err) {
+        self.postMessage({
+          id: ${JSON.stringify(id)},
+          ok: false,
+          errorName: err instanceof Error ? err.name : 'Error',
+          message: err instanceof Error ? err.message : String(err),
         });
+      }
     `
     blobUrl = URL.createObjectURL(new Blob([workerSource], { type: 'application/javascript' }))
-    worker = new Worker(blobUrl, { type: 'module' })
+    worker = new Worker(blobUrl)
 
     const workerResult = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
