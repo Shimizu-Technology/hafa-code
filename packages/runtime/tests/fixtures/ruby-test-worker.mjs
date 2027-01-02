@@ -59,9 +59,9 @@ const MINIMAL_RUBY_HARNESS = `
       hafa_loaded[candidate] = true
       begin
         Binding.instance_method(:eval).bind_call(TOPLEVEL_BINDING, source, candidate, 1)
-      rescue Exception
+      rescue Exception => __hafa_err
         hafa_loaded.delete(candidate)
-        Kernel.instance_method(:raise).bind_call(nil)
+        ::Kernel.instance_method(:raise).bind_call(nil, __hafa_err)
       end
       true
     end

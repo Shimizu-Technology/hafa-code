@@ -512,6 +512,96 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
           ],
           limits: baseLimits,
         })
+        // Round-4 JS contract: final unhandled rejected promise -> program_error; handled quiet(bad()) & caught await -> ok;
+        // reviewer's round-4 syntax/semantics edge cases all run untouched without rewrite.
+        const finalRejectedIifeRun = await runJs({
+          id: 'js-final-iife-reject',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [{ path: 'main.js', content: '(async () => { await null; throw new Error("iife-boom"); })()' }],
+          limits: baseLimits,
+        })
+        const finalRejectedIifeCheck = await checkJs(
+          {
+            id: 'js-final-iife-reject-check',
+            language: 'javascript',
+            mode: 'oneshot',
+            entryPath: 'main.js',
+            files: [{ path: 'main.js', content: '(async () => { await null; throw new Error("iife-boom"); })()' }],
+            limits: baseLimits,
+          },
+          { code: 'assert(true)', readsError: false },
+        )
+        const quietBadCode = [
+          'function bad() { return Promise.reject(new Error("handled-boom")); }',
+          'function quiet(p) { p.catch(() => {}); return p; }',
+          'quiet(bad());',
+        ].join('\n')
+        const quietBadRun = await runJs({
+          id: 'js-quiet-bad-run',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [{ path: 'main.js', content: quietBadCode }],
+          limits: baseLimits,
+        })
+        const quietBadCheck = await checkJs(
+          {
+            id: 'js-quiet-bad-check',
+            language: 'javascript',
+            mode: 'oneshot',
+            entryPath: 'main.js',
+            files: [{ path: 'main.js', content: quietBadCode }],
+            limits: baseLimits,
+          },
+          { code: 'assert(true)', readsError: false },
+        )
+        const caughtAwaitRun = await runJs({
+          id: 'js-caught-await',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [{ path: 'main.js', content: '(async () => { try { await Promise.reject(new Error("x")); } catch {} console.log("caught-ok"); })()' }],
+          limits: baseLimits,
+        })
+        const round4CasesRun = await runJs({
+          id: 'js-round4-cases',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [
+            {
+              path: 'main.js',
+              content: [
+                "'use strict'",
+                'async function f() { return 5; }',
+                'const gObj = { get p() { return new Promise((r) => r(9)); } };',
+                'class A { async load(){} n = 3 }',
+                'async function rec(n) { return n <= 0 ? 0 : 1 + await rec(n - 1); }',
+                'async function* gen() { const a = await(async () => 5)(); const b = await[1, 2]; yield[a, b.length]; }',
+                '(async () => {',
+                '  const parts = [];',
+                '  for await (const x of gen()) parts.push(x.join(","));',
+                '  const a = new A(); await a.load();',
+                '  console.log([await f(), await gObj.p, a.n, parts.join(";"), await rec(220)].join("|"));',
+                '})();',
+              ].join('\n'),
+            },
+          ],
+          limits: baseLimits,
+        })
+        const runawayGetterCheck = await checkJs(
+          {
+            id: 'js-runaway-getter-check',
+            language: 'javascript',
+            mode: 'oneshot',
+            entryPath: 'main.js',
+            files: [{ path: 'main.js', content: 'export const obj = { get x() { return this.x; } };' }],
+            limits: baseLimits,
+          },
+          { code: 'obj.x;', readsError: false },
+        )
         const missingModRun = await runJs({
           id: 'js-missing-mod',
           language: 'javascript',
@@ -754,6 +844,13 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
           stringExportCheck,
           asyncSemanticsRun,
           anonDefaultNameRun,
+          finalRejectedIifeRun,
+          finalRejectedIifeCheck,
+          quietBadRun,
+          quietBadCheck,
+          caughtAwaitRun,
+          round4CasesRun,
+          runawayGetterCheck,
           missingModRun,
           liveBindingsRun,
           multiRun1,
@@ -819,22 +916,51 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
     expect((results.afterRecoveryRun.at(-1) as Record<string, unknown>).outcome).toBe('ok')
     expect((results.afterRecoveryRun.at(-1) as Record<string, unknown>).stdout).toBe('recovered\n')
 
-    // S7 + SF3: Unhandled rejections in async functions, forEach(async ...), and assigned promises
+    // Non-last-statement rejections end ok with no error message (no source rewrite)
     const unhandledFinished = results.unhandledAsyncRun.at(-1) as Record<string, unknown>
     expect(unhandledFinished.type).toBe('finished')
-    expect(unhandledFinished.outcome).toBe('program_error')
-    expect(String(unhandledFinished.traceback)).toContain('async-boom')
+    expect(unhandledFinished.outcome).toBe('ok')
+    expect(unhandledFinished.stdout).toBe('after\n')
+    expect(unhandledFinished.stderr).toBe('')
 
     const forEachFin = results.unhandledForEachRun.at(-1) as Record<string, unknown>
     expect(forEachFin.type).toBe('finished')
-    expect(forEachFin.outcome).toBe('program_error')
-    expect(String(forEachFin.traceback)).toContain('foreach-boom')
+    expect(forEachFin.outcome).toBe('ok')
+    expect(forEachFin.stderr).toBe('')
 
     const assignedFin = results.unhandledAssignedRun.at(-1) as Record<string, unknown>
     expect(assignedFin.type).toBe('finished')
-    expect(assignedFin.outcome).toBe('program_error')
+    expect(assignedFin.outcome).toBe('ok')
     expect(assignedFin.stdout).toBe('true\n')
-    expect(String(assignedFin.traceback)).toContain('assigned-boom')
+    expect(assignedFin.stderr).toBe('')
+
+    // Final unhandled rejected async IIFE -> program_error in both Run and Check
+    const iifeFin = results.finalRejectedIifeRun.at(-1) as Record<string, unknown>
+    expect(iifeFin.type).toBe('finished')
+    expect(iifeFin.outcome).toBe('program_error')
+    expect(String(iifeFin.traceback)).toContain('iife-boom')
+    expect(results.finalRejectedIifeCheck.checkResults[0].outcome).toBe('program_error')
+
+    // Handled final promise `quiet(bad())` and `try { await Promise.reject(e) } catch {}` -> ok
+    expect(results.quietBadRun.at(-1)).toMatchObject({ type: 'finished', outcome: 'ok', stderr: '' })
+    expect(results.quietBadCheck.checkResults[0].verdict).toEqual({ status: 'pass', message: 'Passed' })
+    expect(results.caughtAwaitRun.at(-1)).toMatchObject({
+      type: 'finished',
+      outcome: 'ok',
+      stdout: 'caught-ok\n',
+    })
+
+    // Round-4 untouched JS syntax/semantics cases (incl. 220-level async recursion)
+    expect(results.round4CasesRun.at(-1)).toMatchObject({
+      type: 'finished',
+      outcome: 'ok',
+      stdout: '5|9|3|5,2|220\n',
+    })
+
+    // Runaway getter triggered by check never throws out of harness
+    expect(['fail', 'not_run']).toContain(
+      (results.runawayGetterCheck.checkResults[0].verdict as { status: string }).status,
+    )
 
     // Blocker 1: Native Promise identity and await/then microtask ordering match real JavaScript
     for (const row of results.asyncOrderResults) {
@@ -1028,13 +1154,34 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
           })
         })
 
+      const overflowThenOkSameModule = await new Promise<Record<string, unknown>>((resolve, reject) => {
+        const worker = new Worker(`${originUrl}/test-bundles/js-worker.js`, { type: 'module' })
+        const timer = window.setTimeout(() => {
+          worker.terminate()
+          reject(new Error('overflow_then_ok_same_module timed out'))
+        }, 30_000)
+        worker.onmessage = (ev) => {
+          if (ev.data?.id !== 'fresh-same-mod') return
+          window.clearTimeout(timer)
+          worker.terminate()
+          if (ev.data.type === 'worker_error') reject(new Error(ev.data.message))
+          else resolve(ev.data)
+        }
+        worker.onerror = (ev) => {
+          window.clearTimeout(timer)
+          worker.terminate()
+          reject(new Error(ev.message || 'overflow_then_ok_same_module worker error'))
+        }
+        worker.postMessage({ type: 'overflow_then_ok_same_module', id: 'fresh-same-mod', wasmUrl })
+      })
+
       const overflowRun = await runFresh('fresh-overflow-run', 'function f() { return f(); }\nf();')
       const overflowCheck = await checkFresh('fresh-overflow-check', 'function f() { return f(); }\nf();')
       const validDeepRun = await runFresh(
         'fresh-valid-deep',
         'function sum(n) { return n <= 0 ? 0 : 1 + sum(n - 1); }\nconsole.log(sum(350));',
       )
-      return { overflowRun, overflowCheck, validDeepRun }
+      return { overflowRun, overflowCheck, validDeepRun, overflowThenOkSameModule }
     }, baseURL)
 
     // Fresh worker overflow in Run -> learner program_error (never error/internal), single terminal event
@@ -1049,6 +1196,12 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
     expect(String((result.overflowRun.at(-1) as Record<string, unknown>).traceback).toLowerCase()).toContain(
       'stack overflow',
     )
+
+    // Overflow then normal run on ONE module handle succeeds without "must be reloaded"
+    const sameModOverflow = (result.overflowThenOkSameModule.overflowEvents as Array<Record<string, unknown>>).at(-1)
+    const sameModNext = (result.overflowThenOkSameModule.nextEvents as Array<Record<string, unknown>>).at(-1)
+    expect(sameModOverflow).toMatchObject({ type: 'finished', outcome: 'program_error' })
+    expect(sameModNext).toMatchObject({ type: 'finished', outcome: 'ok', stdout: 'same-module-ok\n' })
 
     // Fresh worker overflow in Check -> clean check_result (never throws / worker_error)
     expect(result.overflowCheck.outcome).toBe('program_error')
@@ -1202,6 +1355,28 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
             limits: baseLimits,
           },
           { stopOnFirstPrompt: true },
+        )
+        const stoppedRescuedRun = await runRuby(
+          {
+            id: 'rb-stop-rescued',
+            language: 'ruby',
+            mode: 'interactive',
+            entryPath: 'main.rb',
+            files: [{ path: 'main.rb', content: 'begin; gets; rescue Exception; end\n' }],
+            limits: baseLimits,
+          },
+          { stopOnFirstPrompt: true },
+        )
+        const interactiveGetsChompRun = await runRuby(
+          {
+            id: 'rb-gets-chomp',
+            language: 'ruby',
+            mode: 'interactive',
+            entryPath: 'main.rb',
+            files: [{ path: 'main.rb', content: 'x = gets(chomp: true)\nputs x.inspect\n' }],
+            limits: baseLimits,
+          },
+          { answers: ['Ada'] },
         )
         const outLimitBeforeGetsRun = await runRuby(
           {
@@ -1508,6 +1683,8 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
         return {
           twoPrompts,
           stoppedRun,
+          stoppedRescuedRun,
+          interactiveGetsChompRun,
           outLimitBeforeGetsRun,
           capRun,
           runawayInteractive,
@@ -1554,9 +1731,15 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
     expect(twoFinished.outcome).toBe('ok')
     expect(twoFinished.stdout).toBe('First? Second? Hafa Adai\n')
 
-    // Stop during prompt + output_limit before gets emits zero input_request or post-terminal events
+    // Stop during prompt (even when rescued) + gets(chomp: true) + output_limit before gets
     const stopFinished = results.stoppedRun.events.at(-1) as Record<string, unknown>
     expect(stopFinished.outcome).toBe('stopped')
+    expect((results.stoppedRescuedRun.events.at(-1) as Record<string, unknown>).outcome).toBe('stopped')
+    expect(results.interactiveGetsChompRun.events.at(-1)).toMatchObject({
+      type: 'finished',
+      outcome: 'ok',
+      stdout: '"Ada"\n',
+    })
     expect(results.outLimitBeforeGetsRun.events.some((e) => e.type === 'input_request')).toBe(false)
     expect(
       results.outLimitBeforeGetsRun.events.filter(
@@ -1853,6 +2036,7 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
         //    on non-JSPI test input_unsupported
         let interactivePrompts = null
         let stoppedPrompt = null
+        let stoppedRescuedPy = null
         let longPromptPy = null
         let outputLimitBeforePromptPy = null
         let inputUnsupported = null
@@ -1880,6 +2064,17 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
               mode: 'interactive',
               entryPath: 'main.py',
               files: [{ path: 'main.py', content: 'x = input("Wait: ")\nprint(x)\n' }],
+              limits: baseLimits,
+            },
+            { stopOnFirstPrompt: true },
+          )
+          stoppedRescuedPy = await runPy(
+            {
+              id: 'py-stop-rescued',
+              language: 'python',
+              mode: 'interactive',
+              entryPath: 'main.py',
+              files: [{ path: 'main.py', content: 'try:\n    input("Wait: ")\nexcept BaseException:\n    pass\n' }],
               limits: baseLimits,
             },
             { stopOnFirstPrompt: true },
@@ -2117,6 +2312,52 @@ def run_checks(scope, output, source, error, check_code, reads_error):
           })
         })
 
+        // 9b. Round-4 Should-Fix 1: sys.exit(1) in a task and sys.exit() inside asyncio.run()
+        //     must both report program_error and KEEP the interpreter instance intact.
+        await runPy({
+          id: 'py-set-keep-marker',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [{ path: 'main.py', content: 'import math\nmath._hafa_keep_marker = 4242\n' }],
+          limits: baseLimits,
+        })
+        const asyncioTaskExit1 = await runPy({
+          id: 'py-asyncio-task-exit1',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [
+            {
+              path: 'main.py',
+              content:
+                'import asyncio, sys\nasync def sub():\n    sys.exit(1)\nasync def main():\n    t = asyncio.create_task(sub())\n    await t\nasyncio.run(main())\n',
+            },
+          ],
+          limits: baseLimits,
+        })
+        const asyncioRunExit0 = await runPy({
+          id: 'py-asyncio-run-exit',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [
+            {
+              path: 'main.py',
+              content: 'import asyncio, sys\nasync def main():\n    sys.exit()\nasyncio.run(main())\n',
+            },
+          ],
+          limits: baseLimits,
+        })
+        const afterAsyncioExitKeepCheck = await runPy({
+          id: 'py-check-keep-marker',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [{ path: 'main.py', content: 'import math\nprint(getattr(math, "_hafa_keep_marker", 0))\n' }],
+          limits: baseLimits,
+        })
+
         // 10. Should-Fix 2: fatal Python errors (builtins.__dict__.clear() and deeply nested repr)
         //     must promptly post error{kind:'internal'}, evict the interpreter, and let the next run succeed.
         const tClear = performance.now()
@@ -2174,6 +2415,7 @@ def run_checks(scope, output, source, error, check_code, reads_error):
           fakeSignalMsg,
           interactivePrompts,
           stoppedPrompt,
+          stoppedRescuedPy,
           longPromptPy,
           outputLimitBeforePromptPy,
           inputUnsupported,
@@ -2188,6 +2430,9 @@ def run_checks(scope, output, source, error, check_code, reads_error):
           hTamper,
           afterTamperRun,
           badThenGoodBoot,
+          asyncioTaskExit1,
+          asyncioRunExit0,
+          afterAsyncioExitKeepCheck,
           clearBuiltinsFatal,
           clearBuiltinsMs,
           afterClearBuiltins,
@@ -2237,6 +2482,7 @@ def run_checks(scope, output, source, error, check_code, reads_error):
       expect(pFin.stdout).toBe('First? Second? Hafa Adai\n')
       const sFin = results.stoppedPrompt?.events.at(-1) as Record<string, unknown>
       expect(sFin.outcome).toBe('stopped')
+      expect((results.stoppedRescuedPy?.events.at(-1) as Record<string, unknown>).outcome).toBe('stopped')
 
       // Prompt cap (2,000 chars) & no input_request after finished{output_limit}
       const pyLongReq = results.longPromptPy?.events.find((e) => e.type === 'input_request') as
@@ -2313,6 +2559,21 @@ def run_checks(scope, output, source, error, check_code, reads_error):
     expect(
       (results.badThenGoodBoot.events as Array<Record<string, unknown>>).at(-1),
     ).toMatchObject({ type: 'finished', outcome: 'ok', stdout: 'boot-recovered\n' })
+
+    // Round-4 Should-Fix 1: sys.exit(1) in a task and sys.exit() in asyncio.run() -> program_error & interpreter KEPT
+    expect(results.asyncioTaskExit1.events.at(-1)).toMatchObject({
+      type: 'finished',
+      outcome: 'program_error',
+    })
+    expect(results.asyncioRunExit0.events.at(-1)).toMatchObject({
+      type: 'finished',
+      outcome: 'program_error',
+    })
+    expect(results.afterAsyncioExitKeepCheck.events.at(-1)).toMatchObject({
+      type: 'finished',
+      outcome: 'ok',
+      stdout: '4242\n',
+    })
 
     // Should-Fix 2: fatal Python errors promptly post error{kind:'internal'} and evict interpreter
     for (const [label, fatalRun, elapsedMs, recoveryRun, expectedOut] of [

@@ -125,5 +125,22 @@ describe('traceback: locateError', () => {
       path: 'my(main).js',
       line: 4,
     })
+
+    // Filenames containing colons (CR 5123136022)
+    const colonStack = 'ReferenceError: x is not defined\n    at boom (lesson:one.js:3:2)'
+    assert.deepEqual(locateError('javascript', colonStack, ['lesson:one.js']), {
+      path: 'lesson:one.js',
+      line: 3,
+    })
+    const colonBare = 'ReferenceError: x is not defined\n    at lesson:one.js:7:4'
+    assert.deepEqual(locateError('javascript', colonBare, ['lesson:one.js']), {
+      path: 'lesson:one.js',
+      line: 7,
+    })
+    const colonSyntax = 'SyntaxError: Unexpected token (lesson:one.js:4:1)'
+    assert.deepEqual(locateError('javascript', colonSyntax, ['lesson:one.js']), {
+      path: 'lesson:one.js',
+      line: 4,
+    })
   })
 })

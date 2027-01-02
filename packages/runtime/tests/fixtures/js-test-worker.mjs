@@ -201,6 +201,52 @@ self.onmessage = async (event) => {
     }
     return
   }
+  if (msg.type === 'overflow_then_ok_same_module') {
+    try {
+      const qjs = await loadQuickJs(msg.wasmUrl)
+      const overflowEvents = []
+      await runJavaScript(
+        qjs,
+        {
+          id: `${msg.id}-overflow`,
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [{ path: 'main.js', content: 'function f() { return f(); }\nf();' }],
+          limits: { executionMs: 5000, startupMs: 30000, outputChars: 10000 },
+          assets: {},
+        },
+        { post: (ev) => overflowEvents.push(ev) },
+      )
+      const nextEvents = []
+      await runJavaScript(
+        qjs,
+        {
+          id: `${msg.id}-next`,
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [{ path: 'main.js', content: 'console.log("same-module-ok")' }],
+          limits: { executionMs: 5000, startupMs: 30000, outputChars: 10000 },
+          assets: {},
+        },
+        { post: (ev) => nextEvents.push(ev) },
+      )
+      self.postMessage({
+        type: 'overflow_then_ok_result',
+        id: msg.id,
+        overflowEvents,
+        nextEvents,
+      })
+    } catch (error) {
+      self.postMessage({
+        type: 'worker_error',
+        id: msg.id,
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+    return
+  }
   if (msg.type === 'check') {
     try {
       const qjs = await loadQuickJs(msg.request.assets.wasmUrl)
@@ -211,6 +257,7 @@ self.onmessage = async (event) => {
           readyFired = true
         },
         prepare(vm) {
+          helperHandles.length = 0
           const res = vm.evalCode(MINIMAL_JS_HELPERS, 'helpers.js')
           if (res.error) {
             const err = vm.dump(res.error)

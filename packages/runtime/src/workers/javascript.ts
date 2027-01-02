@@ -1,4 +1,3 @@
-import { parse } from 'acorn'
 import {
   newQuickJSWASMModule,
   newVariant,
@@ -47,13 +46,30 @@ const PENDING_JOB_BATCH_SIZE = 200
 const INTERNAL_BUNDLE_FILENAME = '<hafa-bundle>'
 const OOM_ERROR_MESSAGE = 'InternalError: out of memory (8 MB limit exceeded)'
 const STACK_OVERFLOW_ERROR_MESSAGE = 'InternalError: stack overflow'
+const OOM_DUMP_MARKER = Symbol('hafa-oom-dump')
 const WARMUP_MIN_MS = 25
 const WARMUP_MAX_ROUNDS = 20
 const WARMUP_TIERUP_PAUSE_MS = 300
 
+// Verified against pinned `@jitl/quickjs-wasmfile-release-sync@0.32.0` (wasm32):
+// - JSValue: 4-byte ptr at +0, 4-byte tag at +4 (JS_TAG_OBJECT = -1)
+// - JSObject->u.promise (JSPromiseData *): uint32 ptr at objPtr + 32
+// - JSPromiseData.promise_state: uint32 at promiseDataPtr + 0 (2 = JS_PROMISE_REJECTED)
+// - JSPromiseData.is_handled: uint8 at promiseDataPtr + 20 (0 = unhandled, 1 = handled)
+// Self-checked at module load; if the self-check fails, final rejected promises are never
+// reported (fail safe: zero false errors).
+const QJS_TAG_OBJECT = -1
+const QJS_OBJECT_PROMISE_DATA_OFFSET = 32
+const QJS_PROMISE_STATE_OFFSET = 0
+const QJS_PROMISE_STATE_REJECTED = 2
+const QJS_PROMISE_IS_HANDLED_OFFSET = 20
+
 const quickJsCache = new Map<string, Promise<QuickJSWASMModule>>()
 const moduleCacheKeys = new WeakMap<QuickJSWASMModule, Set<string>>()
+const moduleWasmMap = new WeakMap<QuickJSWASMModule, WebAssembly.Module>()
+const replacementModules = new WeakMap<QuickJSWASMModule, QuickJSWASMModule>()
 const abortedModules = new WeakSet<QuickJSWASMModule>()
+const promiseHandledFlagSupported = new WeakSet<QuickJSWASMModule>()
 
 function isHostStackOverflowError(error: unknown): boolean {
   if (error instanceof RangeError) return true
@@ -64,6 +80,124 @@ function isHostStackOverflowError(error: unknown): boolean {
     if (/maximum call stack|stack overflow|call stack size exceeded/i.test(msg)) return true
   }
   return false
+}
+
+/**
+ * Reads QuickJS's internal `JSPromiseData.is_handled` flag from WASM linear memory for
+ * a rejected promise handle. Returns `true` if handled, `false` if unhandled, or `null`
+ * if memory/offsets do not match a rejected QuickJS promise object.
+ */
+function readQuickJsPromiseHandledFlag(
+  qjs: QuickJSWASMModule,
+  handle: QuickJSHandle,
+): boolean | null {
+  try {
+    const memory = typeof qjs.getWasmMemory === 'function' ? qjs.getWasmMemory() : null
+    if (!memory || !memory.buffer) return null
+    const valPtr = Number((handle as { value?: unknown }).value)
+    if (!Number.isInteger(valPtr) || valPtr <= 0 || valPtr + 8 > memory.buffer.byteLength) {
+      return null
+    }
+    const view = new DataView(memory.buffer)
+    const objPtr = view.getUint32(valPtr, true)
+    const tag = view.getInt32(valPtr + 4, true)
+    if (tag !== QJS_TAG_OBJECT) return null
+    if (objPtr <= 0 || objPtr + QJS_OBJECT_PROMISE_DATA_OFFSET + 4 > memory.buffer.byteLength) {
+      return null
+    }
+    const promiseDataPtr = view.getUint32(objPtr + QJS_OBJECT_PROMISE_DATA_OFFSET, true)
+    if (
+      promiseDataPtr <= 0 ||
+      promiseDataPtr + QJS_PROMISE_IS_HANDLED_OFFSET + 1 > memory.buffer.byteLength
+    ) {
+      return null
+    }
+    const state = view.getUint32(promiseDataPtr + QJS_PROMISE_STATE_OFFSET, true)
+    if (state !== QJS_PROMISE_STATE_REJECTED) return null
+    const isHandledByte = view.getUint8(promiseDataPtr + QJS_PROMISE_IS_HANDLED_OFFSET)
+    if (isHandledByte === 0) return false
+    if (isHandledByte === 1) return true
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Self-checks QuickJS's `is_handled` WASM memory layout using one unhandled rejected
+ * promise and one handled rejected promise. Marks the module only if both match exactly;
+ * otherwise the runner fails safe and never reports final rejected promises.
+ */
+function verifyQuickJsPromiseHandledFlag(qjs: QuickJSWASMModule): boolean {
+  let runtime: QuickJSRuntime | null = null
+  let vm: QuickJSContext | null = null
+  const handles: QuickJSHandle[] = []
+  try {
+    runtime = qjs.newRuntime({
+      memoryLimitBytes: MEMORY_LIMIT_BYTES,
+      maxStackSizeBytes: MAX_STACK_SIZE_BYTES,
+    })
+    vm = runtime.newContext()
+    const uRes = vm.evalCode('Promise.reject(new Error("self-check-unhandled"))', '<hafa-self-check>')
+    if (uRes.error) {
+      uRes.error.dispose()
+      return false
+    }
+    handles.push(uRes.value)
+
+    const hRes = vm.evalCode(
+      '(() => { const p = Promise.reject(new Error("self-check-handled")); p.catch(() => {}); return p; })()',
+      '<hafa-self-check>',
+    )
+    if (hRes.error) {
+      hRes.error.dispose()
+      return false
+    }
+    handles.push(hRes.value)
+
+    runtime.executePendingJobs(PENDING_JOB_BATCH_SIZE)
+
+    const uFlag = readQuickJsPromiseHandledFlag(qjs, uRes.value)
+    const hFlag = readQuickJsPromiseHandledFlag(qjs, hRes.value)
+    const ok = uFlag === false && hFlag === true
+    if (ok) {
+      promiseHandledFlagSupported.add(qjs)
+    }
+    return ok
+  } catch {
+    return false
+  } finally {
+    for (let i = handles.length - 1; i >= 0; i -= 1) {
+      try {
+        if (handles[i].alive) handles[i].dispose()
+      } catch {
+        // Ignore
+      }
+    }
+    try {
+      vm?.dispose()
+    } catch {
+      // Ignore
+    }
+    try {
+      runtime?.dispose()
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+/**
+ * Returns `true` only when the module passed its load-time self-check AND the rejected
+ * promise handle is confirmed unhandled (`is_handled === 0`). Fails safe to `false` on
+ * any mismatch or missing self-check so handled promises never produce false errors.
+ */
+function isConfirmedUnhandledRejectedPromise(
+  qjs: QuickJSWASMModule,
+  handle: QuickJSHandle,
+): boolean {
+  if (!promiseHandledFlagSupported.has(qjs)) return false
+  return readQuickJsPromiseHandledFlag(qjs, handle) === false
 }
 
 /**
@@ -82,7 +216,10 @@ async function warmQuickJsModule(qjs: QuickJSWASMModule): Promise<void> {
     const start = performance.now()
     for (let round = 0; round < WARMUP_MAX_ROUNDS; round += 1) {
       const res = vm.evalCode(
-        'function __hafa_warm(n) { return n <= 0 ? 0 : __hafa_warm(n - 1); }\nfor (let i = 0; i < 400; i++) __hafa_warm(80);',
+        'function __hafa_warm(n) { return n <= 0 ? 0 : __hafa_warm(n - 1); }\n' +
+          'async function __hafa_awarm(n) { return n <= 0 ? 0 : await __hafa_awarm(n - 1); }\n' +
+          'for (let i = 0; i < 300; i++) __hafa_warm(80);\n' +
+          'for (let i = 0; i < 40; i++) __hafa_awarm(40);',
         '<hafa-warmup>',
       )
       if (res.error) {
@@ -90,6 +227,13 @@ async function warmQuickJsModule(qjs: QuickJSWASMModule): Promise<void> {
         break
       }
       res.value.dispose()
+      while (runtime.hasPendingJob()) {
+        const drained = runtime.executePendingJobs(PENDING_JOB_BATCH_SIZE)
+        if (drained.error) {
+          drained.error.dispose()
+          break
+        }
+      }
       if (performance.now() - start >= WARMUP_MIN_MS) break
     }
   } catch {
@@ -107,6 +251,16 @@ async function warmQuickJsModule(qjs: QuickJSWASMModule): Promise<void> {
     }
   }
   await new Promise((resolve) => setTimeout(resolve, WARMUP_TIERUP_PAUSE_MS))
+}
+
+async function instantiatePreparedQuickJs(
+  wasmModule: WebAssembly.Module,
+): Promise<QuickJSWASMModule> {
+  const qjs = await newQuickJSWASMModule(newVariant(RELEASE_SYNC, { wasmModule }))
+  moduleWasmMap.set(qjs, wasmModule)
+  await warmQuickJsModule(qjs)
+  verifyQuickJsPromiseHandledFlag(qjs)
+  return qjs
 }
 
 function registerCachedModule(cacheKey: string, qjs: QuickJSWASMModule): void {
@@ -127,6 +281,28 @@ function evictQuickJsModule(qjs: QuickJSWASMModule): void {
     }
     keys.clear()
   }
+}
+
+/**
+ * Resolves an active, healthy QuickJS WASM instance for the caller's module handle.
+ * When a previous run aborted the underlying instance (for example via a host stack
+ * overflow), transparently instantiates a fresh instance from the retained compiled
+ * `WebAssembly.Module` so subsequent runs on the same module handle succeed.
+ */
+async function resolveActiveQuickJsModule(
+  qjs: QuickJSWASMModule,
+): Promise<QuickJSWASMModule | null> {
+  const current = replacementModules.get(qjs) ?? qjs
+  if (!abortedModules.has(current)) {
+    return current
+  }
+  const compiled = moduleWasmMap.get(qjs) ?? moduleWasmMap.get(current)
+  if (!compiled) {
+    return null
+  }
+  const fresh = await instantiatePreparedQuickJs(compiled)
+  replacementModules.set(qjs, fresh)
+  return fresh
 }
 
 export interface QuickJsLoadOptions {
@@ -183,7 +359,7 @@ export interface JsHarnessResult<V> {
  *   digest, compiling them to a `WebAssembly.Module` (`wasmModule`) before instantiating.
  * - Verifies bytes before caching/compiling unless `preverified: true` is passed with a `sha512` digest.
  * - Falls back to fetching `wasmUrl` when no bytes are provided (always verifying `integrity` if given).
- * - Never returns a QuickJS module that previously aborted.
+ * - Retains the compiled `WebAssembly.Module` so aborted instances can be cleanly recreated.
  */
 export async function loadQuickJs(
   wasmUrlOrOptions: string | QuickJsLoadOptions,
@@ -218,9 +394,7 @@ export async function loadQuickJs(
     }
     const promise = (async () => {
       const wasmModule = await WebAssembly.compile(bytesToCompile)
-      const qjs = await newQuickJSWASMModule(newVariant(RELEASE_SYNC, { wasmModule }))
-      await warmQuickJsModule(qjs)
-      return qjs
+      return instantiatePreparedQuickJs(wasmModule)
     })()
       .then((qjs) => {
         registerCachedModule(cacheKey, qjs)
@@ -253,21 +427,16 @@ export async function loadQuickJs(
     quickJsCache.delete(cacheKey)
   }
   const promise = (async () => {
-    let qjs: QuickJSWASMModule
-    if (integrity) {
-      const response = await fetch(wasmUrl, { credentials: 'omit' })
-      if (!response.ok) {
-        throw new Error(`Could not load QuickJS runtime (HTTP ${response.status}).`)
-      }
-      const buffer = await response.arrayBuffer()
-      const verified = await verifyBinaryIntegrity(buffer, integrity, 'quickjs.wasm')
-      const wasmModule = await WebAssembly.compile(verified)
-      qjs = await newQuickJSWASMModule(newVariant(RELEASE_SYNC, { wasmModule }))
-    } else {
-      qjs = await newQuickJSWASMModule(newVariant(RELEASE_SYNC, { wasmLocation: wasmUrl }))
+    const response = await fetch(wasmUrl, { credentials: 'omit' })
+    if (!response.ok) {
+      throw new Error(`Could not load QuickJS runtime (HTTP ${response.status}).`)
     }
-    await warmQuickJsModule(qjs)
-    return qjs
+    const buffer = await response.arrayBuffer()
+    const bytes = integrity
+      ? await verifyBinaryIntegrity(buffer, integrity, 'quickjs.wasm')
+      : buffer
+    const wasmModule = await WebAssembly.compile(bytes)
+    return instantiatePreparedQuickJs(wasmModule)
   })()
     .then((qjs) => {
       registerCachedModule(cacheKey, qjs)
@@ -312,88 +481,68 @@ function isNearMemoryLimit(vm: QuickJSContext, runtime: QuickJSRuntime): boolean
   }
 }
 
+function isOomDumpMarker(value: unknown): boolean {
+  return Boolean(
+    value && typeof value === 'object' && (value as Record<symbol, unknown>)[OOM_DUMP_MARKER] === true,
+  )
+}
+
 function dumpQuickJsError(
   vm: QuickJSContext,
   runtime: QuickJSRuntime,
   errorHandle: QuickJSHandle,
 ): unknown {
-  // Temporarily lift the memory cap while dumping so formatting an error at the 8 MB
-  // boundary does not itself OOM and turn the error into `null`.
-  let lifted = false
-  try {
-    runtime.setMemoryLimit(-1)
-    lifted = true
-  } catch {
-    // Ignore if runtime is already shutting down.
-  }
+  // Never lift the 8 MB memory cap while running `vm.dump(errorHandle)`: `vm.dump` can
+  // invoke learner-controlled `toJSON()` hooks, which must remain strictly bounded.
   try {
     const dumped = vm.dump(errorHandle)
     if (dumped === null && isNearMemoryLimit(vm, runtime)) {
-      return { name: 'InternalError', message: 'out of memory (8 MB limit exceeded)' }
+      return { [OOM_DUMP_MARKER]: true }
     }
     return dumped
   } catch {
-    return { name: 'InternalError', message: 'out of memory (8 MB limit exceeded)' }
-  } finally {
-    if (lifted) {
-      try {
-        runtime.setMemoryLimit(MEMORY_LIMIT_BYTES)
-      } catch {
-        // Ignore on teardown.
-      }
-    }
+    return { [OOM_DUMP_MARKER]: true }
   }
 }
 
-function formatQuickJsError(value: unknown): { message: string; stack: string } {
-  if (value === null) {
+function formatQuickJsError(errorValue: unknown): { message: string; stack: string } {
+  if (isOomDumpMarker(errorValue)) {
     return { message: OOM_ERROR_MESSAGE, stack: OOM_ERROR_MESSAGE }
   }
-  if (value && typeof value === 'object') {
-    const obj = value as { name?: unknown; message?: unknown; stack?: unknown }
-    const name = typeof obj.name === 'string' && obj.name ? obj.name : 'Error'
-    const rawMsg = obj.message !== undefined ? String(obj.message) : ''
-    if (name === 'InternalError' && rawMsg === 'out of memory') {
-      const stack = typeof obj.stack === 'string' ? obj.stack.trim() : ''
-      return {
-        message: OOM_ERROR_MESSAGE,
-        stack: stack ? `${OOM_ERROR_MESSAGE}\n${stack}` : OOM_ERROR_MESSAGE,
-      }
-    }
-    const headline = rawMsg ? `${name}: ${rawMsg}` : name
-    const stack = typeof obj.stack === 'string' ? obj.stack.trim() : ''
-    return {
-      message: headline,
-      stack: stack ? `${headline}\n${stack}` : headline,
-    }
+  if (errorValue === null) {
+    return { message: 'null', stack: 'null' }
   }
-  const text = stringifyQuickJsValue(value)
+  if (errorValue && typeof errorValue === 'object') {
+    const rec = errorValue as Record<string, unknown>
+    const name = typeof rec.name === 'string' && rec.name ? rec.name : 'Error'
+    const rawMsg = typeof rec.message === 'string' ? rec.message : ''
+    const msg =
+      name === 'InternalError' && rawMsg === 'out of memory'
+        ? 'out of memory (8 MB limit exceeded)'
+        : rawMsg
+    const headline = msg ? `${name}: ${msg}` : name
+    const rawStack = typeof rec.stack === 'string' ? rec.stack.trim() : ''
+    if (rawStack) {
+      const stack = rawStack.startsWith(headline) ? rawStack : `${headline}\n${rawStack}`
+      return { message: headline, stack }
+    }
+    return { message: headline, stack: headline }
+  }
+  const text = String(errorValue)
   return { message: text, stack: text }
 }
 
-function isQuickJsInterrupt(value: unknown): boolean {
-  return Boolean(
-    value &&
-      typeof value === 'object' &&
-      (value as { name?: unknown }).name === 'InternalError' &&
-      String((value as { message?: unknown }).message).includes('interrupted'),
-  )
+function isQuickJsInterrupt(errorValue: unknown): boolean {
+  if (!errorValue || typeof errorValue !== 'object') return false
+  const rec = errorValue as Record<string, unknown>
+  return rec.name === 'InternalError' && rec.message === 'interrupted'
 }
 
 function isUnsupportedFeatureSyntaxError(analysis: JsAnalysis): boolean {
-  const msg = analysis.syntaxError?.message
-  if (!msg) return false
-  return (
-    msg.startsWith('Hashbang (#!) lines are not supported') ||
-    msg.startsWith('Top-level await is not supported') ||
-    msg.startsWith('The requested module ')
-  )
+  const msg = analysis.syntaxError?.message ?? ''
+  return msg.startsWith('Top-level await is not supported') || msg.startsWith('Hashbang')
 }
 
-/**
- * Installs shared `console` (`log`, `info`, `warn`, `error`) and `print` host bindings
- * onto a QuickJS context, routing formatted lines to the supplied writer callback.
- */
 function installConsoleGlobals(
   vm: QuickJSContext,
   handles: QuickJSHandle[],
@@ -403,822 +552,28 @@ function installConsoleGlobals(
     handles.push(handle)
     return handle
   }
-  const formatArgs = (values: QuickJSHandle[]) =>
-    values.map((value) => stringifyQuickJsValue(vm.dump(value))).join(' ')
 
-  const consoleHandle = keep(vm.newObject())
-  const logHandle = keep(
-    vm.newFunction('log', (...args) => {
-      writeLine('stdout', `${formatArgs(args)}\n`)
-      return vm.undefined
-    }),
-  )
-  const warnHandle = keep(
-    vm.newFunction('warn', (...args) => {
-      writeLine('stderr', `${formatArgs(args)}\n`)
-      return vm.undefined
-    }),
-  )
-  const printHandle = keep(
-    vm.newFunction('print', (...args) => {
-      writeLine('stdout', `${formatArgs(args)}\n`)
-      return vm.undefined
-    }),
-  )
+  const makeLogger = (name: string, stream: 'stdout' | 'stderr') =>
+    keep(
+      vm.newFunction(name, (...args) => {
+        const parts = args.map((arg) => stringifyQuickJsValue(vm.dump(arg)))
+        writeLine(stream, `${parts.join(' ')}\n`)
+      }),
+    )
 
-  vm.setProp(consoleHandle, 'log', logHandle)
-  vm.setProp(consoleHandle, 'info', logHandle)
-  vm.setProp(consoleHandle, 'warn', warnHandle)
-  vm.setProp(consoleHandle, 'error', warnHandle)
-  vm.setProp(vm.global, 'console', consoleHandle)
-  vm.setProp(vm.global, 'print', printHandle)
-}
+  const consoleObj = keep(vm.newObject())
+  const logFn = makeLogger('log', 'stdout')
+  const infoFn = makeLogger('info', 'stdout')
+  const warnFn = makeLogger('warn', 'stderr')
+  const errorFn = makeLogger('error', 'stderr')
+  const printFn = makeLogger('print', 'stdout')
 
-interface PromiseRejectionTracker {
-  findUnhandledRejection(runtime: QuickJSRuntime): { has: boolean; error?: unknown }
-  clearUnhandled(): void
-}
-
-/**
- * Records promises created via `Promise.prototype.then`, `Promise.reject`, `Promise.all/race/any`,
- * `new Promise(...)`, and `async` functions WITHOUT replacing or subclassing global `Promise`.
- * Preserves native `(async () => 1)() instanceof Promise === true` and exact ECMAScript
- * microtask ordering. After draining, the host inspects recorded unhandled candidates directly
- * via `vm.getPromiseState`.
- */
-function installPromiseRejectionTracker(
-  vm: QuickJSContext,
-  handles: QuickJSHandle[],
-): PromiseRejectionTracker {
-  const keep = (handle: QuickJSHandle) => {
-    handles.push(handle)
-    return handle
-  }
-
-  const setupCode = `(() => {
-    const NativePromise = Promise;
-    const origThen = NativePromise.prototype.then;
-    const origReject = NativePromise.reject;
-    const origAll = NativePromise.all;
-    const origRace = NativePromise.race;
-    const origAny = NativePromise.any;
-    const origAllSettled = NativePromise.allSettled;
-    const origFnToString = Function.prototype.toString;
-    const fnToStringMap = new WeakMap();
-    const unhandled = new Set();
-    const handled = new WeakSet();
-    const MAX_TRACKED = 4096;
-
-    function record(p) {
-      if (
-        p &&
-        typeof p === 'object' &&
-        p instanceof NativePromise &&
-        !handled.has(p) &&
-        unhandled.size < MAX_TRACKED
-      ) {
-        unhandled.add(p);
-      }
-      return p;
-    }
-
-    function markHandled(p) {
-      if (p && typeof p === 'object') {
-        handled.add(p);
-        unhandled.delete(p);
-      }
-      return p;
-    }
-
-    function setInferredName(fn, inferredName) {
-      if (typeof inferredName === 'string' && inferredName.length > 0 && fn.name === '') {
-        try {
-          Object.defineProperty(fn, 'name', {
-            value: inferredName,
-            writable: false,
-            enumerable: false,
-            configurable: true,
-          });
-        } catch {}
-      }
-    }
-
-    function wrapAsync(fn, origSource, inferredName) {
-      if (typeof fn !== 'function') return fn;
-      setInferredName(fn, inferredName);
-      const proxy = new Proxy(fn, {
-        apply(target, thisArg, args) {
-          return record(Reflect.apply(target, thisArg, args));
-        },
-      });
-      const text = typeof origSource === 'string' ? origSource : origFnToString.call(fn);
-      fnToStringMap.set(proxy, text);
-      fnToStringMap.set(fn, text);
-      return proxy;
-    }
-
-    function preserveSource(fn, origSource, inferredName) {
-      if (typeof fn === 'function') {
-        setInferredName(fn, inferredName);
-        if (typeof origSource === 'string') {
-          fnToStringMap.set(fn, origSource);
-        }
-      }
-      return fn;
-    }
-
-    function wrapObjectAsyncMethods(obj, entries) {
-      if (!obj || typeof obj !== 'object') return obj;
-      for (let i = 0; i < entries.length; i += 1) {
-        const key = entries[i][0];
-        const src = entries[i][1];
-        const desc = Object.getOwnPropertyDescriptor(obj, key);
-        if (desc && 'value' in desc && typeof desc.value === 'function') {
-          Object.defineProperty(obj, key, {
-            ...desc,
-            value: wrapAsync(desc.value, src),
-          });
-        }
-      }
-      return obj;
-    }
-
-    function wrapForAwaitIterable(iterable) {
-      if (iterable == null) return iterable;
-      const asyncMethod = iterable[Symbol.asyncIterator];
-      if (asyncMethod !== undefined && asyncMethod !== null) {
-        if (typeof asyncMethod !== 'function') return iterable;
-        return {
-          [Symbol.asyncIterator]() {
-            const it = Reflect.apply(asyncMethod, iterable, []);
-            const wrapped = {
-              next() {
-                return markHandled(Reflect.apply(it.next, it, arguments));
-              },
-            };
-            if (typeof it.return === 'function') {
-              wrapped.return = function() {
-                return markHandled(Reflect.apply(it.return, it, arguments));
-              };
-            }
-            if (typeof it.throw === 'function') {
-              wrapped.throw = function() {
-                return markHandled(Reflect.apply(it.throw, it, arguments));
-              };
-            }
-            return wrapped;
-          },
-        };
-      }
-      const syncMethod = iterable[Symbol.iterator];
-      if (syncMethod !== undefined && syncMethod !== null) {
-        if (typeof syncMethod !== 'function') return iterable;
-        return {
-          [Symbol.iterator]() {
-            const it = Reflect.apply(syncMethod, iterable, []);
-            const wrapped = {
-              next() {
-                const step = Reflect.apply(it.next, it, arguments);
-                if (step && typeof step === 'object') markHandled(step.value);
-                return step;
-              },
-            };
-            if (typeof it.return === 'function') {
-              wrapped.return = function() {
-                const step = Reflect.apply(it.return, it, arguments);
-                if (step && typeof step === 'object') markHandled(step.value);
-                return step;
-              };
-            }
-            if (typeof it.throw === 'function') {
-              wrapped.throw = function() {
-                const step = Reflect.apply(it.throw, it, arguments);
-                if (step && typeof step === 'object') markHandled(step.value);
-                return step;
-              };
-            }
-            return wrapped;
-          },
-        };
-      }
-      return iterable;
-    }
-
-    const wrappedThen = function then(onFulfilled, onRejected) {
-      markHandled(this);
-      const child = origThen.call(this, onFulfilled, onRejected);
-      return record(child);
-    };
-    fnToStringMap.set(wrappedThen, origFnToString.call(origThen));
-    NativePromise.prototype.then = wrappedThen;
-
-    const wrappedReject = function reject(reason) {
-      return record(origReject.call(this, reason));
-    };
-    fnToStringMap.set(wrappedReject, origFnToString.call(origReject));
-    NativePromise.reject = wrappedReject;
-
-    const wrappedAll = function all(iterable) {
-      return record(origAll.call(this, iterable));
-    };
-    fnToStringMap.set(wrappedAll, origFnToString.call(origAll));
-    NativePromise.all = wrappedAll;
-
-    const wrappedRace = function race(iterable) {
-      return record(origRace.call(this, iterable));
-    };
-    fnToStringMap.set(wrappedRace, origFnToString.call(origRace));
-    NativePromise.race = wrappedRace;
-
-    const wrappedAny = function any(iterable) {
-      return record(origAny.call(this, iterable));
-    };
-    fnToStringMap.set(wrappedAny, origFnToString.call(origAny));
-    NativePromise.any = wrappedAny;
-
-    const wrappedAllSettled = function allSettled(iterable) {
-      return record(origAllSettled.call(this, iterable));
-    };
-    fnToStringMap.set(wrappedAllSettled, origFnToString.call(origAllSettled));
-    NativePromise.allSettled = wrappedAllSettled;
-
-    const wrappedToString = function toString() {
-      if (fnToStringMap.has(this)) return fnToStringMap.get(this);
-      return origFnToString.call(this);
-    };
-    fnToStringMap.set(wrappedToString, origFnToString.call(origFnToString));
-    Function.prototype.toString = wrappedToString;
-
-    const defineHidden = (name, value) => {
-      Object.defineProperty(globalThis, name, {
-        value,
-        writable: false,
-        enumerable: false,
-        configurable: false,
-      });
-    };
-    defineHidden('__hafa_rec__', record);
-    defineHidden('__hafa_await__', markHandled);
-    defineHidden('__hafa_wrap__', wrapAsync);
-    defineHidden('__hafa_src__', preserveSource);
-    defineHidden('__hafa_obj__', wrapObjectAsyncMethods);
-    defineHidden('__hafa_for_await__', wrapForAwaitIterable);
-
-    return {
-      getCandidates() {
-        return Array.from(unhandled);
-      },
-      clear() {
-        unhandled.clear();
-      },
-    };
-  })()`
-
-  const setup = vm.evalCode(setupCode, '<hafa-promise-tracker>')
-  if (setup.error) {
-    const dumped = vm.dump(setup.error)
-    setup.error.dispose()
-    throw new Error(formatQuickJsError(dumped).message)
-  }
-  const trackerHandle = keep(setup.value)
-  const getCandidatesFn = keep(vm.getProp(trackerHandle, 'getCandidates'))
-  const clearFn = keep(vm.getProp(trackerHandle, 'clear'))
-
-  return {
-    findUnhandledRejection(runtime: QuickJSRuntime) {
-      const candRes = vm.callFunction(getCandidatesFn, trackerHandle)
-      if (candRes.error) {
-        candRes.error.dispose()
-        return { has: false }
-      }
-      const arrHandle = candRes.value
-      try {
-        const lenHandle = vm.getProp(arrHandle, 'length')
-        const len = Number(vm.dump(lenHandle))
-        lenHandle.dispose()
-        for (let i = 0; i < len; i += 1) {
-          const itemHandle = vm.getProp(arrHandle, i)
-          try {
-            const pState = vm.getPromiseState(itemHandle)
-            if (pState.type === 'rejected') {
-              const dumped = dumpQuickJsError(vm, runtime, pState.error)
-              pState.error.dispose()
-              return { has: true, error: dumped }
-            }
-            if (
-              pState.type === 'fulfilled' &&
-              !pState.notAPromise &&
-              pState.value !== itemHandle
-            ) {
-              pState.value.dispose()
-            }
-          } finally {
-            itemHandle.dispose()
-          }
-        }
-        return { has: false }
-      } finally {
-        arrHandle.dispose()
-      }
-    },
-    clearUnhandled() {
-      const clearRes = vm.callFunction(clearFn, trackerHandle)
-      if (clearRes.error) clearRes.error.dispose()
-      else clearRes.value.dispose()
-    },
-  }
-}
-
-interface AsyncRewriteEdit {
-  start: number
-  end: number
-  text: string
-  // Higher order runs first when edits share the same insertion point (applied end-to-start).
-  order: number
-}
-
-function getScopePrologueInsertPos(
-  scopeNode: Record<string, unknown>,
-  source: string,
-): number {
-  const body = scopeNode.body as Array<Record<string, unknown>> | undefined
-  if (Array.isArray(body) && body.length > 0) {
-    // Keep leading directive prologues (such as `'use strict';`) at the top of the scope.
-    let afterDirective: number | null = null
-    for (const stmt of body) {
-      if (
-        stmt.type === 'ExpressionStatement' &&
-        typeof stmt.directive === 'string' &&
-        typeof stmt.end === 'number'
-      ) {
-        afterDirective = stmt.end
-      } else {
-        break
-      }
-    }
-    if (afterDirective !== null) return afterDirective
-  }
-  if (scopeNode.type === 'Program') {
-    if (source.startsWith('#!')) {
-      const nl = source.indexOf('\n')
-      return nl === -1 ? source.length : nl + 1
-    }
-    return 0
-  }
-  // BlockStatement / StaticBlock: insert right after the opening `{`.
-  return (scopeNode.start as number) + 1
-}
-
-function getInferredExpressionName(parent: Record<string, unknown> | null): string | null {
-  if (!parent) return null
-  if (parent.type === 'VariableDeclarator') {
-    const id = parent.id as { type?: string; name?: string } | undefined
-    if (id?.type === 'Identifier' && typeof id.name === 'string') return id.name
-  }
-  if (parent.type === 'Property' && parent.computed !== true) {
-    const key = parent.key as { type?: string; name?: string; value?: unknown } | undefined
-    if (key?.type === 'Identifier' && typeof key.name === 'string') return key.name
-    if (key?.type === 'Literal' && typeof key.value === 'string') return key.value
-  }
-  if (parent.type === 'AssignmentExpression' && parent.operator === '=') {
-    const left = parent.left as { type?: string; name?: string } | undefined
-    if (left?.type === 'Identifier' && typeof left.name === 'string') return left.name
-  }
-  return null
-}
-
-function nodeReferencesIdentifier(node: unknown, targetName: string): boolean {
-  if (!node || typeof node !== 'object') return false
-  if (Array.isArray(node)) {
-    for (const item of node) {
-      if (nodeReferencesIdentifier(item, targetName)) return true
-    }
-    return false
-  }
-  const n = node as Record<string, unknown>
-  if (n.type === 'Identifier' && n.name === targetName) return true
-  for (const key of Object.keys(n)) {
-    if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'range') {
-      continue
-    }
-    if (key === 'property' && n.type === 'MemberExpression' && n.computed !== true) continue
-    if (key === 'key' && (n.type === 'Property' || n.type === 'MethodDefinition') && n.computed !== true) {
-      continue
-    }
-    const child = n[key]
-    if (child && typeof child === 'object' && nodeReferencesIdentifier(child, targetName)) {
-      return true
-    }
-  }
-  return false
-}
-
-/**
- * Instruments async/await/Promise rejection tracking while preserving 100% native
- * JavaScript semantics for learner code:
- * - Never strips `async` from functions, arrows, or methods (`constructor.name`, `new`,
- *   parameter/`var` scoping, destructuring rejections, `this`, `arguments`, `super`,
- *   and empty bodies all remain native).
- * - Preserves exact `Function.prototype.toString()` output for wrapped and enclosing
- *   functions/classes via an internal WeakMap.
- * - Parenthesises `await`, `for await`, and async-generator `yield`/`yield*` operands so
- *   sequence expressions like `await (a, b)` evaluate identically to real JavaScript.
- * - Skips purely synchronous code completely (zero runtime overhead on sync hot loops).
- * - Adds zero newlines so all line numbers remain exact.
- */
-function instrumentAsyncForRejectionTracking(source: string): string {
-  // Fast path: pure synchronous code pays zero parse or runtime overhead.
-  if (
-    !source.includes('async') &&
-    !source.includes('await') &&
-    !source.includes('Promise')
-  ) {
-    return source
-  }
-
-  let ast: ReturnType<typeof parse>
-  try {
-    ast = parse(source, {
-      ecmaVersion: 'latest',
-      sourceType: 'script',
-      allowHashBang: true,
-    })
-  } catch {
-    return source
-  }
-
-  const edits: AsyncRewriteEdit[] = []
-  let depth = 0
-
-  interface EnclosingEntry {
-    node: Record<string, unknown>
-    parent: Record<string, unknown> | null
-    isAsyncGen: boolean
-    dirty: boolean
-    depth: number
-  }
-  const enclosingStack: EnclosingEntry[] = []
-
-  const markEnclosingDirty = () => {
-    for (let i = 0; i < enclosingStack.length; i += 1) {
-      enclosingStack[i].dirty = true
-    }
-  }
-
-  // Hoisted statement insertions per scope node (Program / BlockStatement / StaticBlock).
-  const scopeHoistedAsyncDecls = new Map<Record<string, unknown>, Map<string, string>>()
-  const scopeDirtyFnDecls = new Map<Record<string, unknown>, Map<string, string>>()
-
-  const walk = (node: unknown, parent: Record<string, unknown> | null): void => {
-    if (!node || typeof node !== 'object') return
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item, parent)
-      return
-    }
-    const n = node as Record<string, unknown>
-    depth += 1
-    const myDepth = depth
-
-    const isFnLike =
-      n.type === 'FunctionDeclaration' ||
-      n.type === 'FunctionExpression' ||
-      n.type === 'ArrowFunctionExpression'
-    const isClassLike = n.type === 'ClassDeclaration' || n.type === 'ClassExpression'
-
-    const isMethodFn =
-      isFnLike &&
-      parent !== null &&
-      ((parent.type === 'MethodDefinition' && parent.value === n) ||
-        (parent.type === 'Property' && parent.method === true && parent.value === n))
-
-    const pushedEntry: EnclosingEntry | null =
-      isFnLike || isClassLike
-        ? {
-            node: n,
-            parent,
-            isAsyncGen: isFnLike && n.async === true && n.generator === true,
-            dirty: false,
-            depth: myDepth,
-          }
-        : null
-    if (pushedEntry) enclosingStack.push(pushedEntry)
-
-    const inAsyncGen = (() => {
-      for (let i = enclosingStack.length - 1; i >= 0; i -= 1) {
-        const t = enclosingStack[i].node.type
-        if (
-          t === 'FunctionDeclaration' ||
-          t === 'FunctionExpression' ||
-          t === 'ArrowFunctionExpression'
-        ) {
-          return enclosingStack[i].isAsyncGen
-        }
-      }
-      return false
-    })()
-
-    if (n.type === 'AwaitExpression') {
-      const arg = n.argument as { start: number; end: number } | undefined
-      if (arg) {
-        edits.push({ start: arg.start, end: arg.start, text: '__hafa_await__((', order: myDepth })
-        edits.push({ start: arg.end, end: arg.end, text: '))', order: -myDepth })
-        markEnclosingDirty()
-      }
-    } else if (n.type === 'ForOfStatement' && n.await === true) {
-      const right = n.right as { start: number; end: number } | undefined
-      if (right) {
-        edits.push({
-          start: right.start,
-          end: right.start,
-          text: '__hafa_for_await__((',
-          order: myDepth,
-        })
-        edits.push({ start: right.end, end: right.end, text: '))', order: -myDepth })
-        markEnclosingDirty()
-      }
-    } else if (n.type === 'YieldExpression' && inAsyncGen) {
-      const arg = n.argument as { start: number; end: number } | undefined
-      if (arg) {
-        const helper = n.delegate === true ? '__hafa_for_await__' : '__hafa_await__'
-        edits.push({ start: arg.start, end: arg.start, text: `${helper}((`, order: myDepth })
-        edits.push({ start: arg.end, end: arg.end, text: '))', order: -myDepth })
-        markEnclosingDirty()
-      }
-    } else if (
-      n.type === 'NewExpression' &&
-      (n.callee as Record<string, unknown> | undefined)?.type === 'Identifier' &&
-      (n.callee as { name?: string }).name === 'Promise'
-    ) {
-      edits.push({ start: n.start as number, end: n.start as number, text: '__hafa_rec__(', order: myDepth })
-      edits.push({ start: n.end as number, end: n.end as number, text: ')', order: -myDepth })
-      markEnclosingDirty()
-    }
-
-    // Track non-computed object literal async methods on this ObjectExpression.
-    let objAsyncMethods: Array<[string, string]> | null = null
-    if (n.type === 'ObjectExpression' && Array.isArray(n.properties)) {
-      for (const prop of n.properties as Array<Record<string, unknown>>) {
-        if (
-          prop.type === 'Property' &&
-          prop.method === true &&
-          prop.kind === 'init' &&
-          prop.computed !== true
-        ) {
-          const val = prop.value as Record<string, unknown> | undefined
-          const key = prop.key as { type?: string; name?: string; value?: unknown } | undefined
-          const keyName =
-            key?.type === 'Identifier'
-              ? key.name
-              : key?.type === 'Literal' && typeof key.value === 'string'
-                ? key.value
-                : undefined
-          if (val && val.async === true && val.generator !== true && keyName !== undefined) {
-            if (!objAsyncMethods) objAsyncMethods = []
-            objAsyncMethods.push([keyName, source.slice(prop.start as number, prop.end as number)])
-          }
-        }
-      }
-    }
-
-    // Recurse into children first so `pushedEntry.dirty` reflects any inner edits.
-    for (const key of Object.keys(n)) {
-      if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'range') {
-        continue
-      }
-      const child = n[key]
-      if (child && typeof child === 'object') walk(child, n)
-    }
-
-    if (objAsyncMethods && objAsyncMethods.length > 0) {
-      edits.push({
-        start: n.start as number,
-        end: n.start as number,
-        text: '__hafa_obj__((',
-        order: myDepth,
-      })
-      edits.push({
-        start: n.end as number,
-        end: n.end as number,
-        text: `), ${JSON.stringify(objAsyncMethods)})`,
-        order: -myDepth,
-      })
-      markEnclosingDirty()
-    }
-
-    // Emit class-level static block for async methods (and dirty sync methods) inside ClassBody.
-    if (n.type === 'ClassBody' && Array.isArray(n.body)) {
-      const staticStmts: string[] = []
-      for (const member of n.body as Array<Record<string, unknown>>) {
-        if (
-          member.type !== 'MethodDefinition' ||
-          member.kind !== 'method' ||
-          member.computed === true
-        ) {
-          continue
-        }
-        const key = member.key as { type?: string; name?: string; value?: unknown } | undefined
-        const keyName =
-          key?.type === 'Identifier'
-            ? key.name
-            : key?.type === 'Literal' && typeof key.value === 'string'
-              ? key.value
-              : undefined
-        if (keyName === undefined) continue
-        const val = member.value as Record<string, unknown> | undefined
-        if (!val) continue
-        const targetExpr = member.static === true ? 'this' : 'this.prototype'
-        const propAccess = `${targetExpr}[${JSON.stringify(keyName)}]`
-        const origMemberSrc = source.slice(member.start as number, member.end as number)
-        if (val.async === true && val.generator !== true) {
-          staticStmts.push(
-            `${propAccess} = __hafa_wrap__(${propAccess}, ${JSON.stringify(origMemberSrc)});`,
-          )
-        } else if (dirtyMethodNodes.has(val)) {
-          staticStmts.push(`__hafa_src__(${propAccess}, ${JSON.stringify(origMemberSrc)});`)
-        }
-      }
-      if (staticStmts.length > 0) {
-        edits.push({
-          start: (n.end as number) - 1,
-          end: (n.end as number) - 1,
-          text: ` static { ${staticStmts.join(' ')} } `,
-          order: 0,
-        })
-        markEnclosingDirty()
-      }
-    }
-
-    if (pushedEntry) {
-      enclosingStack.pop()
-      const origSrc = source.slice(n.start as number, n.end as number)
-
-      if (isMethodFn) {
-        if (pushedEntry.dirty && parent?.type === 'MethodDefinition') {
-          dirtyMethodNodes.add(n)
-        }
-        // Object literal sync method that became dirty: wrap via __hafa_obj__? Wait — handled below if needed.
-      } else if (isFnLike && n.async === true && n.generator !== true) {
-        if (n.type === 'FunctionDeclaration') {
-          const id = n.id as { name?: string } | undefined
-          if (
-            id?.name &&
-            parent &&
-            (parent.type === 'Program' ||
-              parent.type === 'BlockStatement' ||
-              parent.type === 'StaticBlock')
-          ) {
-            let map = scopeHoistedAsyncDecls.get(parent)
-            if (!map) {
-              map = new Map<string, string>()
-              scopeHoistedAsyncDecls.set(parent, map)
-            }
-            map.set(id.name, origSrc)
-            markEnclosingDirty()
-          }
-        } else if (n.type === 'ArrowFunctionExpression') {
-          const inferred = getInferredExpressionName(parent)
-          const nameArg = inferred ? `, ${JSON.stringify(inferred)}` : ''
-          edits.push({
-            start: n.start as number,
-            end: n.start as number,
-            text: '__hafa_wrap__((',
-            order: myDepth,
-          })
-          edits.push({
-            start: n.end as number,
-            end: n.end as number,
-            text: `), ${JSON.stringify(origSrc)}${nameArg})`,
-            order: -myDepth,
-          })
-          markEnclosingDirty()
-        } else if (n.type === 'FunctionExpression') {
-          const id = n.id as { name?: string } | null | undefined
-          const selfReferenced = Boolean(id?.name && nodeReferencesIdentifier(n.body, id.name))
-          const inferred = id?.name ? null : getInferredExpressionName(parent)
-          const nameArg = inferred ? `, ${JSON.stringify(inferred)}` : ''
-          if (!selfReferenced) {
-            edits.push({
-              start: n.start as number,
-              end: n.start as number,
-              text: '__hafa_wrap__((',
-              order: myDepth,
-            })
-            edits.push({
-              start: n.end as number,
-              end: n.end as number,
-              text: `), ${JSON.stringify(origSrc)}${nameArg})`,
-              order: -myDepth,
-            })
-            markEnclosingDirty()
-          } else if (pushedEntry.dirty) {
-            edits.push({
-              start: n.start as number,
-              end: n.start as number,
-              text: '__hafa_src__((',
-              order: myDepth,
-            })
-            edits.push({
-              start: n.end as number,
-              end: n.end as number,
-              text: `), ${JSON.stringify(origSrc)}${nameArg})`,
-              order: -myDepth,
-            })
-          }
-        }
-      } else if (pushedEntry.dirty) {
-        // Non-async function or class whose body received instrumentation: preserve exact `.toString()`.
-        if (n.type === 'FunctionDeclaration') {
-          const id = n.id as { name?: string } | undefined
-          if (
-            id?.name &&
-            parent &&
-            (parent.type === 'Program' ||
-              parent.type === 'BlockStatement' ||
-              parent.type === 'StaticBlock')
-          ) {
-            let map = scopeDirtyFnDecls.get(parent)
-            if (!map) {
-              map = new Map<string, string>()
-              scopeDirtyFnDecls.set(parent, map)
-            }
-            map.set(id.name, origSrc)
-          }
-        } else if (n.type === 'ClassDeclaration') {
-          const id = n.id as { name?: string } | undefined
-          if (id?.name) {
-            edits.push({
-              start: n.end as number,
-              end: n.end as number,
-              text: `;__hafa_src__(${id.name}, ${JSON.stringify(origSrc)});`,
-              order: 0,
-            })
-          }
-        } else if (
-          n.type === 'FunctionExpression' ||
-          n.type === 'ArrowFunctionExpression' ||
-          n.type === 'ClassExpression'
-        ) {
-          const id = (n.id as { name?: string } | null | undefined) ?? null
-          const inferred = id?.name ? null : getInferredExpressionName(parent)
-          const nameArg = inferred ? `, ${JSON.stringify(inferred)}` : ''
-          edits.push({
-            start: n.start as number,
-            end: n.start as number,
-            text: '__hafa_src__((',
-            order: myDepth,
-          })
-          edits.push({
-            start: n.end as number,
-            end: n.end as number,
-            text: `), ${JSON.stringify(origSrc)}${nameArg})`,
-            order: -myDepth,
-          })
-        }
-      }
-    }
-
-    // Emit any hoisted scope-start wrappers for this Program / BlockStatement / StaticBlock.
-    if (n.type === 'Program' || n.type === 'BlockStatement' || n.type === 'StaticBlock') {
-      const stmts: string[] = []
-      const asyncMap = scopeHoistedAsyncDecls.get(n)
-      if (asyncMap) {
-        for (const [fnName, origSrc] of asyncMap) {
-          stmts.push(`${fnName} = __hafa_wrap__(${fnName}, ${JSON.stringify(origSrc)});`)
-        }
-      }
-      const dirtyMap = scopeDirtyFnDecls.get(n)
-      if (dirtyMap) {
-        for (const [fnName, origSrc] of dirtyMap) {
-          if (asyncMap?.has(fnName)) continue
-          stmts.push(`__hafa_src__(${fnName}, ${JSON.stringify(origSrc)});`)
-        }
-      }
-      if (stmts.length > 0) {
-        const insertPos = getScopePrologueInsertPos(n, source)
-        edits.push({
-          start: insertPos,
-          end: insertPos,
-          text: `${stmts.join(' ')} `,
-          order: 0,
-        })
-      }
-    }
-
-    depth -= 1
-  }
-
-  const dirtyMethodNodes = new WeakSet<Record<string, unknown>>()
-  walk(ast, null)
-  if (edits.length === 0) return source
-
-  // Apply from end to start. At identical positions: higher `order` (deeper openings / outer closings)
-  // are applied first so outer prefixes wrap inner prefixes and inner suffixes precede outer suffixes.
-  edits.sort((a, b) => b.start - a.start || b.end - a.end || b.order - a.order)
-  let out = source
-  for (const edit of edits) {
-    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end)
-  }
-  return out
+  vm.setProp(consoleObj, 'log', logFn)
+  vm.setProp(consoleObj, 'info', infoFn)
+  vm.setProp(consoleObj, 'warn', warnFn)
+  vm.setProp(consoleObj, 'error', errorFn)
+  vm.setProp(vm.global, 'console', consoleObj)
+  vm.setProp(vm.global, 'print', printFn)
 }
 
 function drainBoundedPendingJobs(
@@ -1256,8 +611,7 @@ function drainBoundedPendingJobs(
 function installModuleCompiler(vm: QuickJSContext, handles: QuickJSHandle[]): void {
   const compiler = vm.newFunction('__hafa_compile_module__', (pathHandle, sourceHandle) => {
     const modPath = String(vm.dump(pathHandle))
-    const rawSource = String(vm.dump(sourceHandle))
-    const modSource = instrumentAsyncForRejectionTracking(rawSource)
+    const modSource = String(vm.dump(sourceHandle))
     // Keep `'use strict';` and the wrapper header on line 1 so line numbers inside `modSource`
     // match the learner's original file, and use internal parameter names (`__hafa_module__`)
     // so learner code can freely declare `const module = ...`.
@@ -1348,7 +702,20 @@ export async function runJavaScript(
     return
   }
 
-  if (abortedModules.has(qjs)) {
+  let activeQjs: QuickJSWASMModule | null
+  try {
+    activeQjs = await resolveActiveQuickJsModule(qjs)
+  } catch (error) {
+    postTerminal({
+      type: 'error',
+      id: req.id,
+      kind: 'internal',
+      message: error instanceof Error ? error.message : String(error),
+    })
+    return
+  }
+
+  if (!activeQjs) {
     postTerminal({
       type: 'error',
       id: req.id,
@@ -1433,7 +800,7 @@ export async function runJavaScript(
   const stagedPaths = staged.files.map((file) => file.path)
 
   try {
-    runtime = qjs.newRuntime({
+    runtime = activeQjs.newRuntime({
       interruptHandler: () => {
         if (output.limited) return true
         if (Date.now() > deadline) {
@@ -1447,7 +814,6 @@ export async function runJavaScript(
     })
     vm = runtime.newContext()
 
-    const tracker = installPromiseRejectionTracker(vm, handles)
     installConsoleGlobals(vm, handles, (stream, line) => {
       if (output.limited) return
       output.write(stream, line)
@@ -1460,12 +826,8 @@ export async function runJavaScript(
     let dumpedError: unknown = null
     let hasError = false
 
-    const codeToEval = bundled.moduleProgram
-      ? bundled.code
-      : instrumentAsyncForRejectionTracking(bundled.code)
     const evalFilename = bundled.moduleProgram ? INTERNAL_BUNDLE_FILENAME : bundled.entryPath
-
-    const evalResult = vm.evalCode(codeToEval, evalFilename)
+    const evalResult = vm.evalCode(bundled.code, evalFilename)
     if (evalResult.error) {
       hasError = true
       dumpedError = dumpQuickJsError(vm, runtime, evalResult.error)
@@ -1488,11 +850,15 @@ export async function runJavaScript(
       }
 
       if (!output.limited && !deadlineExceeded && !hasError) {
-        // Check if completion value itself is a rejected Promise (e.g. top-level async IIFE).
+        // Report an unhandled rejected Promise returned as the program's final expression value
+        // (e.g. rejected `main()`, top-level async IIFE, or promise chain as the last statement),
+        // skipping any promise that was already handled (verified via QuickJS's handled flag).
         const pState = vm.getPromiseState(completionHandle)
         if (pState.type === 'rejected') {
-          hasError = true
-          dumpedError = dumpQuickJsError(vm, runtime, pState.error)
+          if (isConfirmedUnhandledRejectedPromise(activeQjs, completionHandle)) {
+            hasError = true
+            dumpedError = dumpQuickJsError(vm, runtime, pState.error)
+          }
           pState.error.dispose()
         } else if (
           pState.type === 'fulfilled' &&
@@ -1500,14 +866,6 @@ export async function runJavaScript(
           pState.value !== completionHandle
         ) {
           pState.value.dispose()
-        }
-      }
-
-      if (!output.limited && !deadlineExceeded && !hasError) {
-        const unhandled = tracker.findUnhandledRejection(runtime)
-        if (unhandled.has) {
-          hasError = true
-          dumpedError = unhandled.error
         }
       }
     }
@@ -1535,7 +893,7 @@ export async function runJavaScript(
       }
     }
   } catch (error) {
-    evictQuickJsModule(qjs)
+    evictQuickJsModule(activeQjs)
     if (output.limited) {
       outcome = 'output_limit'
     } else if (deadlineExceeded) {
@@ -1551,7 +909,7 @@ export async function runJavaScript(
       internalError = error instanceof Error ? error.message : String(error)
     }
   } finally {
-    disposeQuickJsSafely(qjs, handles, vm, runtime)
+    disposeQuickJsSafely(activeQjs, handles, vm, runtime)
     output.flush()
   }
 
@@ -1607,7 +965,9 @@ export async function runJavaScriptHarness<V>(
   if (req.stdin !== undefined) {
     throw new RunnerValidationError(JS_CHECK_STDIN_REFUSAL)
   }
-  if (abortedModules.has(qjs)) {
+
+  const activeQjs = await resolveActiveQuickJsModule(qjs)
+  if (!activeQjs) {
     throw new Error('JavaScript runtime aborted in a previous run and must be reloaded.')
   }
 
@@ -1658,7 +1018,7 @@ export async function runJavaScriptHarness<V>(
   let exportsHandle: QuickJSHandle | null = null
 
   try {
-    runtime = qjs.newRuntime({
+    runtime = activeQjs.newRuntime({
       interruptHandler: () => {
         if (capturingOutput && outputLimited) return true
         if (Date.now() > deadline) {
@@ -1672,7 +1032,6 @@ export async function runJavaScriptHarness<V>(
     })
     vm = runtime.newContext()
 
-    const tracker = installPromiseRejectionTracker(vm, handles)
     installConsoleGlobals(vm, handles, (stream, line) => {
       appendOutput(stream, line)
     })
@@ -1703,18 +1062,15 @@ export async function runJavaScriptHarness<V>(
         remaining -= clipped.length
       }
     } else {
-      const codeToEval = bundled.moduleProgram
-        ? bundled.code
-        : instrumentAsyncForRejectionTracking(bundled.code)
       const evalFilename = bundled.moduleProgram ? INTERNAL_BUNDLE_FILENAME : bundled.entryPath
 
       let hostStackOverflow = false
       let result: ReturnType<QuickJSContext['evalCode']> | null = null
       try {
-        result = vm.evalCode(codeToEval, evalFilename)
+        result = vm.evalCode(bundled.code, evalFilename)
       } catch (evalError) {
         if (isHostStackOverflowError(evalError)) {
-          evictQuickJsModule(qjs)
+          evictQuickJsModule(activeQjs)
           hostStackOverflow = true
           outcome = 'program_error'
           studentError = STACK_OVERFLOW_ERROR_MESSAGE
@@ -1762,7 +1118,7 @@ export async function runJavaScriptHarness<V>(
             })
           } catch (drainError) {
             if (isHostStackOverflowError(drainError)) {
-              evictQuickJsModule(qjs)
+              evictQuickJsModule(activeQjs)
               hostStackOverflow = true
               outcome = 'program_error'
               studentError = STACK_OVERFLOW_ERROR_MESSAGE
@@ -1795,24 +1151,18 @@ export async function runJavaScriptHarness<V>(
             } else if (outcome === 'ok') {
               const pState = vm.getPromiseState(completionHandle)
               if (pState.type === 'rejected') {
-                const dumped = dumpQuickJsError(vm, runtime, pState.error)
+                if (isConfirmedUnhandledRejectedPromise(activeQjs, completionHandle)) {
+                  outcome = 'program_error'
+                  const dumped = dumpQuickJsError(vm, runtime, pState.error)
+                  studentError = formatQuickJsError(dumped).message
+                }
                 pState.error.dispose()
-                outcome = 'program_error'
-                studentError = formatQuickJsError(dumped).message
               } else if (
                 pState.type === 'fulfilled' &&
                 !pState.notAPromise &&
                 pState.value !== completionHandle
               ) {
                 pState.value.dispose()
-              }
-            }
-
-            if (outcome === 'ok') {
-              const unhandled = tracker.findUnhandledRejection(runtime)
-              if (unhandled.has) {
-                outcome = 'program_error'
-                studentError = formatQuickJsError(unhandled.error).message
               }
             }
           }
@@ -1823,11 +1173,8 @@ export async function runJavaScriptHarness<V>(
     const stdout = stdoutChunks.join('')
     const stderr = stderrChunks.join('')
 
-    // Stop capturing output and clear student rejection state during decode.
+    // Stop capturing output during decode.
     capturingOutput = false
-    if (!abortedModules.has(qjs)) {
-      tracker.clearUnhandled()
-    }
 
     const activeRuntime = runtime
     const activeVm = vm
@@ -1852,24 +1199,81 @@ export async function runJavaScriptHarness<V>(
       return {}
     }
 
-    // Call decode BEFORE disposing the context.
-    const verdict = h.decode(vm, {
-      outcome,
-      exports: exportsHandle,
-      analysis,
-      stdout,
-      stderr,
-      studentError,
-      source: entryFile.content,
-      drainMicrotasks,
-      resetDeadline,
-    })
+    // Call decode BEFORE disposing the context. If the check itself triggers a host
+    // stack overflow (e.g. via a learner's runaway getter), convert it cleanly into a
+    // learner `program_error` on a fresh context instead of throwing out of the harness.
+    let verdict: V
+    try {
+      verdict = h.decode(vm, {
+        outcome,
+        exports: exportsHandle,
+        analysis,
+        stdout,
+        stderr,
+        studentError,
+        source: entryFile.content,
+        drainMicrotasks,
+        resetDeadline,
+      })
+    } catch (decodeError) {
+      if (!isHostStackOverflowError(decodeError)) {
+        throw decodeError
+      }
+      evictQuickJsModule(activeQjs)
+      const clipped = `${STACK_OVERFLOW_ERROR_MESSAGE}\n`.slice(0, remaining)
+      if (clipped) {
+        stderrChunks.push(clipped)
+        remaining -= clipped.length
+      }
+      const finalStderr = stderrChunks.join('')
+      const recoveredQjs = await resolveActiveQuickJsModule(qjs)
+      if (!recoveredQjs) {
+        verdict = h.decode(vm, {
+          outcome: 'program_error',
+          exports: null,
+          analysis,
+          stdout,
+          stderr: finalStderr,
+          studentError: STACK_OVERFLOW_ERROR_MESSAGE,
+          source: entryFile.content,
+          drainMicrotasks: () => ({}),
+          resetDeadline,
+        })
+        return { verdict, stdout, stderr: finalStderr }
+      }
+      let recoveryRuntime: QuickJSRuntime | null = null
+      let recoveryVm: QuickJSContext | null = null
+      const recoveryHandles: QuickJSHandle[] = []
+      try {
+        recoveryRuntime = recoveredQjs.newRuntime({
+          memoryLimitBytes: MEMORY_LIMIT_BYTES,
+          maxStackSizeBytes: MAX_STACK_SIZE_BYTES,
+        })
+        recoveryVm = recoveryRuntime.newContext()
+        installConsoleGlobals(recoveryVm, recoveryHandles, () => {})
+        h.prepare(recoveryVm)
+        verdict = h.decode(recoveryVm, {
+          outcome: 'program_error',
+          exports: null,
+          analysis,
+          stdout,
+          stderr: finalStderr,
+          studentError: STACK_OVERFLOW_ERROR_MESSAGE,
+          source: entryFile.content,
+          drainMicrotasks: () => ({}),
+          resetDeadline,
+        })
+      } finally {
+        disposeQuickJsSafely(recoveredQjs, recoveryHandles, recoveryVm, recoveryRuntime)
+      }
+      return { verdict, stdout, stderr: finalStderr }
+    }
 
     return { verdict, stdout, stderr }
   } catch (error) {
-    evictQuickJsModule(qjs)
+    evictQuickJsModule(activeQjs)
     throw error
   } finally {
-    disposeQuickJsSafely(qjs, handles, vm, runtime)
+    disposeQuickJsSafely(activeQjs, handles, vm, runtime)
   }
 }

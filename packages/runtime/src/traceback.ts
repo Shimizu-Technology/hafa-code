@@ -7,9 +7,14 @@ const PYTHON_FRAME_LINE = /^(\s*)File "([^"]+)", line (\d+)(.*)$/
 const RUBY_EMBEDDED_SYNTAX_LINE = /:in\s+[`'][^`']*[`']:\s+([^\s:][^:\n]*):(\d+)(?::|$)/
 const RUBY_FRAME_LINE =
   /^\s*(?:from\s+|[A-Za-z_][\w:]*:\s+)?([^\s:][^:\n]*):(\d+)(?::|$)/
-const JS_PAREN_FRAME_LINE = /^\s*at\s+(?:.*?\s+)?\(([^:\n]+?):(\d+)(?::\d+)?\)\s*$/
-const JS_BARE_FRAME_LINE = /^\s*at\s+([^\s()\n]+?):(\d+)(?::\d+)?\s*$/
-const JS_SYNTAX_LINE = /\(([^:\n]+?):(\d+)(?::\d+)?\)\s*$/
+// Match `:line:col` before `:line` from the right so filenames containing parentheses
+// (`my(main).js`) or colons (`lesson:one.js`) parse cleanly.
+const JS_PAREN_FRAME_COL = /^\s*at\s+(?:.*?\s+)?\((.+):(\d+):\d+\)\s*$/
+const JS_PAREN_FRAME_LINE = /^\s*at\s+(?:.*?\s+)?\((.+):(\d+)\)\s*$/
+const JS_BARE_FRAME_COL = /^\s*at\s+([^\s()\n]+):(\d+):\d+\s*$/
+const JS_BARE_FRAME_LINE = /^\s*at\s+([^\s()\n]+):(\d+)\s*$/
+const JS_SYNTAX_COL = /\((.+):(\d+):\d+\)\s*$/
+const JS_SYNTAX_LINE = /\((.+):(\d+)\)\s*$/
 
 export interface CleanedTraceback {
   text: string
@@ -162,8 +167,11 @@ export function locateError(
 
   for (const line of lines) {
     const match =
+      JS_PAREN_FRAME_COL.exec(line) ??
       JS_PAREN_FRAME_LINE.exec(line) ??
+      JS_BARE_FRAME_COL.exec(line) ??
       JS_BARE_FRAME_LINE.exec(line) ??
+      JS_SYNTAX_COL.exec(line) ??
       JS_SYNTAX_LINE.exec(line)
     if (!match) continue
     const path = normalizeCandidatePath(match[1], 'javascript')

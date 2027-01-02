@@ -1377,40 +1377,6 @@ function collectModuleBodyRewriteEdits(
   }
 }
 
-function formatImportDeclaration(
-  stmt: ImportDeclaration,
-  filePath: string,
-  modulePaths: ReadonlySet<string>,
-  counter: { next: number },
-  importedBindings: Map<string, LiveImportBinding>,
-): string {
-  const specifier = String(stmt.source.value ?? '')
-  const resolved = resolveModuleSpecifier(filePath, specifier, modulePaths)
-  const reqCall = `__hafa_require__(${JSON.stringify(resolved)})`
-
-  if (stmt.specifiers.length === 0) {
-    return `${reqCall};`
-  }
-
-  const tempVar = `__hafa_imp_${counter.next++}__`
-  const parts = [`const ${tempVar} = ${reqCall};`]
-
-  for (const spec of stmt.specifiers) {
-    if (spec.type === 'ImportNamespaceSpecifier') {
-      parts.push(`const ${spec.local.name} = ${tempVar};`)
-    } else if (spec.type === 'ImportDefaultSpecifier') {
-      importedBindings.set(spec.local.name, { tempVar, prop: 'default' })
-    } else if (spec.type === 'ImportSpecifier') {
-      importedBindings.set(spec.local.name, {
-        tempVar,
-        prop: getExportKeyName(spec.imported),
-      })
-    }
-  }
-
-  return parts.join(' ')
-}
-
 function formatLiveExportLine(exportedName: string, localExpr: string): string {
   return `Object.defineProperty(__hafa_exports__, ${JSON.stringify(exportedName)}, { enumerable: true, configurable: true, get: function() { return ${localExpr}; } });`
 }
@@ -1441,22 +1407,50 @@ function transformModuleSource(
   const counter = { next: 0 }
   const importedBindings = new Map<string, LiveImportBinding>()
 
-  // First pass: register all static imports and hoist their initialization to line 1.
+  // First pass: register all static import binding names (so local `export { imported }`
+  // specifiers anywhere in the module resolve cleanly), without emitting requires yet.
+  const importTempVars = new Map<ImportDeclaration, string>()
   for (const stmt of ast.body) {
     if (stmt.type === 'ImportDeclaration') {
-      hoistedDependencyInits.push(
-        formatImportDeclaration(stmt, filePath, modulePaths, counter, importedBindings),
-      )
+      const tempVar = `__hafa_imp_${counter.next++}__`
+      importTempVars.set(stmt, tempVar)
+      for (const spec of stmt.specifiers) {
+        if (spec.type === 'ImportDefaultSpecifier') {
+          importedBindings.set(spec.local.name, { tempVar, prop: 'default' })
+        } else if (spec.type === 'ImportSpecifier') {
+          importedBindings.set(spec.local.name, {
+            tempVar,
+            prop: getExportKeyName(spec.imported),
+          })
+        }
+      }
+    }
+  }
+
+  // Second pass (single source-order pass): queue imports, `export ... from`, and
+  // `export * from` dependency initializations in exact source order.
+  for (const stmt of ast.body) {
+    if (stmt.type === 'ImportDeclaration') {
+      const specifier = String(stmt.source.value ?? '')
+      const resolved = resolveModuleSpecifier(filePath, specifier, modulePaths)
+      const reqCall = `__hafa_require__(${JSON.stringify(resolved)})`
+      if (stmt.specifiers.length === 0) {
+        hoistedDependencyInits.push(`${reqCall};`)
+      } else {
+        const tempVar = importTempVars.get(stmt)!
+        const parts = [`const ${tempVar} = ${reqCall};`]
+        for (const spec of stmt.specifiers) {
+          if (spec.type === 'ImportNamespaceSpecifier') {
+            parts.push(`const ${spec.local.name} = ${tempVar};`)
+          }
+        }
+        hoistedDependencyInits.push(parts.join(' '))
+      }
       edits.push({
         start: stmt.start,
         end: stmt.end,
         replacement: ';',
       })
-    }
-  }
-
-  for (const stmt of ast.body) {
-    if (stmt.type === 'ImportDeclaration') {
       continue
     }
 

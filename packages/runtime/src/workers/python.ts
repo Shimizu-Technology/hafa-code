@@ -23,7 +23,6 @@ import {
 import {
   createStdinBridge,
   RunStoppedError,
-  splitAuthoredInputLines,
   type StdinBridge,
 } from '../stdin.js'
 import { cleanPythonTraceback, locateError, PYTHON_PROJECT_ROOT } from '../traceback.js'
@@ -96,46 +95,104 @@ function hasPyodideFatalFlag(error: unknown): boolean {
   )
 }
 
+const ESCAPED_REJECTION_SETTLE_MS = 250
+
+function isInterpreterHealthy(py: PyodideInterface): boolean {
+  try {
+    return py.runPython('type(1) is int') === true
+  } catch {
+    return false
+  }
+}
+
+function classifyEscapedRejection(py: PyodideInterface, reason: unknown): unknown {
+  if (hasPyodideFatalFlag(reason)) {
+    return new FatalPythonInterpreterError(
+      formatUnknownError(reason) || 'Fatal Python interpreter error.',
+    )
+  }
+  const msg = formatUnknownError(reason)
+  if (
+    isPythonException(reason) &&
+    !msg.includes('Error in sys.excepthook') &&
+    isInterpreterHealthy(py)
+  ) {
+    // Normal PythonError (for example `sys.exit()` inside `asyncio.run()` or a task) escaped
+    // Pyodide's webloop while the interpreter stayed intact: report as program_error and keep it.
+    return reason
+  }
+  return new FatalPythonInterpreterError(msg || 'Fatal Python interpreter error.')
+}
+
 /**
  * Races an async Pyodide call against fatal interpreter rejections/errors that
- * escape Emscripten/webloop as unhandled rejections (for example `builtins.__dict__.clear()`
- * or deeply nested `repr()` exhausting the WASM C stack), leaving `runPythonAsync`
- * pending indefinitely.
+ * escape Emscripten/webloop as unhandled rejections.
+ * - Rejections carrying `pyodide_fatal_error: true` (for example deeply nested `repr()`
+ *   exhausting the WASM C stack) fail immediately as fatal interpreter crashes.
+ * - Other escaped rejections give `runPythonAsync` a short window to settle normally
+ *   (so `sys.exit()` inside `asyncio.run()` or a task is reported as `program_error`
+ *   while keeping the interpreter intact, whereas `builtins.__dict__.clear()` is
+ *   detected as fatal and evicts the interpreter).
  */
-async function raceWithFatalPythonRejection<T>(work: Promise<T>): Promise<T> {
+async function raceWithFatalPythonRejection<T>(
+  py: PyodideInterface,
+  work: Promise<T>,
+): Promise<T> {
   return await new Promise<T>((resolve, reject) => {
     let settled = false
+    let settleTimer: ReturnType<typeof setTimeout> | null = null
+    let hasPendingEscaped = false
+    let pendingEscapedReason: unknown = null
+
+    const clearTimer = () => {
+      if (settleTimer !== null) {
+        clearTimeout(settleTimer)
+        settleTimer = null
+      }
+    }
     const finishResolve = (value: T) => {
       if (settled) return
       settled = true
+      clearTimer()
       cleanup()
       resolve(value)
     }
     const finishReject = (error: unknown) => {
       if (settled) return
       settled = true
+      clearTimer()
       cleanup()
       reject(error)
+    }
+
+    const handleEscaped = (reason: unknown) => {
+      if (settled) return
+      if (hasPyodideFatalFlag(reason)) {
+        finishReject(
+          new FatalPythonInterpreterError(
+            formatUnknownError(reason) || 'Fatal Python interpreter error.',
+          ),
+        )
+        return
+      }
+      if (!hasPendingEscaped) {
+        hasPendingEscaped = true
+        pendingEscapedReason = reason
+        settleTimer = setTimeout(() => {
+          finishReject(classifyEscapedRejection(py, pendingEscapedReason))
+        }, ESCAPED_REJECTION_SETTLE_MS)
+      }
     }
 
     const onBrowserRejection = (event: Event) => {
       const rejEvent = event as PromiseRejectionEvent
       rejEvent.preventDefault?.()
-      finishReject(
-        new FatalPythonInterpreterError(
-          formatUnknownError(rejEvent.reason) || 'Fatal Python interpreter error.',
-        ),
-      )
+      handleEscaped(rejEvent.reason)
     }
     const onBrowserError = (event: Event) => {
       const errEvent = event as ErrorEvent
       errEvent.preventDefault?.()
-      const detail = errEvent.error ?? errEvent.message
-      finishReject(
-        new FatalPythonInterpreterError(
-          formatUnknownError(detail) || 'Fatal Python interpreter error.',
-        ),
-      )
+      handleEscaped(errEvent.error ?? errEvent.message)
     }
 
     const maybeProcess = (
@@ -147,11 +204,7 @@ async function raceWithFatalPythonRejection<T>(work: Promise<T>): Promise<T> {
       }
     ).process
     const onNodeRejection = (reason: unknown) => {
-      finishReject(
-        new FatalPythonInterpreterError(
-          formatUnknownError(reason) || 'Fatal Python interpreter error.',
-        ),
-      )
+      handleEscaped(reason)
     }
 
     const hasEventTarget = typeof globalThis.addEventListener === 'function'
@@ -173,7 +226,18 @@ async function raceWithFatalPythonRejection<T>(work: Promise<T>): Promise<T> {
       }
     }
 
-    work.then(finishResolve, finishReject)
+    work.then(
+      (value) => {
+        if (hasPendingEscaped) {
+          finishReject(classifyEscapedRejection(py, pendingEscapedReason))
+          return
+        }
+        finishResolve(value)
+      },
+      (error) => {
+        finishReject(error)
+      },
+    )
   })
 }
 
@@ -681,13 +745,13 @@ def _hafa_make_run_snapshot():
     import builtins, linecache, sys
     ns = vars(builtins)
     saved_builtins = ns.copy()
-    saved_streams = (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__)
+    saved_streams = (sys.stdin, sys.__stdin__, sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__)
     saved_modules = sys.modules.copy()
     saved_path = sys.path.copy()
     def _restore():
         ns.clear()
         ns.update(saved_builtins)
-        sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__ = saved_streams
+        sys.stdin, sys.__stdin__, sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__ = saved_streams
         sys.path[:] = saved_path
         sys.modules.clear()
         sys.modules.update(saved_modules)
@@ -709,26 +773,29 @@ sys.stderr = sys.__stderr__ = open(2, "w", encoding="utf-8", buffering=1, closef
     py.setStdin({ stdin: () => null })
 
     if (req.mode === 'oneshot') {
-      const authoredLines = splitAuthoredInputLines(req.stdin)
-      pyAuthoredLines = py.toPy(authoredLines)
+      const normalizedAuthoredStdin = (req.stdin ?? '').replace(/\r\n/g, '\n')
       makeInputHelper = py.runPython(`
 class _HafaNeedsInput(BaseException):
     pass
 
-def _hafa_make_oneshot_input(lines):
-    import sys
-    queue = list(lines)
+def _hafa_make_oneshot_input(raw_stdin):
+    import io, sys
+    stream = io.StringIO(raw_stdin)
+    sys.stdin = sys.__stdin__ = stream
     def _input(prompt=""):
         if prompt:
             sys.stdout.write(str(prompt))
             sys.stdout.flush()
-        if not queue:
+        line = sys.stdin.readline()
+        if line == "":
             raise _HafaNeedsInput("Needs input")
-        return str(queue.pop(0))
+        if line.endswith("\\n"):
+            return line[:-1]
+        return line
     return _input
 _hafa_make_oneshot_input
 `)
-      boundInput = (makeInputHelper as (lines: unknown) => unknown)(pyAuthoredLines)
+      boundInput = (makeInputHelper as (raw: string) => unknown)(normalizedAuthoredStdin)
     } else {
       inputBridge = createStdinBridge((prompt) => {
         if (terminalPosted || output.limited) {
@@ -798,6 +865,7 @@ del __hafa_bound_input__
 
     studentExecutionStarted = true
     const runResult = await raceWithFatalPythonRejection(
+      py,
       py.runPythonAsync(`
 import runpy
 try:
@@ -814,6 +882,10 @@ except SystemExit as _hafa_se:
 
     if (output.limited) {
       outcome = 'output_limit'
+      exitCode = 1
+    } else if (inputBridge?.isAborted()) {
+      // Stop was requested while running; preserve 'stopped' even if learner code caught the error.
+      outcome = 'stopped'
       exitCode = 1
     }
   } catch (error) {
@@ -1101,6 +1173,7 @@ _hafa_load_harness
 
     // 4. run_student(scope, source, path)
     let studentError: string | null = null
+    let pendingDiag: string | null = null
     try {
       ;(runStudentFn as (scope: unknown, source: string, path: string) => void)(
         scopeProxy,
@@ -1124,16 +1197,12 @@ _hafa_load_harness
         outcome = 'program_error'
         const cleaned = cleanPythonTraceback(message)
         studentError = message.trimEnd().split('\n').at(-1) || 'Python error'
-        const diag = cleaned.hiddenFrames > 0 ? cleaned.text : studentError
-        if (remaining > 0) {
-          const clipped = diag.slice(0, remaining)
-          stderr += clipped
-          remaining -= clipped.length
-        }
+        pendingDiag = cleaned.hiddenFrames > 0 ? cleaned.text : studentError
       }
     }
 
-    // Flush student streams before checks run.
+    // Flush learner streams BEFORE allocating diagnostic stderr budget so buffered stdout
+    // (for example `print("A" * 90, end="")` before an error) is never crowded out.
     try {
       ;(flushFn as () => void)()
     } catch {
@@ -1142,6 +1211,10 @@ _hafa_load_harness
 
     if (limited) {
       outcome = 'output_limit'
+    } else if (pendingDiag && remaining > 0) {
+      const clipped = pendingDiag.slice(0, remaining)
+      stderr += clipped
+      remaining -= clipped.length
     }
 
     // 5. run_checks(scope, output, source, error, check_code, reads_error) after flush()

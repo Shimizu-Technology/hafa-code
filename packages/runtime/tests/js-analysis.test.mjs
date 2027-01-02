@@ -479,4 +479,34 @@ describe('file-staging: analyzeJavaScriptProject and bundleJavaScriptProject (ac
       assert.deepEqual(errs, ['init-boom', 'init-boom'])
     })
   })
+
+  it('evaluates re-exports and imports in exact source order (CR 5123136018)', () => {
+    const files = [
+      {
+        path: 'main.js',
+        content: [
+          "export { x } from './a.js'",
+          "import './b.js'",
+          "export * from './c.js'",
+          "import './d.js'",
+        ].join('\n'),
+      },
+      { path: 'a.js', content: 'globalThis.__hafaOrder.push("a"); export const x = 1' },
+      { path: 'b.js', content: 'globalThis.__hafaOrder.push("b")' },
+      { path: 'c.js', content: 'globalThis.__hafaOrder.push("c"); export const y = 2' },
+      { path: 'd.js', content: 'globalThis.__hafaOrder.push("d")' },
+    ]
+    globalThis.__hafaOrder = []
+    try {
+      const analysis = analyzeJavaScriptProject(files, 'main.js')
+      assert.equal(analysis.syntaxError, undefined)
+      const bundled = bundleJavaScriptProject(files, 'main.js', analysis)
+      const out = new Function(`return ${bundled.code}`)()
+      assert.equal(out.x, 1)
+      assert.equal(out.y, 2)
+      assert.deepEqual(globalThis.__hafaOrder, ['a', 'b', 'c', 'd'])
+    } finally {
+      delete globalThis.__hafaOrder
+    }
+  })
 })

@@ -193,11 +193,17 @@ class BoundedStdoutFile extends OpenFile {
     if (this.budget.limited) return
     const tail = this.decoder.decode()
     if (!tail) return
-    const allowed = tail.slice(0, Math.max(0, this.budget.remaining))
-    if (allowed) {
-      super.fd_write(utf8Encoder.encode(allowed))
-      this.budget.remaining -= allowed.length
+    if (tail.length > this.budget.remaining) {
+      const allowed = tail.slice(0, Math.max(0, this.budget.remaining))
+      if (allowed) {
+        super.fd_write(utf8Encoder.encode(allowed))
+      }
+      this.budget.remaining = 0
+      this.budget.limited = true
+      return
     }
+    super.fd_write(utf8Encoder.encode(tail))
+    this.budget.remaining -= tail.length
   }
 }
 
@@ -281,9 +287,9 @@ function buildRubyRequireRelativeBody(
     ${loadedExpr}[candidate] = true
     begin
       Binding.instance_method(:eval).bind_call(TOPLEVEL_BINDING, source, candidate, 1)
-    rescue Exception
+    rescue Exception => __hafa_err
       ${loadedExpr}.delete(candidate)
-      raise
+      ::Kernel.instance_method(:raise).bind_call(nil, __hafa_err)
     end
     true
   `
@@ -519,12 +525,68 @@ export async function runRubyInteractive(
         Dir.chdir('/csg/project') rescue nil
         $hafa_code_files = { ${rubyHash} }
         $hafa_code_loaded = {}
+        $hafa_interactive_buf = +""
         ${RUBY_REQUIRE_RELATIVE_RESOLVER}
 
+        $hafa_interactive_gets = ->(*args, chomp: false) {
+          STDOUT.flush
+          sep = $/
+          limit = nil
+          if args.length == 1
+            if args[0].is_a?(Integer)
+              limit = args[0]
+            else
+              sep = args[0]
+            end
+          elsif args.length >= 2
+            sep = args[0]
+            limit = args[1]
+          end
+
+          if limit == 0
+            return ""
+          end
+
+          if sep.nil?
+            if $hafa_interactive_buf.empty?
+              $hafa_interactive_buf << JS.global.__hafa_gets.await.to_s
+            end
+            if limit
+              out = $hafa_interactive_buf.slice!(0, limit)
+            else
+              out = $hafa_interactive_buf.dup
+              $hafa_interactive_buf.clear
+            end
+            return chomp ? out.chomp : out
+          end
+
+          effective_sep = sep == "" ? "\\n\\n" : sep.to_s
+          loop do
+            idx = $hafa_interactive_buf.index(effective_sep)
+            if idx
+              end_pos = idx + effective_sep.length
+              if limit && limit < end_pos
+                out = $hafa_interactive_buf.slice!(0, limit)
+              else
+                out = $hafa_interactive_buf.slice!(0, end_pos)
+              end
+              return chomp ? out.chomp(effective_sep) : out
+            end
+            if limit && $hafa_interactive_buf.length >= limit
+              out = $hafa_interactive_buf.slice!(0, limit)
+              return chomp ? out.chomp(effective_sep) : out
+            end
+            $hafa_interactive_buf << JS.global.__hafa_gets.await.to_s
+          end
+        }
+
         module Kernel
-          def gets(*)
-            STDOUT.flush
-            JS.global.__hafa_gets.await.to_s
+          def gets(*args, **kwargs)
+            $hafa_interactive_gets.call(*args, **kwargs)
+          end
+
+          def readline(*args, **kwargs)
+            $hafa_interactive_gets.call(*args, **kwargs)
           end
 
           def require_relative(rel_path)
@@ -533,9 +595,12 @@ export async function runRubyInteractive(
         end
 
         class << STDIN
-          def gets(*)
-            STDOUT.flush
-            JS.global.__hafa_gets.await.to_s
+          def gets(*args, **kwargs)
+            $hafa_interactive_gets.call(*args, **kwargs)
+          end
+
+          def readline(*args, **kwargs)
+            $hafa_interactive_gets.call(*args, **kwargs)
           end
         end
 
@@ -551,7 +616,11 @@ export async function runRubyInteractive(
         hafa_exit_status
       `)
       const numericStatus = Number(evalStatus?.toJS?.() ?? 0)
-      if (!output.limited && Number.isInteger(numericStatus) && numericStatus !== 0) {
+      if (inputBridge.isAborted()) {
+        // Stop was requested while running; preserve 'stopped' even if learner code rescued the error.
+        outcome = 'stopped'
+        exitCode = 1
+      } else if (!output.limited && Number.isInteger(numericStatus) && numericStatus !== 0) {
         outcome = 'program_error'
         exitCode = numericStatus
         traceback = `SystemExit: Program exited with status ${numericStatus}`
@@ -774,6 +843,7 @@ export async function runRubyOneShot(
     try {
       vm.eval(`
         require 'json'
+        require 'stringio'
         STDOUT.sync = true
         STDERR.sync = true
         Dir.chdir('/csg/project') rescue nil
@@ -781,78 +851,50 @@ export async function runRubyOneShot(
         hafa_entry = File.read('/csg/entry.txt', encoding: 'UTF-8')
         hafa_loaded = {}
         authored_text = File.read('/csg/authored_stdin.txt', encoding: 'UTF-8')
-        authored_pos = 0
+        authored_io = StringIO.new(authored_text)
         needs_input_err = Class.new(Exception)
         ${RUBY_REQUIRE_RELATIVE_RESOLVER}
         resolve_rel = $hafa_code_resolve_path
         $hafa_code_resolve_path = nil
 
-        read_authored_line = -> {
+        read_authored_line = ->(*args, **kwargs) {
           STDOUT.flush rescue nil
-          if authored_pos >= authored_text.length
-            Kernel.instance_method(:raise).bind_call(nil, needs_input_err, 'Needs input')
+          if authored_io.eof?
+            ::Kernel.instance_method(:raise).bind_call(nil, needs_input_err, 'Needs input')
           end
-          nl = authored_text.index("\\n", authored_pos)
-          if nl
-            line = authored_text[authored_pos..nl]
-            authored_pos = nl + 1
-            line
-          else
-            line = authored_text[authored_pos..]
-            authored_pos = authored_text.length
-            "#{line}\\n"
-          end
+          authored_io.gets(*args, **kwargs)
         }
 
-        read_authored_all = ->(length = nil, outbuf = nil) {
+        read_authored_all = ->(*args) {
           STDOUT.flush rescue nil
-          remaining = authored_pos < authored_text.length ? authored_text[authored_pos..] : ""
-          if length.nil?
-            authored_pos = authored_text.length
-            if outbuf
-              outbuf.replace(remaining)
-              outbuf
-            else
-              remaining
-            end
-          else
-            n = length.to_i
-            if n == 0
-              outbuf ? outbuf.replace("") : ""
-            elsif remaining.empty?
-              nil
-            else
-              chunk = remaining[0, n]
-              authored_pos += chunk.length
-              outbuf ? outbuf.replace(chunk) : chunk
-            end
-          end
+          authored_io.read(*args)
         }
 
-        read_authored_lines = -> {
+        read_authored_lines = ->(*args, **kwargs) {
           STDOUT.flush rescue nil
-          remaining = authored_pos < authored_text.length ? authored_text[authored_pos..] : ""
-          authored_pos = authored_text.length
-          remaining.lines
+          authored_io.readlines(*args, **kwargs)
+        }
+
+        each_authored_line = ->(*args, **kwargs, &block) {
+          STDOUT.flush rescue nil
+          return authored_io.enum_for(:each_line, *args, **kwargs) unless block
+          authored_io.each_line(*args, **kwargs, &block)
         }
 
         Kernel.module_eval do
-          define_method(:gets) { |*| read_authored_line.call }
-          define_method(:readline) { |*| read_authored_line.call }
-          define_method(:readlines) { |*| read_authored_lines.call }
+          define_method(:gets) { |*args, **kwargs| read_authored_line.call(*args, **kwargs) }
+          define_method(:readline) { |*args, **kwargs| read_authored_line.call(*args, **kwargs) }
+          define_method(:readlines) { |*args, **kwargs| read_authored_lines.call(*args, **kwargs) }
           define_method(:require_relative) do |rel_path|
             ${buildRubyRequireRelativeBody('hafa_files', 'hafa_loaded', 'resolve_rel')}
           end
           module_function :gets, :readline, :readlines, :require_relative
         end
-        STDIN.singleton_class.define_method(:gets) { |*| read_authored_line.call }
-        STDIN.singleton_class.define_method(:readline) { |*| read_authored_line.call }
-        STDIN.singleton_class.define_method(:read) { |length = nil, outbuf = nil| read_authored_all.call(length, outbuf) }
-        STDIN.singleton_class.define_method(:readlines) { |*| read_authored_lines.call }
-        STDIN.singleton_class.define_method(:each_line) do |*, &block|
-          lines = read_authored_lines.call
-          block ? lines.each(&block) : lines.each
-        end
+        STDIN.singleton_class.define_method(:gets) { |*args, **kwargs| read_authored_line.call(*args, **kwargs) }
+        STDIN.singleton_class.define_method(:readline) { |*args, **kwargs| read_authored_line.call(*args, **kwargs) }
+        STDIN.singleton_class.define_method(:read) { |*args| read_authored_all.call(*args) }
+        STDIN.singleton_class.define_method(:readlines) { |*args, **kwargs| read_authored_lines.call(*args, **kwargs) }
+        STDIN.singleton_class.define_method(:each_line) { |*args, **kwargs, &block| each_authored_line.call(*args, **kwargs, &block) }
 
         begin
           TOPLEVEL_BINDING.eval(hafa_files.fetch(hafa_entry), hafa_entry, 1)
@@ -1025,17 +1067,11 @@ export async function runRubyHarness(
 
   const stderrDecoder = new TextDecoder()
   const stderrChunks: string[] = []
-  const stderrFd = new BoundedConsoleFd((bytes: Uint8Array) => {
-    const text = stderrDecoder.decode(bytes, { stream: true })
+  let pendingProtocolLine = ''
+
+  const consumeLearnerStderr = (text: string): boolean => {
     if (!text) return true
-    // Always preserve harness protocol lines carrying the 64-hex verdict nonce.
-    if (text.includes(h.nonce)) {
-      stderrChunks.push(text)
-      return true
-    }
-    if (budget.limited) {
-      return false
-    }
+    if (budget.limited) return false
     if (text.length > budget.remaining) {
       const allowed = text.slice(0, Math.max(0, budget.remaining))
       if (allowed) stderrChunks.push(allowed)
@@ -1046,6 +1082,54 @@ export async function runRubyHarness(
     budget.remaining -= text.length
     stderrChunks.push(text)
     return true
+  }
+
+  // Line-aware protocol buffering on fd 2 so a nonce-prefixed verdict split across multiple
+  // `syswrite` calls is always preserved even after learner output has filled `outputChars`,
+  // while non-protocol learner stderr (including newline-free loops) still stops immediately.
+  const isPotentialProtocolPrefix = (line: string): boolean =>
+    line.length > 0 && (h.nonce.startsWith(line) || line.startsWith(h.nonce))
+
+  const processStderrText = (incoming: string): boolean => {
+    let combined = pendingProtocolLine + incoming
+    pendingProtocolLine = ''
+
+    while (combined.length > 0) {
+      // Preserve a leading `\n` emitted right before a nonce-prefixed protocol line
+      // (e.g. `report_io.syswrite("\n#{nonce} ")` after learner output fills `outputChars`).
+      if (
+        combined.startsWith('\n') &&
+        combined.length > 1 &&
+        isPotentialProtocolPrefix(combined.slice(1))
+      ) {
+        stderrChunks.push('\n')
+        combined = combined.slice(1)
+        continue
+      }
+      const nl = combined.indexOf('\n')
+      if (nl !== -1) {
+        const lineWithNl = combined.slice(0, nl + 1)
+        combined = combined.slice(nl + 1)
+        if (lineWithNl.startsWith(h.nonce) || lineWithNl.includes(h.nonce)) {
+          stderrChunks.push(lineWithNl)
+        } else if (!consumeLearnerStderr(lineWithNl)) {
+          return false
+        }
+      } else {
+        if (isPotentialProtocolPrefix(combined)) {
+          pendingProtocolLine = combined
+          return true
+        }
+        return consumeLearnerStderr(combined)
+      }
+    }
+    return true
+  }
+
+  const stderrFd = new BoundedConsoleFd((bytes: Uint8Array) => {
+    const text = stderrDecoder.decode(bytes, { stream: true })
+    if (!text) return true
+    return processStderrText(text)
   })
 
   const fds = [
@@ -1073,16 +1157,13 @@ export async function runRubyHarness(
   }
 
   stdoutFd.flushTrailing()
-  const tailErr = stderrDecoder.decode()
+  const tailErr = pendingProtocolLine + stderrDecoder.decode()
+  pendingProtocolLine = ''
   if (tailErr) {
     if (tailErr.includes(h.nonce)) {
       stderrChunks.push(tailErr)
-    } else if (!budget.limited && budget.remaining > 0) {
-      const allowed = tailErr.slice(0, budget.remaining)
-      if (allowed) {
-        stderrChunks.push(allowed)
-        budget.remaining -= allowed.length
-      }
+    } else if (!budget.limited) {
+      consumeLearnerStderr(tailErr)
     }
   }
 
