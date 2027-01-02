@@ -1536,20 +1536,19 @@ function transformModuleSource(
         })
         hoistedLocalExports.push(formatLiveExportLine('default', decl.id.name))
       } else {
+        // Assign through `{ default: (<expr>) }.default` so anonymous default functions,
+        // async functions, arrows, and classes receive `.name === "default"` (matching ES
+        // module semantics) rather than leaking an internal `__hafa_default__` name.
         edits.push({
           start: defaultStmt.start,
           end: decl.start,
-          replacement: 'const __hafa_default__ = ',
+          replacement: 'const __hafa_default__ = ({ default: (',
         })
-        // Terminate anonymous default function/class declarations with `;` so a following
-        // line starting with `(` or `[` cannot merge into the initializer.
-        if (decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') {
-          edits.push({
-            start: decl.end,
-            end: defaultStmt.end,
-            replacement: ';',
-          })
-        }
+        edits.push({
+          start: decl.end,
+          end: defaultStmt.end,
+          replacement: ') }).default;',
+        })
         hoistedLocalExports.push(formatLiveExportLine('default', '__hafa_default__'))
       }
       continue

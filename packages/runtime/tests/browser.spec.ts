@@ -459,6 +459,59 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
           },
           { code: 'assertEqual(42, exports["a-b"]);', readsError: false },
         )
+        // Blocker 1: async rewrite must preserve exact JS semantics (empty bodies, var shadowing,
+        // await (a, b), destructuring rejection, for await try/catch, constructor.name, new, toString)
+        const asyncSemanticsRun = await runJs({
+          id: 'js-async-semantics',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [
+            {
+              path: 'main.js',
+              content: [
+                'async function emptyDecl(){}',
+                'const emptyArrow = async () => {}',
+                'class Svc { async save() {} }',
+                'async function shadowVar(x){ var x; return x; }',
+                'async function loopVar(n){ const out = []; for (var n = n; n > 0; n--) out.push(n); return out.join(","); }',
+                'async function destruct({a}){ return a; }',
+                'async function checkAll() {',
+                '  await emptyDecl(); await emptyArrow(); await new Svc().save();',
+                '  const v1 = await shadowVar(5);',
+                '  const v2 = await loopVar(2);',
+                '  const v3 = await (10, 20);',
+                '  let dCaught = "";',
+                '  await destruct().catch((e) => { dCaught = e.name; });',
+                '  let faCaught = "";',
+                '  try { for await (const item of [Promise.reject(new Error("fa-boom"))]) {} } catch (e) { faCaught = e.message; }',
+                '  let newThrew = false;',
+                '  try { new shadowVar(); } catch (e) { newThrew = e instanceof TypeError; }',
+                '  console.log([',
+                '    v1, v2, v3, dCaught, faCaught,',
+                '    shadowVar.constructor.name, newThrew,',
+                '    !shadowVar.toString().includes("__hafa"),',
+                '    Promise.prototype.then.toString().includes("[native code]"),',
+                '  ].join("|"));',
+                '}',
+                'checkAll();',
+              ].join('\n'),
+            },
+          ],
+          limits: baseLimits,
+        })
+        const anonDefaultNameRun = await runJs({
+          id: 'js-anon-default-name',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [
+            { path: 'main.js', content: "import f from './f.js'\nimport af from './af.js'\nconsole.log(f.name, af.name)" },
+            { path: 'f.js', content: 'export default function() {}' },
+            { path: 'af.js', content: 'export default async function() {}' },
+          ],
+          limits: baseLimits,
+        })
         const missingModRun = await runJs({
           id: 'js-missing-mod',
           language: 'javascript',
@@ -699,6 +752,8 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
           oomRun,
           hashbangScriptRun,
           stringExportCheck,
+          asyncSemanticsRun,
+          anonDefaultNameRun,
           missingModRun,
           liveBindingsRun,
           multiRun1,
@@ -803,6 +858,14 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
       message: 'Passed',
     })
 
+    const asyncSemFin = results.asyncSemanticsRun.at(-1) as Record<string, unknown>
+    expect(asyncSemFin.outcome).toBe('ok')
+    expect(asyncSemFin.stdout).toBe('5|2,1|20|TypeError|fa-boom|AsyncFunction|true|true|true\n')
+
+    const anonDefFin = results.anonDefaultNameRun.at(-1) as Record<string, unknown>
+    expect(anonDefFin.outcome).toBe('ok')
+    expect(anonDefFin.stdout).toBe('default default\n')
+
     // S6: Missing module points to learner file line 1, not internal bundle line 32
     const missingModFinished = results.missingModRun.at(-1) as Record<string, unknown>
     expect(missingModFinished.outcome).toBe('program_error')
@@ -860,6 +923,142 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
     expect(results.stdinCheckRes.checkResults[0].verdict).toEqual({
       status: 'error',
       message: "This check can't run: JavaScript programs don't read input.",
+    })
+  })
+
+  test('JavaScript fresh-worker recursion (Run overflow, Check overflow, and valid deep recursion)', async ({
+    page,
+    baseURL,
+  }) => {
+    await page.goto('/')
+    const result = await page.evaluate(async (originUrl) => {
+      const wasmUrl = `${originUrl}/assets/quickjs/emscripten-module.wasm`
+      const baseLimits = { executionMs: 5000, startupMs: 30000, outputChars: 100000 }
+
+      const runFresh = (id: string, code: string) =>
+        new Promise<Array<Record<string, unknown>>>((resolve, reject) => {
+          const worker = new Worker(`${originUrl}/test-bundles/js-worker.js`, { type: 'module' })
+          const events: Array<Record<string, unknown>> = []
+          let settled = false
+          const timer = window.setTimeout(() => {
+            worker.terminate()
+            reject(new Error(`Fresh JS Run worker timed out for ${id}`))
+          }, 30_000)
+          worker.onmessage = (ev) => {
+            const data = ev.data
+            if (data.id !== id) return
+            if (data.type === 'worker_error') {
+              window.clearTimeout(timer)
+              worker.terminate()
+              reject(new Error(`[fresh run ${id}] ${data.message}`))
+              return
+            }
+            if (data.type === 'event') {
+              events.push(data.event)
+              if (
+                !settled &&
+                (data.event.type === 'finished' ||
+                  data.event.type === 'error' ||
+                  data.event.type === 'timeout')
+              ) {
+                settled = true
+                window.setTimeout(() => {
+                  window.clearTimeout(timer)
+                  worker.terminate()
+                  resolve(events)
+                }, 30)
+              }
+            }
+          }
+          worker.onerror = (ev) => {
+            window.clearTimeout(timer)
+            worker.terminate()
+            reject(new Error(ev.message || `Fresh JS Run worker error for ${id}`))
+          }
+          worker.postMessage({
+            type: 'run',
+            request: {
+              id,
+              language: 'javascript',
+              mode: 'interactive',
+              entryPath: 'main.js',
+              files: [{ path: 'main.js', content: code }],
+              limits: baseLimits,
+              assets: { wasmUrl },
+            },
+          })
+        })
+
+      const checkFresh = (id: string, code: string) =>
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          const worker = new Worker(`${originUrl}/test-bundles/js-worker.js`, { type: 'module' })
+          const timer = window.setTimeout(() => {
+            worker.terminate()
+            reject(new Error(`Fresh JS Check worker timed out for ${id}`))
+          }, 30_000)
+          worker.onmessage = (ev) => {
+            const data = ev.data
+            if (data.id !== id) return
+            window.clearTimeout(timer)
+            worker.terminate()
+            if (data.type === 'worker_error') {
+              reject(new Error(`[fresh check ${id}] ${data.message}`))
+              return
+            }
+            resolve(data)
+          }
+          worker.onerror = (ev) => {
+            window.clearTimeout(timer)
+            worker.terminate()
+            reject(new Error(ev.message || `Fresh JS Check worker error for ${id}`))
+          }
+          worker.postMessage({
+            type: 'check',
+            checkId: `chk-${id}`,
+            check: { code: 'assert(true)', readsError: false },
+            request: {
+              id,
+              language: 'javascript',
+              mode: 'oneshot',
+              entryPath: 'main.js',
+              files: [{ path: 'main.js', content: code }],
+              limits: baseLimits,
+              assets: { wasmUrl },
+            },
+          })
+        })
+
+      const overflowRun = await runFresh('fresh-overflow-run', 'function f() { return f(); }\nf();')
+      const overflowCheck = await checkFresh('fresh-overflow-check', 'function f() { return f(); }\nf();')
+      const validDeepRun = await runFresh(
+        'fresh-valid-deep',
+        'function sum(n) { return n <= 0 ? 0 : 1 + sum(n - 1); }\nconsole.log(sum(350));',
+      )
+      return { overflowRun, overflowCheck, validDeepRun }
+    }, baseURL)
+
+    // Fresh worker overflow in Run -> learner program_error (never error/internal), single terminal event
+    const runTerminals = result.overflowRun.filter(
+      (e) => e.type === 'finished' || e.type === 'error' || e.type === 'timeout',
+    )
+    expect(runTerminals).toHaveLength(1)
+    expect(result.overflowRun.at(-1)).toMatchObject({
+      type: 'finished',
+      outcome: 'program_error',
+    })
+    expect(String((result.overflowRun.at(-1) as Record<string, unknown>).traceback).toLowerCase()).toContain(
+      'stack overflow',
+    )
+
+    // Fresh worker overflow in Check -> clean check_result (never throws / worker_error)
+    expect(result.overflowCheck.outcome).toBe('program_error')
+    expect((result.overflowCheck.verdict as { status: string }).status).toBe('not_run')
+
+    // Valid 350-level recursion succeeds in a brand-new worker (both Chromium and WebKit)
+    expect(result.validDeepRun.at(-1)).toMatchObject({
+      type: 'finished',
+      outcome: 'ok',
+      stdout: '350\n',
     })
   })
 
@@ -992,7 +1191,7 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
           { answers: ['Hafa', 'Adai'], answerDelayMs: 350, timerBudgetMs: 250 },
         )
 
-        // 2. Stop during a prompt
+        // 2. Stop during a prompt + output-limit before gets (no input_request after terminal)
         const stoppedRun = await runRuby(
           {
             id: 'rb-stop',
@@ -1003,6 +1202,17 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
             limits: baseLimits,
           },
           { stopOnFirstPrompt: true },
+        )
+        const outLimitBeforeGetsRun = await runRuby(
+          {
+            id: 'rb-out-limit-before-gets',
+            language: 'ruby',
+            mode: 'interactive',
+            entryPath: 'main.rb',
+            files: [{ path: 'main.rb', content: 'begin; puts "X" * 600; rescue Exception; end; gets\n' }],
+            limits: { executionMs: 3000, startupMs: 30000, outputChars: 400 },
+          },
+          { answers: ['should-not-be-asked'] },
         )
 
         // 3. Output cap (finite AND infinite runaway loops in interactive, oneshot, and harness)
@@ -1298,6 +1508,7 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
         return {
           twoPrompts,
           stoppedRun,
+          outLimitBeforeGetsRun,
           capRun,
           runawayInteractive,
           runawayOneShot,
@@ -1343,9 +1554,19 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
     expect(twoFinished.outcome).toBe('ok')
     expect(twoFinished.stdout).toBe('First? Second? Hafa Adai\n')
 
-    // Stop during prompt
+    // Stop during prompt + output_limit before gets emits zero input_request or post-terminal events
     const stopFinished = results.stoppedRun.events.at(-1) as Record<string, unknown>
     expect(stopFinished.outcome).toBe('stopped')
+    expect(results.outLimitBeforeGetsRun.events.some((e) => e.type === 'input_request')).toBe(false)
+    expect(
+      results.outLimitBeforeGetsRun.events.filter(
+        (e) => e.type === 'finished' || e.type === 'error' || e.type === 'timeout',
+      ),
+    ).toHaveLength(1)
+    expect(results.outLimitBeforeGetsRun.events.at(-1)).toMatchObject({
+      type: 'finished',
+      outcome: 'output_limit',
+    })
 
     // Output cap (finite + runaway interactive, oneshot, and harness)
     const capFinished = results.capRun.events.at(-1) as Record<string, unknown>
@@ -1628,9 +1849,12 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
           limits: baseLimits,
         })
 
-        // 3. Interactive input: on JSPI browsers test 2 prompts + paused timer + Stop; on non-JSPI test input_unsupported
+        // 3. Interactive input: on JSPI browsers test 2 prompts + paused timer + Stop + prompt cap + output cap before input_request;
+        //    on non-JSPI test input_unsupported
         let interactivePrompts = null
         let stoppedPrompt = null
+        let longPromptPy = null
+        let outputLimitBeforePromptPy = null
         let inputUnsupported = null
         if (hasJspi) {
           interactivePrompts = await runPy(
@@ -1659,6 +1883,28 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
               limits: baseLimits,
             },
             { stopOnFirstPrompt: true },
+          )
+          longPromptPy = await runPy(
+            {
+              id: 'py-long-prompt',
+              language: 'python',
+              mode: 'interactive',
+              entryPath: 'main.py',
+              files: [{ path: 'main.py', content: 'x = input("P" * 3500)\nprint(x)\n' }],
+              limits: baseLimits,
+            },
+            { answers: ['ok'] },
+          )
+          outputLimitBeforePromptPy = await runPy(
+            {
+              id: 'py-out-limit-before-prompt',
+              language: 'python',
+              mode: 'interactive',
+              entryPath: 'main.py',
+              files: [{ path: 'main.py', content: 'input("X" * 600)\n' }],
+              limits: { executionMs: 5000, startupMs: 120000, outputChars: 400 },
+            },
+            { answers: ['should-not-be-asked'] },
           )
         } else {
           inputUnsupported = await runPy({
@@ -1845,6 +2091,77 @@ def run_checks(scope, output, source, error, check_code, reads_error):
           limits: baseLimits,
         })
 
+        // 9. Should-Fix 1: bad/root-relative indexURL must fail without deadlocking the boot lock
+        const badThenGoodBoot = await new Promise<Record<string, unknown>>((resolve, reject) => {
+          const bootWorker = new Worker(`${originUrl}/test-bundles/python-worker.js`, { type: 'module' })
+          const timer = window.setTimeout(() => {
+            bootWorker.terminate()
+            reject(new Error('boot_bad_then_good timed out (possible boot lock deadlock)'))
+          }, 90_000)
+          bootWorker.onmessage = (ev) => {
+            if (ev.data?.id !== 'py-boot-recovery') return
+            window.clearTimeout(timer)
+            bootWorker.terminate()
+            resolve(ev.data)
+          }
+          bootWorker.onerror = (ev) => {
+            window.clearTimeout(timer)
+            bootWorker.terminate()
+            reject(new Error(ev.message || 'boot_bad_then_good worker error'))
+          }
+          bootWorker.postMessage({
+            type: 'boot_bad_then_good',
+            id: 'py-boot-recovery',
+            badIndexURL: '/assets/pyodide/',
+            goodIndexURL: indexURL,
+          })
+        })
+
+        // 10. Should-Fix 2: fatal Python errors (builtins.__dict__.clear() and deeply nested repr)
+        //     must promptly post error{kind:'internal'}, evict the interpreter, and let the next run succeed.
+        const tClear = performance.now()
+        const clearBuiltinsFatal = await runPy({
+          id: 'py-fatal-clear-builtins',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [{ path: 'main.py', content: 'import builtins\nbuiltins.__dict__.clear()\n' }],
+          limits: baseLimits,
+        })
+        const clearBuiltinsMs = Math.round(performance.now() - tClear)
+        const afterClearBuiltins = await runPy({
+          id: 'py-after-clear-builtins',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [{ path: 'main.py', content: 'print("recovered-after-clear")' }],
+          limits: baseLimits,
+        })
+
+        const tRepr = performance.now()
+        const deepReprFatal = await runPy({
+          id: 'py-fatal-deep-repr',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [
+            {
+              path: 'main.py',
+              content: 'a = []\nfor _ in range(50000):\n    a = [a]\nrepr(a)\n',
+            },
+          ],
+          limits: baseLimits,
+        })
+        const deepReprMs = Math.round(performance.now() - tRepr)
+        const afterDeepRepr = await runPy({
+          id: 'py-after-deep-repr',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [{ path: 'main.py', content: 'print("recovered-after-repr")' }],
+          limits: baseLimits,
+        })
+
         return {
           versionRun,
           verOut,
@@ -1857,6 +2174,8 @@ def run_checks(scope, output, source, error, check_code, reads_error):
           fakeSignalMsg,
           interactivePrompts,
           stoppedPrompt,
+          longPromptPy,
+          outputLimitBeforePromptPy,
           inputUnsupported,
           multiRun1,
           multiRun2,
@@ -1868,6 +2187,13 @@ def run_checks(scope, output, source, error, check_code, reads_error):
           hOrder,
           hTamper,
           afterTamperRun,
+          badThenGoodBoot,
+          clearBuiltinsFatal,
+          clearBuiltinsMs,
+          afterClearBuiltins,
+          deepReprFatal,
+          deepReprMs,
+          afterDeepRepr,
         }
       } finally {
         worker.terminate()
@@ -1911,6 +2237,21 @@ def run_checks(scope, output, source, error, check_code, reads_error):
       expect(pFin.stdout).toBe('First? Second? Hafa Adai\n')
       const sFin = results.stoppedPrompt?.events.at(-1) as Record<string, unknown>
       expect(sFin.outcome).toBe('stopped')
+
+      // Prompt cap (2,000 chars) & no input_request after finished{output_limit}
+      const pyLongReq = results.longPromptPy?.events.find((e) => e.type === 'input_request') as
+        | Record<string, unknown>
+        | undefined
+      expect(pyLongReq).toBeDefined()
+      expect(String(pyLongReq?.prompt).length).toBe(2000)
+      expect((results.longPromptPy?.events.at(-1) as Record<string, unknown>).outcome).toBe('ok')
+
+      const outLimEvents = results.outputLimitBeforePromptPy?.events ?? []
+      expect(outLimEvents.some((e) => e.type === 'input_request')).toBe(false)
+      expect(
+        outLimEvents.filter((e) => e.type === 'finished' || e.type === 'error' || e.type === 'timeout'),
+      ).toHaveLength(1)
+      expect(outLimEvents.at(-1)).toMatchObject({ type: 'finished', outcome: 'output_limit' })
     } else if (!results.hasJspi) {
       const errEvents = results.inputUnsupported?.events ?? []
       const last = errEvents.at(-1) as Record<string, unknown>
@@ -1965,6 +2306,46 @@ def run_checks(scope, output, source, error, check_code, reads_error):
     // Builtin tampering & restore
     expect((results.hTamper.readableAfterGc as { status: string }).status).toBe('fail')
     expect((results.afterTamperRun.events.at(-1) as Record<string, unknown>).stdout).toBe('3 True\n')
+
+    // Should-Fix 1: bad/root-relative indexURL failed cleanly without deadlocking the next boot
+    expect(results.badThenGoodBoot.badError).toBeTruthy()
+    expect(results.badThenGoodBoot.ok).toBe(true)
+    expect(
+      (results.badThenGoodBoot.events as Array<Record<string, unknown>>).at(-1),
+    ).toMatchObject({ type: 'finished', outcome: 'ok', stdout: 'boot-recovered\n' })
+
+    // Should-Fix 2: fatal Python errors promptly post error{kind:'internal'} and evict interpreter
+    for (const [label, fatalRun, elapsedMs, recoveryRun, expectedOut] of [
+      [
+        'builtins.__dict__.clear()',
+        results.clearBuiltinsFatal,
+        results.clearBuiltinsMs,
+        results.afterClearBuiltins,
+        'recovered-after-clear\n',
+      ],
+      [
+        'deep repr',
+        results.deepReprFatal,
+        results.deepReprMs,
+        results.afterDeepRepr,
+        'recovered-after-repr\n',
+      ],
+    ] as const) {
+      expect(elapsedMs, `${label} should fail promptly without hanging`).toBeLessThan(15_000)
+      const terminals = fatalRun.events.filter(
+        (e) => e.type === 'finished' || e.type === 'error' || e.type === 'timeout',
+      )
+      expect(terminals, `${label} must emit exactly one terminal event`).toHaveLength(1)
+      expect(fatalRun.events.at(-1), `${label} terminal event`).toMatchObject({
+        type: 'error',
+        kind: 'internal',
+      })
+      expect(recoveryRun.events.at(-1), `${label} recovery run`).toMatchObject({
+        type: 'finished',
+        outcome: 'ok',
+        stdout: expectedOut,
+      })
+    }
   })
 
   test('loads Ruby, QuickJS, and Python from host-provided binary bytes with integrity verification and refuses tampered bytes', async ({

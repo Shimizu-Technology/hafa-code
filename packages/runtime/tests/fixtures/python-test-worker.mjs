@@ -110,13 +110,9 @@ def run_checks(scope, output, source, error, check_code, reads_error):
 `
 
 const bridges = new Map()
-let pyPromise = null
 
 function getPy(indexURL) {
-  if (!pyPromise) {
-    pyPromise = loadPythonRuntime({ indexURL })
-  }
-  return pyPromise
+  return loadPythonRuntime({ indexURL })
 }
 
 self.onmessage = async (event) => {
@@ -150,6 +146,42 @@ self.onmessage = async (event) => {
       })
     } finally {
       bridges.delete(msg.request.id)
+    }
+    return
+  }
+  if (msg.type === 'boot_bad_then_good') {
+    resetPythonRuntimeCache()
+    let badError = null
+    try {
+      await loadPythonRuntime({ indexURL: msg.badIndexURL })
+    } catch (error) {
+      badError = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+    }
+    try {
+      const py = await loadPythonRuntime({ indexURL: msg.goodIndexURL })
+      const events = []
+      await runPython(
+        py,
+        {
+          id: msg.id,
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [{ path: 'main.py', content: 'print("boot-recovered")' }],
+          limits: { executionMs: 5000, startupMs: 120000, outputChars: 10000 },
+          assets: {},
+        },
+        { post: (ev) => events.push(ev) },
+      )
+      self.postMessage({ type: 'boot_bad_then_good_result', id: msg.id, ok: true, badError, events })
+    } catch (error) {
+      self.postMessage({
+        type: 'boot_bad_then_good_result',
+        id: msg.id,
+        ok: false,
+        badError,
+        message: error instanceof Error ? error.message : String(error),
+      })
     }
     return
   }

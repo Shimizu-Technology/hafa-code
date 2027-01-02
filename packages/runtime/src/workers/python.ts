@@ -72,12 +72,115 @@ function evictPyodideInstance(py: PyodideInterface): void {
   }
 }
 
-function isPythonException(error: unknown): boolean {
+class FatalPythonInterpreterError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'FatalPythonInterpreterError'
+  }
+}
+
+function formatUnknownError(error: unknown): string {
+  if (error instanceof Error) return error.message || error.name
+  if (error && typeof error === 'object' && 'message' in error) {
+    return String((error as { message?: unknown }).message)
+  }
+  return String(error)
+}
+
+function hasPyodideFatalFlag(error: unknown): boolean {
   return Boolean(
     error &&
       typeof error === 'object' &&
-      ('type' in error || (error as { name?: unknown }).name === 'PythonError'),
+      'pyodide_fatal_error' in error &&
+      (error as { pyodide_fatal_error?: unknown }).pyodide_fatal_error === true,
   )
+}
+
+/**
+ * Races an async Pyodide call against fatal interpreter rejections/errors that
+ * escape Emscripten/webloop as unhandled rejections (for example `builtins.__dict__.clear()`
+ * or deeply nested `repr()` exhausting the WASM C stack), leaving `runPythonAsync`
+ * pending indefinitely.
+ */
+async function raceWithFatalPythonRejection<T>(work: Promise<T>): Promise<T> {
+  return await new Promise<T>((resolve, reject) => {
+    let settled = false
+    const finishResolve = (value: T) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(value)
+    }
+    const finishReject = (error: unknown) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    }
+
+    const onBrowserRejection = (event: Event) => {
+      const rejEvent = event as PromiseRejectionEvent
+      rejEvent.preventDefault?.()
+      finishReject(
+        new FatalPythonInterpreterError(
+          formatUnknownError(rejEvent.reason) || 'Fatal Python interpreter error.',
+        ),
+      )
+    }
+    const onBrowserError = (event: Event) => {
+      const errEvent = event as ErrorEvent
+      errEvent.preventDefault?.()
+      const detail = errEvent.error ?? errEvent.message
+      finishReject(
+        new FatalPythonInterpreterError(
+          formatUnknownError(detail) || 'Fatal Python interpreter error.',
+        ),
+      )
+    }
+
+    const maybeProcess = (
+      globalThis as {
+        process?: {
+          on?: (ev: string, fn: (reason: unknown) => void) => void
+          off?: (ev: string, fn: (reason: unknown) => void) => void
+        }
+      }
+    ).process
+    const onNodeRejection = (reason: unknown) => {
+      finishReject(
+        new FatalPythonInterpreterError(
+          formatUnknownError(reason) || 'Fatal Python interpreter error.',
+        ),
+      )
+    }
+
+    const hasEventTarget = typeof globalThis.addEventListener === 'function'
+    if (hasEventTarget) {
+      globalThis.addEventListener('unhandledrejection', onBrowserRejection)
+      globalThis.addEventListener('error', onBrowserError)
+    }
+    if (typeof maybeProcess?.on === 'function') {
+      maybeProcess.on('unhandledRejection', onNodeRejection)
+    }
+
+    const cleanup = () => {
+      if (hasEventTarget && typeof globalThis.removeEventListener === 'function') {
+        globalThis.removeEventListener('unhandledrejection', onBrowserRejection)
+        globalThis.removeEventListener('error', onBrowserError)
+      }
+      if (typeof maybeProcess?.off === 'function') {
+        maybeProcess.off('unhandledRejection', onNodeRejection)
+      }
+    }
+
+    work.then(finishResolve, finishReject)
+  })
+}
+
+function isPythonException(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  if (error instanceof FatalPythonInterpreterError || hasPyodideFatalFlag(error)) return false
+  return 'type' in error || (error as { name?: unknown }).name === 'PythonError'
 }
 
 function createOutputLimitErrnoError(): Error & { code: string } {
@@ -246,6 +349,11 @@ export async function loadPythonRuntime(options: PythonLoadOptions): Promise<Pyo
   }
 
   const normalizedUrl = normalizeIndexURL(indexURL)
+  // Resolve asset URLs BEFORE acquiring the boot lock or mutating the cache so an invalid
+  // or root-relative `indexURL` fails fast and can never deadlock subsequent loads.
+  const wasmTargetUrl = new URL('pyodide.asm.wasm', normalizedUrl).href
+  const stdlibTargetUrl = new URL('python_stdlib.zip', normalizedUrl).href
+
   const wasmCacheTag =
     wasmBytes !== undefined
       ? `${wasmPreverified ? 'preverified:' : ''}bytes:${wasmIntegrity ?? ''}`
@@ -267,8 +375,6 @@ export async function loadPythonRuntime(options: PythonLoadOptions): Promise<Pyo
 
   const bootPromise = (async () => {
     const releaseLock = await acquirePythonBootLock()
-    const wasmTargetUrl = new URL('pyodide.asm.wasm', normalizedUrl).href
-    const stdlibTargetUrl = new URL('python_stdlib.zip', normalizedUrl).href
     const originalFetch = globalThis.fetch
 
     try {
@@ -560,6 +666,7 @@ export async function runPython(
   let outcome: RunOutcome = 'ok'
   let exitCode = 0
   let internalError: string | null = null
+  let fatalInterpreterError = false
   let studentExecutionStarted = false
 
   let restoreSnapshot: unknown = null
@@ -690,7 +797,8 @@ del __hafa_bound_input__
     postEvent({ type: 'started', id: req.id, bootId })
 
     studentExecutionStarted = true
-    const runResult = await py.runPythonAsync(`
+    const runResult = await raceWithFatalPythonRejection(
+      py.runPythonAsync(`
 import runpy
 try:
     runpy.run_path(${JSON.stringify(staged.entryFile)}, run_name="__main__")
@@ -699,7 +807,8 @@ except SystemExit as _hafa_se:
         pass
     else:
         raise
-`)
+`),
+    )
     destroySafe(runResult)
     flushPythonStreams(py)
 
@@ -708,7 +817,14 @@ except SystemExit as _hafa_se:
       exitCode = 1
     }
   } catch (error) {
-    flushPythonStreams(py)
+    const isFatal =
+      error instanceof FatalPythonInterpreterError ||
+      hasPyodideFatalFlag(error) ||
+      !studentExecutionStarted ||
+      !isPythonException(error)
+    if (!isFatal) {
+      flushPythonStreams(py)
+    }
     const message = error instanceof Error ? error.message : String(error)
     const errorType =
       error && typeof error === 'object' && 'type' in error
@@ -732,9 +848,10 @@ except SystemExit as _hafa_se:
     } else if (errorType === '_HafaNeedsInput') {
       outcome = 'needs_input'
       exitCode = 1
-    } else if (!studentExecutionStarted || !isPythonException(error)) {
+    } else if (isFatal) {
       // Fatal interpreter / WASM / staging error: drop the cached interpreter so future runs
       // reload a fresh instance instead of blaming learner code.
+      fatalInterpreterError = true
       evictPyodideInstance(py)
       internalError = message || 'Python interpreter error.'
     } else {
@@ -753,28 +870,30 @@ except SystemExit as _hafa_se:
       }
     }
   } finally {
-    destroySafe(pyAuthoredLines)
-    destroySafe(boundInput)
-    destroySafe(makeInputHelper)
-    deleteGlobalSafe(py, '__hafa_bound_input__')
-    deleteGlobalSafe(py, '_hafa_make_run_snapshot')
-    deleteGlobalSafe(py, '_hafa_make_oneshot_input')
-    deleteGlobalSafe(py, '_hafa_make_interactive_input')
-    deleteGlobalSafe(py, '_HafaNeedsInput')
-    deleteGlobalSafe(py, '_HafaInputUnsupported')
-    deleteGlobalSafe(py, '_HafaOutputLimit')
-    try {
-      if (typeof restoreSnapshot === 'function') {
-        ;(restoreSnapshot as () => void)()
+    if (!fatalInterpreterError && !brokenPyodideInstances.has(py)) {
+      destroySafe(pyAuthoredLines)
+      destroySafe(boundInput)
+      destroySafe(makeInputHelper)
+      deleteGlobalSafe(py, '__hafa_bound_input__')
+      deleteGlobalSafe(py, '_hafa_make_run_snapshot')
+      deleteGlobalSafe(py, '_hafa_make_oneshot_input')
+      deleteGlobalSafe(py, '_hafa_make_interactive_input')
+      deleteGlobalSafe(py, '_HafaNeedsInput')
+      deleteGlobalSafe(py, '_HafaInputUnsupported')
+      deleteGlobalSafe(py, '_HafaOutputLimit')
+      try {
+        if (typeof restoreSnapshot === 'function') {
+          ;(restoreSnapshot as () => void)()
+        }
+      } catch (restoreError) {
+        evictPyodideInstance(py)
+        if (internalError === null && !terminalPosted) {
+          internalError =
+            restoreError instanceof Error ? restoreError.message : String(restoreError)
+        }
+      } finally {
+        destroySafe(restoreSnapshot)
       }
-    } catch (restoreError) {
-      evictPyodideInstance(py)
-      if (internalError === null && !terminalPosted) {
-        internalError =
-          restoreError instanceof Error ? restoreError.message : String(restoreError)
-      }
-    } finally {
-      destroySafe(restoreSnapshot)
     }
     inputBridge?.abort()
     output.flush()
