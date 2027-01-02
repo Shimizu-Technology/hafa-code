@@ -198,11 +198,12 @@ self.onmessage = async (event) => {
   }
   if (msg.type === 'load_bytes') {
     try {
-      resetRubyModuleCache()
+      if (msg.resetCache !== false) resetRubyModuleCache()
       let onReadyCount = 0
       const mod = await loadRubyModule({
         wasmBytes: msg.wasmBytes,
         integrity: msg.integrity,
+        preverified: msg.preverified,
         onReady: () => {
           onReadyCount += 1
         },
@@ -233,10 +234,30 @@ self.onmessage = async (event) => {
     }
     return
   }
+  if (msg.type === 'load_url_with_integrity') {
+    try {
+      if (msg.resetCache !== false) resetRubyModuleCache()
+      await loadRubyModule({
+        wasmUrl: msg.wasmUrl,
+        integrity: msg.integrity,
+        preverified: msg.preverified,
+      })
+      self.postMessage({ type: 'load_url_result', id: msg.id, ok: true })
+    } catch (error) {
+      self.postMessage({
+        type: 'load_url_result',
+        id: msg.id,
+        ok: false,
+        errorName: error instanceof Error ? error.name : 'Error',
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+    return
+  }
   if (msg.type === 'harness') {
     try {
       const mod = await loadRubyModule(msg.request.assets.wasmUrl)
-      const nonce = randomHex(32)
+      const nonce = msg.nonce !== undefined ? msg.nonce : randomHex(32)
       const { entryPath, fileMap } = buildRubyFileTable(msg.request.files, msg.request.entryPath)
       const authoredLines = splitAuthoredInputLines(msg.request.stdin)
       let readyFired = false

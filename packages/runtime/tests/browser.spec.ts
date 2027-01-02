@@ -191,7 +191,7 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
           limits: baseLimits,
         })
 
-        // 2. Output cap
+        // 2. Output cap (finite AND infinite runaway loop in Run and Harness)
         const capEvents = await runJs({
           id: 'js-cap',
           language: 'javascript',
@@ -205,8 +205,37 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
           ],
           limits: { executionMs: 3000, startupMs: 30000, outputChars: 500 },
         })
+        const runawayOutputEvents = await runJs({
+          id: 'js-runaway-out',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [
+            {
+              path: 'main.js',
+              content: 'while (true) { console.log("x".repeat(50)); }',
+            },
+          ],
+          limits: { executionMs: 3000, startupMs: 30000, outputChars: 500 },
+        })
+        const runawayOutputCheck = await checkJs(
+          {
+            id: 'js-runaway-out-check',
+            language: 'javascript',
+            mode: 'oneshot',
+            entryPath: 'main.js',
+            files: [
+              {
+                path: 'main.js',
+                content: 'while (true) { console.log("x".repeat(50)); }',
+              },
+            ],
+            limits: { executionMs: 3000, startupMs: 30000, outputChars: 500 },
+          },
+          { code: 'assert(true)', readsError: false },
+        )
 
-        // 3. Runaway loop timeout
+        // 3. Runaway loop timeout, promise-loop timeout (B1), endless .then chain, and infinite recursion (B2)
         const timeoutEvents = await runJs({
           id: 'js-timeout',
           language: 'javascript',
@@ -214,6 +243,110 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
           entryPath: 'main.js',
           files: [{ path: 'main.js', content: 'while (true) {}' }],
           limits: { executionMs: 250, startupMs: 30000, outputChars: 100000 },
+        })
+        const promiseTimeoutRun = await runJs({
+          id: 'js-promise-timeout-run',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [{ path: 'main.js', content: '(async () => { await null; while (true) {} })()' }],
+          limits: { executionMs: 250, startupMs: 30000, outputChars: 100000 },
+        })
+        const promiseTimeoutCheck = await checkJs(
+          {
+            id: 'js-promise-timeout-check',
+            language: 'javascript',
+            mode: 'oneshot',
+            entryPath: 'main.js',
+            files: [{ path: 'main.js', content: '(async () => { await null; while (true) {} })()' }],
+            limits: { executionMs: 250, startupMs: 30000, outputChars: 100000 },
+          },
+          { code: 'assert(true)', readsError: false },
+        )
+        const thenChainTimeoutRun = await runJs({
+          id: 'js-then-chain-timeout',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [{ path: 'main.js', content: 'function f() { Promise.resolve().then(f); } f();' }],
+          limits: { executionMs: 250, startupMs: 30000, outputChars: 100000 },
+        })
+        const recursionRun = await runJs({
+          id: 'js-recursion-run',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [{ path: 'main.js', content: 'function f() { return f(); }\nf();' }],
+          limits: baseLimits,
+        })
+        const recursionCheck = await checkJs(
+          {
+            id: 'js-recursion-check',
+            language: 'javascript',
+            mode: 'oneshot',
+            entryPath: 'main.js',
+            files: [{ path: 'main.js', content: 'function f() { return f(); }\nf();' }],
+            limits: baseLimits,
+          },
+          { code: 'assert(true)', readsError: false },
+        )
+        const afterRecoveryRun = await runJs({
+          id: 'js-after-recovery',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [{ path: 'main.js', content: 'console.log("recovered")' }],
+          limits: baseLimits,
+        })
+
+        // 3b. Unhandled async rejection (S7), missing module location (S6), live bindings (S4), S2/S3/S5
+        const unhandledAsyncRun = await runJs({
+          id: 'js-unhandled-async',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [
+            {
+              path: 'main.js',
+              content:
+                'async function boom() {\n  await null;\n  throw new Error("async-boom");\n}\nboom();\nconsole.log("after");\n',
+            },
+          ],
+          limits: baseLimits,
+        })
+        const missingModRun = await runJs({
+          id: 'js-missing-mod',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [
+            { path: 'main.js', content: "import { x } from './nope.js'\nconsole.log(x)" },
+          ],
+          limits: baseLimits,
+        })
+        const liveBindingsRun = await runJs({
+          id: 'js-live-bindings',
+          language: 'javascript',
+          mode: 'interactive',
+          entryPath: 'main.js',
+          files: [
+            {
+              path: 'main.js',
+              content: [
+                "import defObj, { count, inc } from './counter.js'",
+                'const module = { tag: "ok" }',
+                'const keep = 1',
+                'export { keep }',
+                '(function() { inc(); inc(); })()',
+                'console.log(count, defObj.a, module.tag)',
+              ].join('\n'),
+            },
+            {
+              path: 'counter.js',
+              content: 'export let count = 0\nexport function inc() { count += 1 }\nexport default ({ a: 7 })',
+            },
+          ],
+          limits: baseLimits,
         })
 
         // 4. Multi-file imports + dynamic import() + no leaked state across runs
@@ -405,7 +538,18 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
         return {
           basicEvents,
           capEvents,
+          runawayOutputEvents,
+          runawayOutputCheck,
           timeoutEvents,
+          promiseTimeoutRun,
+          promiseTimeoutCheck,
+          thenChainTimeoutRun,
+          recursionRun,
+          recursionCheck,
+          afterRecoveryRun,
+          unhandledAsyncRun,
+          missingModRun,
+          liveBindingsRun,
           multiRun1,
           multiRun2,
           syntaxEvents,
@@ -425,7 +569,9 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
     }, baseURL)
 
     const basicFinished = results.basicEvents.at(-1) as Record<string, unknown>
-    expect(results.basicEvents.some((e) => e.type === 'ready')).toBe(true)
+    expect(
+      results.basicEvents.some((e) => e.type === 'ready' && e.runtime === 'javascript'),
+    ).toBe(true)
     expect(
       results.basicEvents.findIndex((e) => e.type === 'ready'),
     ).toBeLessThan(results.basicEvents.findIndex((e) => e.type === 'started'))
@@ -439,10 +585,49 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
     expect(capFinished.outcome).toBe('output_limit')
     expect((capFinished.stdout as string).length).toBeLessThanOrEqual(500)
 
+    const runawayFinished = results.runawayOutputEvents.at(-1) as Record<string, unknown>
+    expect(runawayFinished.type).toBe('finished')
+    expect(runawayFinished.outcome).toBe('output_limit')
+    expect((runawayFinished.stdout as string).length).toBeLessThanOrEqual(500)
+    expect(results.runawayOutputCheck.checkResults[0].outcome).toBe('output_limit')
+
     const timeoutEvent = results.timeoutEvents.at(-1) as Record<string, unknown>
     expect(timeoutEvent.type).toBe('timeout')
     expect(timeoutEvent.phase).toBe('execution')
     expect(timeoutEvent.limitMs).toBe(250)
+
+    // B1: Promise loops never escape deadline in Run or Check
+    const promiseTimeoutEvent = results.promiseTimeoutRun.at(-1) as Record<string, unknown>
+    expect(promiseTimeoutEvent.type).toBe('timeout')
+    expect(promiseTimeoutEvent.phase).toBe('execution')
+    expect(results.promiseTimeoutCheck.checkResults[0].verdict).toMatchObject({ status: 'timeout' })
+
+    // B2: Endless .then chain and infinite recursion post exactly one terminal event and recover cleanly
+    const thenChainEvent = results.thenChainTimeoutRun.at(-1) as Record<string, unknown>
+    expect(thenChainEvent.type).toBe('timeout')
+    const recursionFinished = results.recursionRun.at(-1) as Record<string, unknown>
+    expect(recursionFinished.type).toBe('finished')
+    expect(recursionFinished.outcome).toBe('program_error')
+    expect(recursionFinished.location).toEqual({ path: 'main.js', line: 1 })
+    expect((results.recursionCheck.checkResults[0].verdict as { status: string }).status).not.toBe('pass')
+    expect((results.afterRecoveryRun.at(-1) as Record<string, unknown>).outcome).toBe('ok')
+    expect((results.afterRecoveryRun.at(-1) as Record<string, unknown>).stdout).toBe('recovered\n')
+
+    // S7: Unhandled rejection in async function reports program_error
+    const unhandledFinished = results.unhandledAsyncRun.at(-1) as Record<string, unknown>
+    expect(unhandledFinished.type).toBe('finished')
+    expect(unhandledFinished.outcome).toBe('program_error')
+    expect(String(unhandledFinished.traceback)).toContain('async-boom')
+
+    // S6: Missing module points to learner file line 1, not internal bundle line 32
+    const missingModFinished = results.missingModRun.at(-1) as Record<string, unknown>
+    expect(missingModFinished.outcome).toBe('program_error')
+    expect(missingModFinished.location).toEqual({ path: 'main.js', line: 1 })
+
+    // S2 + S3 + S4 + S5: Live import bindings, export default (expr), const module, removed export ;
+    const liveFinished = results.liveBindingsRun.at(-1) as Record<string, unknown>
+    expect(liveFinished.outcome).toBe('ok')
+    expect(liveFinished.stdout).toBe('2 7 ok\n')
 
     const multi1Finished = results.multiRun1.at(-1) as Record<string, unknown>
     expect(multi1Finished.outcome).toBe('ok')
@@ -631,7 +816,7 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
           { stopOnFirstPrompt: true },
         )
 
-        // 3. Output cap
+        // 3. Output cap (finite AND infinite runaway loops in interactive, oneshot, and harness)
         const capRun = await runRuby({
           id: 'rb-cap',
           language: 'ruby',
@@ -639,6 +824,107 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
           entryPath: 'main.rb',
           files: [{ path: 'main.rb', content: '200.times { puts "abcdefghij" }' }],
           limits: { executionMs: 3000, startupMs: 30000, outputChars: 400 },
+        })
+        const runawayInteractive = await runRuby({
+          id: 'rb-runaway-int',
+          language: 'ruby',
+          mode: 'interactive',
+          entryPath: 'main.rb',
+          files: [{ path: 'main.rb', content: 'loop { puts "x" * 50 }' }],
+          limits: { executionMs: 3000, startupMs: 30000, outputChars: 400 },
+        })
+        const runawayOneShot = await runRuby({
+          id: 'rb-runaway-one',
+          language: 'ruby',
+          mode: 'oneshot',
+          entryPath: 'main.rb',
+          files: [{ path: 'main.rb', content: 'loop { puts "x" * 50 }' }],
+          limits: { executionMs: 3000, startupMs: 30000, outputChars: 400 },
+        })
+        const runawayHarness = await runHarness(
+          {
+            id: 'rb-runaway-harness',
+            language: 'ruby',
+            mode: 'oneshot',
+            entryPath: 'main.rb',
+            files: [{ path: 'main.rb', content: 'loop { puts "x" * 50 }' }],
+            limits: { executionMs: 3000, startupMs: 30000, outputChars: 400 },
+          },
+          'assert_equal "ok", output',
+        )
+
+        // 3b. Interactive Ruby syntax error location (S8), require 'csv', $stdin.read/readlines, exit 2
+        const interactiveSyntaxErr = await runRuby({
+          id: 'rb-int-syntax',
+          language: 'ruby',
+          mode: 'interactive',
+          entryPath: 'main.rb',
+          files: [{ path: 'main.rb', content: 'x = 1\ny = 2\ndef broken(\n' }],
+          limits: baseLimits,
+        })
+        const csvRun = await runRuby({
+          id: 'rb-csv',
+          language: 'ruby',
+          mode: 'oneshot',
+          entryPath: 'main.rb',
+          files: [{ path: 'main.rb', content: 'require "csv"\nputs CSV.parse("a,b\\n1,2").inspect\n' }],
+          limits: baseLimits,
+        })
+        const stdinReadRun = await runRuby({
+          id: 'rb-stdin-read',
+          language: 'ruby',
+          mode: 'oneshot',
+          entryPath: 'main.rb',
+          files: [{ path: 'main.rb', content: 'puts $stdin.read.strip.upcase' }],
+          stdin: 'hello guam\n',
+          limits: baseLimits,
+        })
+        const stdinReadlinesRun = await runRuby({
+          id: 'rb-stdin-readlines',
+          language: 'ruby',
+          mode: 'oneshot',
+          entryPath: 'main.rb',
+          files: [{ path: 'main.rb', content: 'puts $stdin.readlines.map(&:strip).join(",")' }],
+          stdin: 'one\ntwo\nthree\n',
+          limits: baseLimits,
+        })
+        const exit2OneShot = await runRuby({
+          id: 'rb-exit2-one',
+          language: 'ruby',
+          mode: 'oneshot',
+          entryPath: 'main.rb',
+          files: [{ path: 'main.rb', content: 'exit 2' }],
+          limits: baseLimits,
+        })
+        const exit2Interactive = await runRuby({
+          id: 'rb-exit2-int',
+          language: 'ruby',
+          mode: 'interactive',
+          entryPath: 'main.rb',
+          files: [{ path: 'main.rb', content: 'exit 2' }],
+          limits: baseLimits,
+        })
+        const shortNonceError = await new Promise<string>((resolve) => {
+          const onMsg = (ev: MessageEvent) => {
+            if (ev.data?.id !== 'rb-bad-nonce') return
+            worker.removeEventListener('message', onMsg)
+            resolve(ev.data.type === 'worker_error' ? String(ev.data.message) : '')
+          }
+          worker.addEventListener('message', onMsg)
+          worker.postMessage({
+            type: 'harness',
+            nonce: 'too-short',
+            check: { code: 'assert_equal "", output', readsError: false },
+            request: {
+              id: 'rb-bad-nonce',
+              language: 'ruby',
+              mode: 'oneshot',
+              entryPath: 'main.rb',
+              files: [{ path: 'main.rb', content: 'puts 1' }],
+              limits: baseLimits,
+              assets: { wasmUrl },
+            },
+          })
         })
 
         // 4. One-shot authored stdin: 2 lines ok, 1 line needs_input, no input_request
@@ -771,6 +1057,16 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
           twoPrompts,
           stoppedRun,
           capRun,
+          runawayInteractive,
+          runawayOneShot,
+          runawayHarness,
+          interactiveSyntaxErr,
+          csvRun,
+          stdinReadRun,
+          stdinReadlinesRun,
+          exit2OneShot,
+          exit2Interactive,
+          shortNonceError,
           oneShotOk,
           oneShotNeedsInput,
           multiOk,
@@ -788,7 +1084,9 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
     }, baseURL)
 
     // Interactive two prompts + paused timer
-    expect(results.twoPrompts.events.some((e) => e.type === 'ready')).toBe(true)
+    expect(
+      results.twoPrompts.events.some((e) => e.type === 'ready' && e.runtime === 'ruby'),
+    ).toBe(true)
     expect(
       results.twoPrompts.events.findIndex((e) => e.type === 'ready'),
     ).toBeLessThan(results.twoPrompts.events.findIndex((e) => e.type === 'started'))
@@ -802,10 +1100,40 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
     const stopFinished = results.stoppedRun.events.at(-1) as Record<string, unknown>
     expect(stopFinished.outcome).toBe('stopped')
 
-    // Output cap
+    // Output cap (finite + runaway interactive, oneshot, and harness)
     const capFinished = results.capRun.events.at(-1) as Record<string, unknown>
     expect(capFinished.outcome).toBe('output_limit')
     expect((capFinished.stdout as string).length).toBeLessThanOrEqual(400)
+    const runawayIntFin = results.runawayInteractive.events.at(-1) as Record<string, unknown>
+    expect(runawayIntFin.outcome).toBe('output_limit')
+    expect((runawayIntFin.stdout as string).length).toBeLessThanOrEqual(400)
+    const runawayOneFin = results.runawayOneShot.events.at(-1) as Record<string, unknown>
+    expect(runawayOneFin.outcome).toBe('output_limit')
+    expect((runawayOneFin.stdout as string).length).toBeLessThanOrEqual(400)
+    expect(results.runawayHarness.outcome).toBe('output_limit')
+    expect((results.runawayHarness.stdout as string).length).toBeLessThanOrEqual(400)
+
+    // S8: Interactive Ruby syntax error points to main.rb:3 (not eval_async)
+    const intSynFin = results.interactiveSyntaxErr.events.at(-1) as Record<string, unknown>
+    expect(intSynFin.outcome).toBe('program_error')
+    expect(intSynFin.location).toEqual({ path: 'main.rb', line: 3 })
+
+    // Ruby nits: require 'csv', $stdin.read, $stdin.readlines, exit 2, 64-hex nonce
+    expect((results.csvRun.events.at(-1) as Record<string, unknown>).outcome).toBe('ok')
+    expect((results.csvRun.events.at(-1) as Record<string, unknown>).stdout).toBe(
+      '[["a", "b"], ["1", "2"]]\n',
+    )
+    expect((results.stdinReadRun.events.at(-1) as Record<string, unknown>).stdout).toBe('HELLO GUAM\n')
+    expect((results.stdinReadlinesRun.events.at(-1) as Record<string, unknown>).stdout).toBe(
+      'one,two,three\n',
+    )
+    expect((results.exit2OneShot.events.at(-1) as Record<string, unknown>).outcome).toBe('program_error')
+    expect((results.exit2OneShot.events.at(-1) as Record<string, unknown>).exitCode).toBe(2)
+    expect((results.exit2Interactive.events.at(-1) as Record<string, unknown>).outcome).toBe(
+      'program_error',
+    )
+    expect((results.exit2Interactive.events.at(-1) as Record<string, unknown>).exitCode).toBe(2)
+    expect(results.shortNonceError).toContain('64-character hex')
 
     // One-shot authored stdin (never emits input_request)
     expect(results.oneShotOk.events.some((e) => e.type === 'input_request')).toBe(false)
@@ -924,6 +1252,7 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
         check: { code: string; readsError: boolean },
         stdinLines: string[] = [],
         harnessSource?: string,
+        afterHarnessExpr?: string,
       ) =>
         new Promise<Record<string, unknown>>((resolve, reject) => {
           const onMsg = (ev: MessageEvent) => {
@@ -942,6 +1271,7 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
             check,
             stdinLines,
             harnessSource,
+            afterHarnessExpr,
             request: { ...req, assets: { indexURL } },
           })
         })
@@ -967,7 +1297,7 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
         const verOut = String((versionRun.events.at(-1) as Record<string, unknown>).stdout ?? '').trim()
         const hasJspi = verOut.endsWith(':True')
 
-        // 2. Output cap
+        // 2. Output cap (finite AND infinite runaway loop in Run and Harness)
         const capRun = await runPy({
           id: 'py-cap',
           language: 'python',
@@ -975,6 +1305,52 @@ test.describe('@shimizu/hafa-runtime in real browsers', () => {
           entryPath: 'main.py',
           files: [{ path: 'main.py', content: 'for i in range(200):\n    print("abcdefghij")\n' }],
           limits: { executionMs: 5000, startupMs: 120000, outputChars: 400 },
+        })
+        const runawayPyRun = await runPy({
+          id: 'py-runaway-out',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [{ path: 'main.py', content: 'while True:\n    print("x" * 50)\n' }],
+          limits: { executionMs: 5000, startupMs: 120000, outputChars: 400 },
+        })
+        const runawayPyHarness = await runHarness(
+          {
+            id: 'py-runaway-harness',
+            language: 'python',
+            mode: 'oneshot',
+            entryPath: 'main.py',
+            files: [{ path: 'main.py', content: 'while True:\n    print("x" * 50)\n' }],
+            limits: { executionMs: 5000, startupMs: 120000, outputChars: 400 },
+          },
+          { code: 'assert_output("ok")', readsError: false },
+          [],
+        )
+
+        // 2b. SystemExit(0)/exit() -> ok (S9), and ValueError("_HafaNeedsInput") -> program_error (nit)
+        const sysExit0 = await runPy({
+          id: 'py-exit0',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [{ path: 'main.py', content: 'import sys\nprint("bye")\nsys.exit(0)\n' }],
+          limits: baseLimits,
+        })
+        const exitNone = await runPy({
+          id: 'py-exit-none',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [{ path: 'main.py', content: 'print("done")\nraise SystemExit()\n' }],
+          limits: baseLimits,
+        })
+        const fakeSignalMsg = await runPy({
+          id: 'py-fake-signal',
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [{ path: 'main.py', content: 'raise ValueError("_HafaNeedsInput RunStoppedError")\n' }],
+          limits: baseLimits,
         })
 
         // 3. Interactive input: on JSPI browsers test 2 prompts + paused timer + Stop; on non-JSPI test input_unsupported
@@ -1120,10 +1496,11 @@ def run_checks(scope, output, source, error, check_code, reads_error):
           nonDictHarness,
         )
 
-        // 7b. Exact Python harness entrypoint calling order (never runs learner code before snapshot/prepare)
+        // 7b. Exact Python harness entrypoint calling order including restore() running strictly LAST
         const orderHarness = `
-import os
+import os, sys
 _order = []
+sys._hafa_order_log = _order
 def snapshot():
     _order.append("snapshot")
     def restore():
@@ -1156,6 +1533,7 @@ def run_checks(scope, output, source, error, check_code, reads_error):
           { code: 'pass', readsError: false },
           [],
           orderHarness,
+          'import sys\n",".join(sys._hafa_order_log)',
         )
 
         // 8. Builtin tampering inside student code cannot change check verdict or leak to next run
@@ -1193,9 +1571,15 @@ def run_checks(scope, output, source, error, check_code, reads_error):
         })
 
         return {
+          versionRun,
           verOut,
           hasJspi,
           capRun,
+          runawayPyRun,
+          runawayPyHarness,
+          sysExit0,
+          exitNone,
+          fakeSignalMsg,
           interactivePrompts,
           stoppedPrompt,
           inputUnsupported,
@@ -1215,12 +1599,33 @@ def run_checks(scope, output, source, error, check_code, reads_error):
       }
     }, baseURL)
 
-    // CPython 3.14 parity
+    // CPython 3.14 parity + ready event carries runtime: 'python'
+    expect(
+      results.versionRun.events.some((e) => e.type === 'ready' && e.runtime === 'python'),
+    ).toBe(true)
     expect(results.verOut.startsWith('3.14:')).toBe(true)
 
     const capFinished = results.capRun.events.at(-1) as Record<string, unknown>
     expect(capFinished.outcome).toBe('output_limit')
     expect((capFinished.stdout as string).length).toBeLessThanOrEqual(400)
+
+    const runawayPyFin = results.runawayPyRun.events.at(-1) as Record<string, unknown>
+    expect(runawayPyFin.outcome).toBe('output_limit')
+    expect((runawayPyFin.stdout as string).length).toBeLessThanOrEqual(400)
+    expect((results.runawayPyHarness.result as { outcome: string }).outcome).toBe('output_limit')
+    expect((results.runawayPyHarness.result as { stdout: string }).stdout.length).toBeLessThanOrEqual(400)
+
+    // S9 + error-type nit
+    const exit0Fin = results.sysExit0.events.at(-1) as Record<string, unknown>
+    expect(exit0Fin.outcome).toBe('ok')
+    expect(exit0Fin.exitCode).toBe(0)
+    expect(exit0Fin.stdout).toBe('bye\n')
+    const exitNoneFin = results.exitNone.events.at(-1) as Record<string, unknown>
+    expect(exitNoneFin.outcome).toBe('ok')
+    expect(exitNoneFin.exitCode).toBe(0)
+    const fakeSigFin = results.fakeSignalMsg.events.at(-1) as Record<string, unknown>
+    expect(fakeSigFin.outcome).toBe('program_error')
+    expect(String(fakeSigFin.traceback)).toContain('ValueError')
 
     if (browserName === 'chromium') {
       expect(results.hasJspi).toBe(true)
@@ -1277,6 +1682,10 @@ def run_checks(scope, output, source, error, check_code, reads_error):
       status: 'pass',
       message: 'snapshot,prepare:True:True,capture_flush,run_student,student_body,flush,run_checks',
     })
+    // S12: assert restore() actually ran strictly LAST after run_checks and proxy cleanup
+    expect(results.hOrder.afterHarness).toBe(
+      'snapshot,prepare:True:True,capture_flush,run_student,student_body,flush,run_checks,flush,restore',
+    )
 
     // Builtin tampering & restore
     expect((results.hTamper.readableAfterGc as { status: string }).status).toBe('fail')
@@ -1297,7 +1706,12 @@ def run_checks(scope, output, source, error, check_code, reads_error):
       const validHost = validateHostMessage({ v: 1, t: 'warmup', id: 'w1' }, 'python')
       const invalidHost = validateHostMessage({ v: 1, t: 'warmup', id: 'w1', extra: 1 }, 'python')
       const validFrameReady = validateFrameMessage(
-        { v: 1, t: 'event', id: 'r1', event: { type: 'ready', id: 'r1', bootId: 'b1' } },
+        {
+          v: 1,
+          t: 'event',
+          id: 'r1',
+          event: { type: 'ready', id: 'r1', runtime: 'ruby', bootId: 'b1' },
+        },
         'ruby-check',
       )
       const invalidFrameCheckOnRubyRun = validateFrameMessage(
@@ -1312,7 +1726,7 @@ def run_checks(scope, output, source, error, check_code, reads_error):
         'ruby-run',
       )
 
-      // 2. Verify verifyBinaryIntegrity inside an opaque sandbox="allow-scripts" iframe (origin: null, no crypto.subtle)
+      // 2. Verify pure-JS SHA fallback inside an opaque sandbox="allow-scripts" iframe with crypto.subtle REMOVED
       const opaqueIntegrity = await new Promise<{
         origin: string
         hasSubtle: boolean
@@ -1333,8 +1747,13 @@ def run_checks(scope, output, source, error, check_code, reads_error):
         window.addEventListener('message', onMsg)
         iframe.srcdoc = `<!doctype html><script type="module">
           import { computeBinaryIntegrity, verifyBinaryIntegrity, IntegrityMismatchError } from ${JSON.stringify(`${originUrl}/dist/index.js`)};
+          const origCrypto = globalThis.crypto;
+          Object.defineProperty(globalThis, 'crypto', {
+            value: { getRandomValues: origCrypto.getRandomValues.bind(origCrypto) },
+            configurable: true,
+          });
           const bytes = new TextEncoder().encode('hafa-runtime-binary-test-payload');
-          const integrity = await computeBinaryIntegrity(bytes, 'sha256');
+          const integrity = await computeBinaryIntegrity(bytes, 'sha512');
           const okBytes = await verifyBinaryIntegrity(bytes, integrity, 'test.wasm');
           const bad = new Uint8Array(bytes);
           bad[0] ^= 1;
@@ -1437,6 +1856,30 @@ def run_checks(scope, output, source, error, check_code, reads_error):
         stdlibIntegrity: pyStdlibIntegrity,
       })
 
+      // 5b. B5: Python verifies digest on fetch (and ignores preverified on fetch), never caching unverified
+      const bogusSha512 = await computeBinaryIntegrity(new Uint8Array([1, 2, 3]), 'sha512')
+      const pyFetchWrongDigest = await callWorker(`${originUrl}/test-bundles/python-worker.js`, {
+        type: 'load_url_with_integrity',
+        id: 'py-fetch-wrong',
+        indexURL: `${originUrl}/assets/pyodide/`,
+        wasmIntegrity: bogusSha512,
+        preverified: true,
+      })
+      const qjsFetchWrongDigest = await callWorker(`${originUrl}/test-bundles/js-worker.js`, {
+        type: 'load_url_with_integrity',
+        id: 'qjs-fetch-wrong',
+        wasmUrl: `${originUrl}/assets/quickjs/emscripten-module.wasm`,
+        integrity: bogusSha512,
+        preverified: true,
+      })
+      const rubyFetchWrongDigest = await callWorker(`${originUrl}/test-bundles/ruby-worker.js`, {
+        type: 'load_url_with_integrity',
+        id: 'ruby-fetch-wrong',
+        wasmUrl: `${originUrl}/assets/ruby/ruby+stdlib.wasm`,
+        integrity: bogusSha512,
+        preverified: true,
+      })
+
       return {
         validHost,
         invalidHost,
@@ -1449,6 +1892,9 @@ def run_checks(scope, output, source, error, check_code, reads_error):
         rubyBad,
         pyGood,
         pyBad,
+        pyFetchWrongDigest,
+        qjsFetchWrongDigest,
+        rubyFetchWrongDigest,
       }
     }, baseURL)
 
@@ -1458,24 +1904,33 @@ def run_checks(scope, output, source, error, check_code, reads_error):
       v: 1,
       t: 'event',
       id: 'r1',
-      event: { type: 'ready', id: 'r1', bootId: 'b1' },
+      event: { type: 'ready', id: 'r1', runtime: 'ruby', bootId: 'b1' },
     })
     expect(result.invalidFrameCheckOnRubyRun).toBeNull()
 
     expect(result.opaqueIntegrity.origin).toBe('null')
+    expect(result.opaqueIntegrity.hasSubtle).toBe(false)
     expect(result.opaqueIntegrity.verified).toBe(true)
     expect(result.opaqueIntegrity.mismatchRefused).toBe(true)
 
     expect(result.qjsGood.ok).toBe(true)
     expect(result.qjsGood.onReadyCount).toBe(1)
-    expect((result.qjsGood.events as Array<{ type: string }>).some((e) => e.type === 'ready')).toBe(true)
+    expect(
+      (result.qjsGood.events as Array<{ type: string; runtime?: string }>).some(
+        (e) => e.type === 'ready' && e.runtime === 'javascript',
+      ),
+    ).toBe(true)
     expect((result.qjsGood.events as Array<{ stdout?: string }>).at(-1)?.stdout).toBe('42\n')
     expect(result.qjsBad.ok).toBe(false)
     expect(result.qjsBad.errorName).toBe('IntegrityMismatchError')
 
     expect(result.rubyGood.ok).toBe(true)
     expect(result.rubyGood.onReadyCount).toBe(1)
-    expect((result.rubyGood.events as Array<{ type: string }>).some((e) => e.type === 'ready')).toBe(true)
+    expect(
+      (result.rubyGood.events as Array<{ type: string; runtime?: string }>).some(
+        (e) => e.type === 'ready' && e.runtime === 'ruby',
+      ),
+    ).toBe(true)
     expect((result.rubyGood.events as Array<{ stdout?: string }>).at(-1)?.stdout).toBe('42\n')
     expect(result.rubyBad.ok).toBe(false)
     expect(result.rubyBad.errorName).toBe('IntegrityMismatchError')
@@ -1485,5 +1940,228 @@ def run_checks(scope, output, source, error, check_code, reads_error):
     expect(result.pyGood.value).toBe(42)
     expect(result.pyBad.ok).toBe(false)
     expect(result.pyBad.errorName).toBe('IntegrityMismatchError')
+
+    expect(result.pyFetchWrongDigest.ok).toBe(false)
+    expect(result.pyFetchWrongDigest.errorName).toBe('IntegrityMismatchError')
+    expect(result.qjsFetchWrongDigest.ok).toBe(false)
+    expect(result.qjsFetchWrongDigest.errorName).toBe('IntegrityMismatchError')
+    expect(result.rubyFetchWrongDigest.ok).toBe(false)
+    expect(result.rubyFetchWrongDigest.errorName).toBe('IntegrityMismatchError')
+  })
+
+  test('loads QuickJS, Ruby, and Python inside an opaque sandbox="allow-scripts" frame under strict CSP (connect-src self, no blob:) from supplied bytes (both verified and preverified, plus SHA fallback without crypto.subtle)', async ({
+    page,
+    baseURL,
+  }) => {
+    await page.goto('/')
+    const result = await page.evaluate(async (originUrl) => {
+      const { computeBinaryIntegrity } = await import(`${originUrl}/dist/index.js`)
+
+      const iframe = document.createElement('iframe')
+      iframe.setAttribute('sandbox', 'allow-scripts')
+
+      const frameOrigin = await new Promise<string>((resolve, reject) => {
+        const timer = window.setTimeout(() => reject(new Error('CSP frame did not become ready')), 10_000)
+        const onReady = (ev: MessageEvent) => {
+          if (ev.source !== iframe.contentWindow) return
+          if (ev.data?.type !== 'csp_frame_ready') return
+          window.clearTimeout(timer)
+          window.removeEventListener('message', onReady)
+          resolve(ev.origin)
+        }
+        window.addEventListener('message', onReady)
+        iframe.src = `${originUrl}/csp-frame.html`
+        document.body.appendChild(iframe)
+      })
+
+      const runInCspWorker = (
+        id: string,
+        workerPath: string,
+        payload: Record<string, unknown>,
+        removeSubtle = false,
+      ) =>
+        new Promise<{ frameOrigin: string; workerResult: Record<string, unknown> }>(
+          (resolve, reject) => {
+            const timer = window.setTimeout(
+              () => reject(new Error(`CSP worker call timed out for ${id}`)),
+              90_000,
+            )
+            const onMsg = (ev: MessageEvent) => {
+              if (ev.source !== iframe.contentWindow) return
+              if (ev.data?.type !== 'csp_worker_result' || ev.data?.id !== id) return
+              window.clearTimeout(timer)
+              window.removeEventListener('message', onMsg)
+              resolve({
+                frameOrigin: ev.data.frameOrigin,
+                workerResult: ev.data.workerResult,
+              })
+            }
+            window.addEventListener('message', onMsg)
+            iframe.contentWindow!.postMessage(
+              {
+                type: 'run_in_csp_worker',
+                id,
+                originUrl,
+                workerPath,
+                payload: { ...payload, id },
+                removeSubtle,
+              },
+              '*',
+            )
+          },
+        )
+
+      try {
+        // Fetch and compute sha512 digests on the host page (mirrors host frame pre-verification)
+        const [qjsBuf, rubyBuf, pyWasmBuf, pyStdlibBuf] = await Promise.all([
+          fetch(`${originUrl}/assets/quickjs/emscripten-module.wasm`).then((r) => r.arrayBuffer()),
+          fetch(`${originUrl}/assets/ruby/ruby+stdlib.wasm`).then((r) => r.arrayBuffer()),
+          fetch(`${originUrl}/assets/pyodide/pyodide.asm.wasm`).then((r) => r.arrayBuffer()),
+          fetch(`${originUrl}/assets/pyodide/python_stdlib.zip`).then((r) => r.arrayBuffer()),
+        ])
+        const [qjsSha512, rubySha512, pyWasmSha512, pyStdlibSha512] = await Promise.all([
+          computeBinaryIntegrity(qjsBuf, 'sha512'),
+          computeBinaryIntegrity(rubyBuf, 'sha512'),
+          computeBinaryIntegrity(pyWasmBuf, 'sha512'),
+          computeBinaryIntegrity(pyStdlibBuf, 'sha512'),
+        ])
+
+        // 1. QuickJS in opaque CSP worker: default verified (with crypto.subtle removed to exercise SHA fallback!), tampered refusal, and preverified: true
+        const qjsFallbackVerified = await runInCspWorker(
+          'csp-qjs-fallback',
+          '/test-bundles/js-worker.js',
+          {
+            type: 'load_bytes',
+            wasmBytes: qjsBuf.slice(0),
+            integrity: qjsSha512,
+          },
+          true,
+        )
+        const qjsTamperedBytes = new Uint8Array(qjsBuf.slice(0))
+        qjsTamperedBytes[0] ^= 0xff
+        const qjsFallbackTampered = await runInCspWorker(
+          'csp-qjs-tampered',
+          '/test-bundles/js-worker.js',
+          {
+            type: 'load_bytes',
+            wasmBytes: qjsTamperedBytes,
+            integrity: qjsSha512,
+          },
+          true,
+        )
+        const qjsPreverified = await runInCspWorker(
+          'csp-qjs-preverified',
+          '/test-bundles/js-worker.js',
+          {
+            type: 'load_bytes',
+            wasmBytes: qjsBuf.slice(0),
+            integrity: qjsSha512,
+            preverified: true,
+          },
+          true,
+        )
+
+        // 2. Ruby in opaque CSP worker: preverified: true (host sha-512) and default verified
+        const rubyPreverified = await runInCspWorker(
+          'csp-ruby-preverified',
+          '/test-bundles/ruby-worker.js',
+          {
+            type: 'load_bytes',
+            wasmBytes: rubyBuf.slice(0),
+            integrity: rubySha512,
+            preverified: true,
+          },
+        )
+        const rubyVerified = await runInCspWorker(
+          'csp-ruby-verified',
+          '/test-bundles/ruby-worker.js',
+          {
+            type: 'load_bytes',
+            wasmBytes: rubyBuf.slice(0),
+            integrity: rubySha512,
+          },
+        )
+
+        // 3. Python in opaque CSP worker under connect-src 'self' (NO blob:!) from supplied bytes
+        // Uses /assets/pyodide-no-binaries/ so network fallback for .wasm / .zip is 404-blocked.
+        const pyVerified = await runInCspWorker(
+          'csp-py-verified',
+          '/test-bundles/python-worker.js',
+          {
+            type: 'load_bytes',
+            indexURL: `${originUrl}/assets/pyodide-no-binaries/`,
+            wasmBytes: pyWasmBuf.slice(0),
+            wasmIntegrity: pyWasmSha512,
+            stdlibBytes: pyStdlibBuf.slice(0),
+            stdlibIntegrity: pyStdlibSha512,
+          },
+        )
+        const pyPreverified = await runInCspWorker(
+          'csp-py-preverified',
+          '/test-bundles/python-worker.js',
+          {
+            type: 'load_bytes',
+            indexURL: `${originUrl}/assets/pyodide-no-binaries/`,
+            wasmBytes: pyWasmBuf.slice(0),
+            wasmIntegrity: pyWasmSha512,
+            stdlibBytes: pyStdlibBuf.slice(0),
+            stdlibIntegrity: pyStdlibSha512,
+            preverified: true,
+          },
+        )
+
+        return {
+          frameOrigin,
+          qjsFallbackVerified,
+          qjsFallbackTampered,
+          qjsPreverified,
+          rubyPreverified,
+          rubyVerified,
+          pyVerified,
+          pyPreverified,
+        }
+      } finally {
+        iframe.remove()
+      }
+    }, baseURL)
+
+    expect(result.frameOrigin).toBe('null')
+
+    // QuickJS inside opaque CSP frame worker with crypto.subtle removed
+    expect(result.qjsFallbackVerified.frameOrigin).toBe('null')
+    expect(result.qjsFallbackVerified.workerResult.ok).toBe(true)
+    expect(result.qjsFallbackVerified.workerResult.hasSubtle).toBe(false)
+    expect(
+      (result.qjsFallbackVerified.workerResult.events as Array<{ stdout?: string }>).at(-1)?.stdout,
+    ).toBe('42\n')
+    expect(result.qjsFallbackTampered.workerResult.ok).toBe(false)
+    expect(result.qjsFallbackTampered.workerResult.errorName).toBe('IntegrityMismatchError')
+    expect(result.qjsFallbackTampered.workerResult.hasSubtle).toBe(false)
+    expect(result.qjsPreverified.workerResult.ok).toBe(true)
+    expect(
+      (result.qjsPreverified.workerResult.events as Array<{ stdout?: string }>).at(-1)?.stdout,
+    ).toBe('42\n')
+
+    // Ruby inside opaque CSP frame worker (both preverified and default verified)
+    expect(result.rubyPreverified.frameOrigin).toBe('null')
+    expect(result.rubyPreverified.workerResult.ok).toBe(true)
+    expect(
+      (result.rubyPreverified.workerResult.events as Array<{ stdout?: string }>).at(-1)?.stdout,
+    ).toBe('42\n')
+    expect(result.rubyVerified.workerResult.ok).toBe(true)
+    expect(
+      (result.rubyVerified.workerResult.events as Array<{ stdout?: string }>).at(-1)?.stdout,
+    ).toBe('42\n')
+
+    // Python inside opaque CSP frame worker under connect-src 'self' (no blob:)
+    expect(result.pyVerified.frameOrigin).toBe('null')
+    expect(result.pyVerified.workerResult.ok).toBe(true)
+    expect(
+      (result.pyVerified.workerResult.events as Array<{ stdout?: string }>).at(-1)?.stdout,
+    ).toBe('42\n')
+    expect(result.pyPreverified.workerResult.ok).toBe(true)
+    expect(
+      (result.pyPreverified.workerResult.events as Array<{ stdout?: string }>).at(-1)?.stdout,
+    ).toBe('42\n')
   })
 })

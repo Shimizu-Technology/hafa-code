@@ -155,7 +155,7 @@ self.onmessage = async (event) => {
   }
   if (msg.type === 'load_bytes') {
     try {
-      resetPythonRuntimeCache()
+      if (msg.resetCache !== false) resetPythonRuntimeCache()
       let onReadyCount = 0
       const py = await loadPythonRuntime({
         indexURL: msg.indexURL,
@@ -163,15 +163,58 @@ self.onmessage = async (event) => {
         wasmIntegrity: msg.wasmIntegrity,
         stdlibBytes: msg.stdlibBytes,
         stdlibIntegrity: msg.stdlibIntegrity,
+        preverified: msg.preverified,
         onReady: () => {
           onReadyCount += 1
         },
       })
-      const out = py.runPython('1 + 41')
-      self.postMessage({ type: 'load_bytes_result', id: msg.id, ok: true, value: out, onReadyCount })
+      const events = []
+      await runPython(
+        py,
+        {
+          id: msg.id,
+          language: 'python',
+          mode: 'oneshot',
+          entryPath: 'main.py',
+          files: [{ path: 'main.py', content: 'print(1 + 41)' }],
+          limits: { executionMs: 5000, startupMs: 120000, outputChars: 10000 },
+          assets: {},
+        },
+        { post: (ev) => events.push(ev) },
+      )
+      self.postMessage({
+        type: 'load_bytes_result',
+        id: msg.id,
+        ok: true,
+        value: 42,
+        events,
+        onReadyCount,
+      })
     } catch (error) {
       self.postMessage({
         type: 'load_bytes_result',
+        id: msg.id,
+        ok: false,
+        errorName: error instanceof Error ? error.name : 'Error',
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+    return
+  }
+  if (msg.type === 'load_url_with_integrity') {
+    try {
+      if (msg.resetCache !== false) resetPythonRuntimeCache()
+      const py = await loadPythonRuntime({
+        indexURL: msg.indexURL,
+        wasmIntegrity: msg.wasmIntegrity,
+        stdlibIntegrity: msg.stdlibIntegrity,
+        preverified: msg.preverified,
+      })
+      const value = py.runPython('1 + 41')
+      self.postMessage({ type: 'load_url_result', id: msg.id, ok: true, value })
+    } catch (error) {
+      self.postMessage({
+        type: 'load_url_result',
         id: msg.id,
         ok: false,
         errorName: error instanceof Error ? error.name : 'Error',
@@ -202,6 +245,9 @@ self.onmessage = async (event) => {
             typeof result.value.message === 'string' &&
             !('destroy' in result.value)
       py.runPython('import gc; gc.collect()')
+      const afterHarness = msg.afterHarnessExpr
+        ? py.runPython(msg.afterHarnessExpr)
+        : null
       const readableAfterGc =
         result.value === null
           ? null
@@ -212,6 +258,7 @@ self.onmessage = async (event) => {
         result,
         isPlainValue,
         readableAfterGc,
+        afterHarness,
         readyFired,
       })
     } catch (error) {

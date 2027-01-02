@@ -44,6 +44,11 @@ interface ParsedModuleInfo {
   }>
 }
 
+interface ResolvedExports {
+  exportNames: string[]
+  hasDefault: boolean
+}
+
 function isJavaScriptFilePath(filePath: string): boolean {
   const lower = filePath.toLowerCase()
   return lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')
@@ -55,6 +60,70 @@ function parseAcornSyntaxError(filePath: string, error: unknown): JsSyntaxError 
   const column = typeof err?.loc?.column === 'number' && err.loc.column >= 0 ? err.loc.column + 1 : 1
   const message = error instanceof Error ? error.message : String(error)
   return { path: filePath, line, column, message }
+}
+
+function findTopLevelAwait(node: unknown): { line: number; column: number } | null {
+  if (!node || typeof node !== 'object') return null
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findTopLevelAwait(item)
+      if (found) return found
+    }
+    return null
+  }
+  const astNode = node as Record<string, unknown>
+  const type = astNode.type
+  if (
+    type === 'FunctionDeclaration' ||
+    type === 'FunctionExpression' ||
+    type === 'ArrowFunctionExpression' ||
+    type === 'StaticBlock'
+  ) {
+    return null
+  }
+  if (type === 'AwaitExpression' || (type === 'ForOfStatement' && astNode.await === true)) {
+    const loc = astNode.loc as { start?: { line?: number; column?: number } } | undefined
+    const line = typeof loc?.start?.line === 'number' && loc.start.line > 0 ? loc.start.line : 1
+    const column = typeof loc?.start?.column === 'number' && loc.start.column >= 0 ? loc.start.column + 1 : 1
+    return { line, column }
+  }
+  for (const key of Object.keys(astNode)) {
+    if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'range') {
+      continue
+    }
+    const child = astNode[key]
+    if (child && typeof child === 'object') {
+      const found = findTopLevelAwait(child)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+function findUnsupportedFeatureError(
+  filePath: string,
+  content: string,
+  ast: Program,
+): JsSyntaxError | undefined {
+  if (content.startsWith('#!')) {
+    return {
+      path: filePath,
+      line: 1,
+      column: 1,
+      message: 'Hashbang (#!) lines are not supported in browser JavaScript modules.',
+    }
+  }
+  const tla = findTopLevelAwait(ast.body)
+  if (tla) {
+    return {
+      path: filePath,
+      line: tla.line,
+      column: tla.column,
+      message:
+        'Top-level await is not supported in browser JavaScript modules. Wrap it in an async function instead.',
+    }
+  }
+  return undefined
 }
 
 function normalizeRelativeSegments(fromPath: string, specifier: string): string {
@@ -263,23 +332,29 @@ function inspectProgram(filePath: string, content: string, ast: Program): Parsed
   }
 }
 
-function resolveModuleExports(
+function resolveModuleExportsInner(
   filePath: string,
   parsedMap: ReadonlyMap<string, ParsedModuleInfo>,
   modulePaths: ReadonlySet<string>,
-  visiting: Set<string> = new Set(),
-): { exportNames: string[]; hasDefault: boolean } {
+  memo: Map<string, ResolvedExports>,
+  visiting: Set<string>,
+): { result: ResolvedExports; hitCycle: boolean } {
+  const cached = memo.get(filePath)
+  if (cached) {
+    return { result: cached, hitCycle: false }
+  }
   if (visiting.has(filePath)) {
-    return { exportNames: [], hasDefault: false }
+    return { result: { exportNames: [], hasDefault: false }, hitCycle: true }
   }
   const info = parsedMap.get(filePath)
   if (!info) {
-    return { exportNames: [], hasDefault: false }
+    return { result: { exportNames: [], hasDefault: false }, hitCycle: false }
   }
 
   visiting.add(filePath)
   const names: string[] = [...info.directExports]
   let hasDefault = info.hasDirectDefault
+  let hitCycle = false
 
   for (const reExport of info.namedReExports) {
     if (reExport.exported === 'default') {
@@ -299,13 +374,27 @@ function resolveModuleExports(
       continue
     }
     const targetPath = resolveModuleSpecifier(filePath, wild.specifier, modulePaths)
-    const targetExports = resolveModuleExports(targetPath, parsedMap, modulePaths, visiting)
+    const target = resolveModuleExportsInner(targetPath, parsedMap, modulePaths, memo, visiting)
+    if (target.hitCycle) hitCycle = true
     // Per ES spec, `export * from` forwards all named exports except `default`.
-    names.push(...targetExports.exportNames)
+    names.push(...target.result.exportNames)
   }
 
   visiting.delete(filePath)
-  return { exportNames: dedupePreserveOrder(names), hasDefault }
+  const result: ResolvedExports = { exportNames: dedupePreserveOrder(names), hasDefault }
+  if (!hitCycle || visiting.size === 0) {
+    memo.set(filePath, result)
+  }
+  return { result, hitCycle }
+}
+
+function resolveModuleExports(
+  filePath: string,
+  parsedMap: ReadonlyMap<string, ParsedModuleInfo>,
+  modulePaths: ReadonlySet<string>,
+  memo: Map<string, ResolvedExports>,
+): ResolvedExports {
+  return resolveModuleExportsInner(filePath, parsedMap, modulePaths, memo, new Set()).result
 }
 
 function collectJsFiles(files: readonly RuntimeFile[], entryPath: string): {
@@ -368,35 +457,39 @@ export function analyzeJavaScriptProject(
           exportNames: [],
           hasDefault: false,
         },
-        exportOrigins: {},
+        exportOrigins: Object.create(null) as Record<string, JsExportOrigin[]>,
       }
     }
 
+    const unsupportedError = findUnsupportedFeatureError(safeEntry, entryFile.content, ast)
     const info = inspectProgram(safeEntry, entryFile.content, ast)
     if (!info.hasEsmStatement) {
       return {
         moduleProgram: false,
+        ...(unsupportedError ? { syntaxError: unsupportedError } : {}),
         entry: {
           path: safeEntry,
           topLevelNames: info.topLevelNames,
           exportNames: [],
           hasDefault: false,
         },
-        exportOrigins: {},
+        exportOrigins: Object.create(null) as Record<string, JsExportOrigin[]>,
       }
     }
 
     const parsedMap = new Map<string, ParsedModuleInfo>([[safeEntry, info]])
-    const resolvedEntry = resolveModuleExports(safeEntry, parsedMap, modulePaths)
+    const exportMemo = new Map<string, ResolvedExports>()
+    const resolvedEntry = resolveModuleExports(safeEntry, parsedMap, modulePaths, exportMemo)
     return {
       moduleProgram: true,
+      ...(unsupportedError ? { syntaxError: unsupportedError } : {}),
       entry: {
         path: safeEntry,
         topLevelNames: info.topLevelNames,
         exportNames: resolvedEntry.exportNames,
         hasDefault: resolvedEntry.hasDefault,
       },
-      exportOrigins: {},
+      exportOrigins: Object.create(null) as Record<string, JsExportOrigin[]>,
     }
   }
 
@@ -413,6 +506,10 @@ export function analyzeJavaScriptProject(
         locations: true,
         allowHashBang: true,
       })
+      const unsupportedError = findUnsupportedFeatureError(file.path, file.content, ast)
+      if (unsupportedError && !firstSyntaxError) {
+        firstSyntaxError = unsupportedError
+      }
       parsedMap.set(file.path, inspectProgram(file.path, file.content, ast))
     } catch (error) {
       if (!firstSyntaxError) {
@@ -421,19 +518,22 @@ export function analyzeJavaScriptProject(
     }
   }
 
+  const exportMemo = new Map<string, ResolvedExports>()
   const entryInfo = parsedMap.get(safeEntry)
   const entryResolved = entryInfo
-    ? resolveModuleExports(safeEntry, parsedMap, modulePaths)
+    ? resolveModuleExports(safeEntry, parsedMap, modulePaths, exportMemo)
     : { exportNames: [], hasDefault: false }
 
-  const exportOrigins: Record<string, JsExportOrigin[]> = {}
+  const exportOrigins: Record<string, JsExportOrigin[]> = Object.create(null)
   for (const file of jsFiles) {
     if (file.path === safeEntry) continue
     if (!parsedMap.has(file.path)) continue
-    const resolved = resolveModuleExports(file.path, parsedMap, modulePaths)
+    const resolved = resolveModuleExports(file.path, parsedMap, modulePaths, exportMemo)
     const relativeFromEntry = computeRelativeFromEntry(safeEntry, file.path)
     for (const exportName of resolved.exportNames) {
-      const list = exportOrigins[exportName] ?? (exportOrigins[exportName] = [])
+      const list = Object.hasOwn(exportOrigins, exportName)
+        ? exportOrigins[exportName]
+        : (exportOrigins[exportName] = [])
       if (!list.some((item) => item.path === file.path)) {
         list.push({ path: file.path, relativeFromEntry })
       }
@@ -459,6 +559,11 @@ interface TextEdit {
   start: number
   end: number
   replacement: string
+}
+
+interface LiveImportBinding {
+  tempVar: string
+  prop: string
 }
 
 function countChar(text: string, target: string): number {
@@ -513,11 +618,502 @@ function collectImportExpressions(node: unknown, out: ImportExpression[]): void 
   }
 }
 
+function collectVarDeclsInFunction(node: unknown, out: Set<string>): void {
+  if (!node || typeof node !== 'object') return
+  if (Array.isArray(node)) {
+    for (const item of node) collectVarDeclsInFunction(item, out)
+    return
+  }
+  const astNode = node as Record<string, unknown>
+  const type = astNode.type
+  if (
+    type === 'FunctionDeclaration' ||
+    type === 'FunctionExpression' ||
+    type === 'ArrowFunctionExpression' ||
+    type === 'StaticBlock'
+  ) {
+    return
+  }
+  if (type === 'VariableDeclaration' && astNode.kind === 'var') {
+    const decls = astNode.declarations as Array<{ id: Pattern }>
+    const names: string[] = []
+    for (const decl of decls) collectPatternNames(decl.id, names)
+    for (const name of names) out.add(name)
+    return
+  }
+  for (const key of Object.keys(astNode)) {
+    if (key === 'type' || key === 'start' || key === 'end' || key === 'loc' || key === 'range') {
+      continue
+    }
+    const child = astNode[key]
+    if (child && typeof child === 'object') {
+      collectVarDeclsInFunction(child, out)
+    }
+  }
+}
+
+function collectBlockLexicalDecls(statements: readonly unknown[], out: Set<string>): void {
+  for (const raw of statements) {
+    if (!raw || typeof raw !== 'object') continue
+    const stmt = raw as Record<string, unknown>
+    if (stmt.type === 'VariableDeclaration' && stmt.kind !== 'var') {
+      const decls = stmt.declarations as Array<{ id: Pattern }>
+      const names: string[] = []
+      for (const decl of decls) collectPatternNames(decl.id, names)
+      for (const name of names) out.add(name)
+    } else if (
+      (stmt.type === 'FunctionDeclaration' || stmt.type === 'ClassDeclaration') &&
+      stmt.id &&
+      typeof stmt.id === 'object'
+    ) {
+      const id = stmt.id as { name?: string }
+      if (id.name) out.add(id.name)
+    }
+  }
+}
+
+function collectLiveBindingEdits(
+  ast: Program,
+  importedBindings: ReadonlyMap<string, LiveImportBinding>,
+  edits: TextEdit[],
+): void {
+  if (importedBindings.size === 0) return
+  const scopeStack: Set<string>[] = []
+
+  const isShadowed = (name: string): boolean => {
+    for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
+      if (scopeStack[i].has(name)) return true
+    }
+    return false
+  }
+
+  const lookupBinding = (name: string): LiveImportBinding | undefined => {
+    if (isShadowed(name)) return undefined
+    return importedBindings.get(name)
+  }
+
+  const bindingReadExpr = (binding: LiveImportBinding): string =>
+    `${binding.tempVar}[${JSON.stringify(binding.prop)}]`
+
+  const bindingCalleeExpr = (binding: LiveImportBinding): string =>
+    `__hafa_get__(${binding.tempVar}, ${JSON.stringify(binding.prop)})`
+
+  const visitPattern = (node: unknown, mode: 'binding' | 'assign'): void => {
+    if (!node || typeof node !== 'object') return
+    const p = node as Record<string, unknown>
+    switch (p.type) {
+      case 'Identifier':
+        if (mode === 'assign') {
+          const binding = lookupBinding(String(p.name))
+          if (binding) {
+            edits.push({
+              start: p.start as number,
+              end: p.end as number,
+              replacement: bindingReadExpr(binding),
+            })
+          }
+        }
+        break
+      case 'ObjectPattern': {
+        const props = p.properties as Array<Record<string, unknown>>
+        for (const prop of props) {
+          if (prop.type === 'RestElement') {
+            visitPattern(prop.argument, mode)
+            continue
+          }
+          if (prop.computed) {
+            visitExpr(prop.key, false)
+          }
+          if (mode === 'assign' && prop.shorthand === true) {
+            const keyNode = prop.key as Record<string, unknown>
+            const valNode = prop.value as Record<string, unknown>
+            if (valNode.type === 'Identifier') {
+              const binding = lookupBinding(String(valNode.name))
+              if (binding) {
+                edits.push({
+                  start: prop.start as number,
+                  end: prop.end as number,
+                  replacement: `${String(keyNode.name)}: ${bindingReadExpr(binding)}`,
+                })
+              }
+              continue
+            }
+            if (valNode.type === 'AssignmentPattern') {
+              const leftNode = valNode.left as Record<string, unknown>
+              if (leftNode.type === 'Identifier') {
+                const binding = lookupBinding(String(leftNode.name))
+                if (binding) {
+                  edits.push({
+                    start: leftNode.start as number,
+                    end: leftNode.end as number,
+                    replacement: `${String(keyNode.name)}: ${bindingReadExpr(binding)}`,
+                  })
+                }
+              } else {
+                visitPattern(valNode.left, 'assign')
+              }
+              visitExpr(valNode.right, false)
+              continue
+            }
+          }
+          visitPattern(prop.value, mode)
+        }
+        break
+      }
+      case 'ArrayPattern': {
+        const elems = p.elements as Array<unknown>
+        for (const elem of elems) {
+          if (elem) visitPattern(elem, mode)
+        }
+        break
+      }
+      case 'RestElement':
+        visitPattern(p.argument, mode)
+        break
+      case 'AssignmentPattern':
+        visitPattern(p.left, mode)
+        visitExpr(p.right, false)
+        break
+      case 'MemberExpression':
+        visitExpr(p, false)
+        break
+      default:
+        break
+    }
+  }
+
+  const visitFunction = (fn: Record<string, unknown>): void => {
+    const scope = new Set<string>()
+    if (fn.type === 'FunctionExpression' && fn.id && typeof fn.id === 'object') {
+      const idName = (fn.id as { name?: string }).name
+      if (idName) scope.add(idName)
+    }
+    const params = fn.params as Pattern[]
+    const paramNames: string[] = []
+    for (const param of params) collectPatternNames(param, paramNames)
+    for (const name of paramNames) scope.add(name)
+
+    const body = fn.body as Record<string, unknown>
+    if (body.type === 'BlockStatement') {
+      collectVarDeclsInFunction(body.body, scope)
+      collectBlockLexicalDecls(body.body as unknown[], scope)
+    }
+
+    scopeStack.push(scope)
+    for (const param of params) {
+      visitPattern(param, 'binding')
+    }
+    if (body.type === 'BlockStatement') {
+      for (const stmt of body.body as unknown[]) {
+        visitStmt(stmt)
+      }
+    } else {
+      visitExpr(body, false)
+    }
+    scopeStack.pop()
+  }
+
+  const visitClass = (cls: Record<string, unknown>): void => {
+    if (cls.superClass) {
+      visitExpr(cls.superClass, false)
+    }
+    let pushed = false
+    if (cls.type === 'ClassExpression' && cls.id && typeof cls.id === 'object') {
+      const idName = (cls.id as { name?: string }).name
+      if (idName) {
+        scopeStack.push(new Set([idName]))
+        pushed = true
+      }
+    }
+    const body = cls.body as { body?: Array<Record<string, unknown>> } | undefined
+    for (const member of body?.body ?? []) {
+      if (member.type === 'StaticBlock') {
+        const scope = new Set<string>()
+        collectVarDeclsInFunction(member.body, scope)
+        collectBlockLexicalDecls(member.body as unknown[], scope)
+        scopeStack.push(scope)
+        for (const stmt of member.body as unknown[]) visitStmt(stmt)
+        scopeStack.pop()
+        continue
+      }
+      if (member.computed && member.key) {
+        visitExpr(member.key, false)
+      }
+      if (member.value) {
+        visitExpr(member.value, false)
+      }
+    }
+    if (pushed) scopeStack.pop()
+  }
+
+  const visitExpr = (node: unknown, asCallee: boolean): void => {
+    if (!node || typeof node !== 'object') return
+    const expr = node as Record<string, unknown>
+    switch (expr.type) {
+      case 'Identifier': {
+        const binding = lookupBinding(String(expr.name))
+        if (binding) {
+          edits.push({
+            start: expr.start as number,
+            end: expr.end as number,
+            replacement: asCallee ? bindingCalleeExpr(binding) : bindingReadExpr(binding),
+          })
+        }
+        break
+      }
+      case 'ParenthesizedExpression':
+        visitExpr(expr.expression, asCallee)
+        break
+      case 'CallExpression':
+        visitExpr(expr.callee, true)
+        for (const arg of expr.arguments as unknown[]) visitExpr(arg, false)
+        break
+      case 'NewExpression':
+        visitExpr(expr.callee, false)
+        for (const arg of expr.arguments as unknown[]) visitExpr(arg, false)
+        break
+      case 'TaggedTemplateExpression':
+        visitExpr(expr.tag, true)
+        visitExpr(expr.quasi, false)
+        break
+      case 'MemberExpression':
+        visitExpr(expr.object, false)
+        if (expr.computed) visitExpr(expr.property, false)
+        break
+      case 'ChainExpression':
+        visitExpr(expr.expression, false)
+        break
+      case 'ObjectExpression': {
+        for (const prop of expr.properties as Array<Record<string, unknown>>) {
+          if (prop.type === 'SpreadElement') {
+            visitExpr(prop.argument, false)
+            continue
+          }
+          if (prop.shorthand === true) {
+            const keyNode = prop.key as Record<string, unknown>
+            const valNode = prop.value as Record<string, unknown>
+            if (keyNode.type === 'Identifier' && valNode.type === 'Identifier') {
+              const binding = lookupBinding(String(valNode.name))
+              if (binding) {
+                edits.push({
+                  start: prop.start as number,
+                  end: prop.end as number,
+                  replacement: `${String(keyNode.name)}: ${bindingReadExpr(binding)}`,
+                })
+              }
+              continue
+            }
+          }
+          if (prop.computed) visitExpr(prop.key, false)
+          visitExpr(prop.value, false)
+        }
+        break
+      }
+      case 'ArrayExpression':
+        for (const elem of expr.elements as unknown[]) {
+          if (elem) visitExpr(elem, false)
+        }
+        break
+      case 'SpreadElement':
+        visitExpr(expr.argument, false)
+        break
+      case 'AssignmentExpression':
+        visitPattern(expr.left, 'assign')
+        visitExpr(expr.right, false)
+        break
+      case 'UpdateExpression':
+        visitExpr(expr.argument, false)
+        break
+      case 'UnaryExpression':
+      case 'AwaitExpression':
+      case 'YieldExpression':
+        if (expr.argument) visitExpr(expr.argument, false)
+        break
+      case 'BinaryExpression':
+      case 'LogicalExpression':
+        visitExpr(expr.left, false)
+        visitExpr(expr.right, false)
+        break
+      case 'ConditionalExpression':
+        visitExpr(expr.test, false)
+        visitExpr(expr.consequent, false)
+        visitExpr(expr.alternate, false)
+        break
+      case 'SequenceExpression':
+        for (const sub of expr.expressions as unknown[]) visitExpr(sub, false)
+        break
+      case 'TemplateLiteral':
+        for (const sub of expr.expressions as unknown[]) visitExpr(sub, false)
+        break
+      case 'FunctionExpression':
+      case 'ArrowFunctionExpression':
+        visitFunction(expr)
+        break
+      case 'ClassExpression':
+        visitClass(expr)
+        break
+      case 'ImportExpression':
+        visitExpr(expr.source, false)
+        break
+      case 'MetaProperty':
+      case 'Literal':
+      case 'ThisExpression':
+      case 'Super':
+      case 'PrivateIdentifier':
+        break
+      default:
+        break
+    }
+  }
+
+  const visitStmt = (node: unknown): void => {
+    if (!node || typeof node !== 'object') return
+    const stmt = node as Record<string, unknown>
+    switch (stmt.type) {
+      case 'ImportDeclaration':
+      case 'ExportAllDeclaration':
+      case 'EmptyStatement':
+      case 'DebuggerStatement':
+      case 'BreakStatement':
+      case 'ContinueStatement':
+        break
+      case 'ExportNamedDeclaration':
+        if (stmt.declaration) visitStmt(stmt.declaration)
+        break
+      case 'ExportDefaultDeclaration': {
+        const decl = stmt.declaration as Record<string, unknown>
+        if (decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') {
+          visitStmt(decl)
+        } else {
+          visitExpr(decl, false)
+        }
+        break
+      }
+      case 'VariableDeclaration':
+        for (const decl of stmt.declarations as Array<Record<string, unknown>>) {
+          visitPattern(decl.id, 'binding')
+          if (decl.init) visitExpr(decl.init, false)
+        }
+        break
+      case 'FunctionDeclaration':
+        visitFunction(stmt)
+        break
+      case 'ClassDeclaration':
+        visitClass(stmt)
+        break
+      case 'BlockStatement': {
+        const scope = new Set<string>()
+        collectBlockLexicalDecls(stmt.body as unknown[], scope)
+        scopeStack.push(scope)
+        for (const inner of stmt.body as unknown[]) visitStmt(inner)
+        scopeStack.pop()
+        break
+      }
+      case 'ExpressionStatement':
+        visitExpr(stmt.expression, false)
+        break
+      case 'ReturnStatement':
+      case 'ThrowStatement':
+        if (stmt.argument) visitExpr(stmt.argument, false)
+        break
+      case 'IfStatement':
+        visitExpr(stmt.test, false)
+        visitStmt(stmt.consequent)
+        if (stmt.alternate) visitStmt(stmt.alternate)
+        break
+      case 'SwitchStatement': {
+        visitExpr(stmt.discriminant, false)
+        const scope = new Set<string>()
+        const cases = stmt.cases as Array<Record<string, unknown>>
+        for (const c of cases) {
+          collectBlockLexicalDecls(c.consequent as unknown[], scope)
+        }
+        scopeStack.push(scope)
+        for (const c of cases) {
+          if (c.test) visitExpr(c.test, false)
+          for (const inner of c.consequent as unknown[]) visitStmt(inner)
+        }
+        scopeStack.pop()
+        break
+      }
+      case 'WhileStatement':
+      case 'DoWhileStatement':
+        visitExpr(stmt.test, false)
+        visitStmt(stmt.body)
+        break
+      case 'ForStatement': {
+        const scope = new Set<string>()
+        const init = stmt.init as Record<string, unknown> | null
+        if (init && init.type === 'VariableDeclaration' && init.kind !== 'var') {
+          collectBlockLexicalDecls([init], scope)
+        }
+        scopeStack.push(scope)
+        if (init) {
+          if (init.type === 'VariableDeclaration') visitStmt(init)
+          else visitExpr(init, false)
+        }
+        if (stmt.test) visitExpr(stmt.test, false)
+        if (stmt.update) visitExpr(stmt.update, false)
+        visitStmt(stmt.body)
+        scopeStack.pop()
+        break
+      }
+      case 'ForInStatement':
+      case 'ForOfStatement': {
+        const scope = new Set<string>()
+        const left = stmt.left as Record<string, unknown>
+        if (left.type === 'VariableDeclaration' && left.kind !== 'var') {
+          collectBlockLexicalDecls([left], scope)
+        }
+        scopeStack.push(scope)
+        if (left.type === 'VariableDeclaration') visitStmt(left)
+        else visitPattern(left, 'assign')
+        visitExpr(stmt.right, false)
+        visitStmt(stmt.body)
+        scopeStack.pop()
+        break
+      }
+      case 'TryStatement': {
+        visitStmt(stmt.block)
+        const handler = stmt.handler as Record<string, unknown> | null
+        if (handler) {
+          const scope = new Set<string>()
+          if (handler.param) {
+            const names: string[] = []
+            collectPatternNames(handler.param as Pattern, names)
+            for (const name of names) scope.add(name)
+          }
+          scopeStack.push(scope)
+          if (handler.param) visitPattern(handler.param, 'binding')
+          visitStmt(handler.body)
+          scopeStack.pop()
+        }
+        if (stmt.finalizer) visitStmt(stmt.finalizer)
+        break
+      }
+      case 'LabeledStatement':
+        visitStmt(stmt.body)
+        break
+      case 'WithStatement':
+        visitExpr(stmt.object, false)
+        visitStmt(stmt.body)
+        break
+      default:
+        break
+    }
+  }
+
+  for (const stmt of ast.body) {
+    visitStmt(stmt)
+  }
+}
+
 function formatImportDeclaration(
   stmt: ImportDeclaration,
   filePath: string,
   modulePaths: ReadonlySet<string>,
   counter: { next: number },
+  importedBindings: Map<string, LiveImportBinding>,
 ): string {
   const specifier = String(stmt.source.value ?? '')
   const resolved = resolveModuleSpecifier(filePath, specifier, modulePaths)
@@ -527,52 +1123,22 @@ function formatImportDeclaration(
     return `${reqCall};`
   }
 
-  let defaultLocal: string | null = null
-  let namespaceLocal: string | null = null
-  const namedPairs: Array<{ imported: string; local: string }> = []
+  const tempVar = `__hafa_imp_${counter.next++}__`
+  const parts = [`const ${tempVar} = ${reqCall};`]
 
   for (const spec of stmt.specifiers) {
-    if (spec.type === 'ImportDefaultSpecifier') {
-      defaultLocal = spec.local.name
-    } else if (spec.type === 'ImportNamespaceSpecifier') {
-      namespaceLocal = spec.local.name
+    if (spec.type === 'ImportNamespaceSpecifier') {
+      parts.push(`const ${spec.local.name} = ${tempVar};`)
+    } else if (spec.type === 'ImportDefaultSpecifier') {
+      importedBindings.set(spec.local.name, { tempVar, prop: 'default' })
     } else if (spec.type === 'ImportSpecifier') {
-      namedPairs.push({
-        imported: getExportKeyName(spec.imported),
-        local: spec.local.name,
+      importedBindings.set(spec.local.name, {
+        tempVar,
+        prop: getExportKeyName(spec.imported),
       })
     }
   }
 
-  // Single simple forms
-  if (defaultLocal && !namespaceLocal && namedPairs.length === 0) {
-    return `const ${defaultLocal} = ${reqCall}.default;`
-  }
-  if (namespaceLocal && !defaultLocal && namedPairs.length === 0) {
-    return `const ${namespaceLocal} = ${reqCall};`
-  }
-  if (namedPairs.length > 0 && !defaultLocal && !namespaceLocal) {
-    const destruct = namedPairs
-      .map(({ imported, local }) => `${JSON.stringify(imported)}: ${local}`)
-      .join(', ')
-    return `const { ${destruct} } = ${reqCall};`
-  }
-
-  // Combined forms (e.g. `import def, { a, b } from './mod.js'` or `import def, * as ns from './mod.js'`)
-  const tempVar = `__hafa_imp_${counter.next++}__`
-  const parts = [`const ${tempVar} = ${reqCall};`]
-  if (defaultLocal) {
-    parts.push(`const ${defaultLocal} = ${tempVar}.default;`)
-  }
-  if (namespaceLocal) {
-    parts.push(`const ${namespaceLocal} = ${tempVar};`)
-  }
-  if (namedPairs.length > 0) {
-    const destruct = namedPairs
-      .map(({ imported, local }) => `${JSON.stringify(imported)}: ${local}`)
-      .join(', ')
-    parts.push(`const { ${destruct} } = ${tempVar};`)
-  }
   return parts.join(' ')
 }
 
@@ -590,27 +1156,41 @@ function transformModuleSource(
     sourceType: 'module',
     locations: true,
     allowHashBang: true,
+    preserveParens: true,
   })
 
   const edits: TextEdit[] = []
   const hoistedExportLines: string[] = []
   const trailingExportLines: string[] = []
   const counter = { next: 0 }
+  const importedBindings = new Map<string, LiveImportBinding>()
 
+  // First pass: register all imports so `export { importedName }` knows live bindings even if reordered.
   for (const stmt of ast.body) {
     if (stmt.type === 'ImportDeclaration') {
       edits.push({
         start: stmt.start,
         end: stmt.end,
-        replacement: formatImportDeclaration(stmt, filePath, modulePaths, counter),
+        replacement: formatImportDeclaration(
+          stmt,
+          filePath,
+          modulePaths,
+          counter,
+          importedBindings,
+        ),
       })
+    }
+  }
+
+  for (const stmt of ast.body) {
+    if (stmt.type === 'ImportDeclaration') {
       continue
     }
 
     if (stmt.type === 'ExportNamedDeclaration') {
       const exportStmt = stmt as ExportNamedDeclaration
       if (exportStmt.declaration) {
-        // Strip only `export ` prefix so inner nodes (like dynamic import()) remain disjoint.
+        // Strip only `export ` prefix so inner nodes (like dynamic import() or live bindings) remain disjoint.
         edits.push({
           start: exportStmt.start,
           end: exportStmt.declaration.start,
@@ -652,12 +1232,18 @@ function transformModuleSource(
         for (const spec of exportStmt.specifiers) {
           const local = getExportKeyName(spec.local)
           const exported = getExportKeyName(spec.exported)
-          trailingExportLines.push(formatLiveExportLine(exported, local))
+          const binding = importedBindings.get(local)
+          const localExpr = binding
+            ? `${binding.tempVar}[${JSON.stringify(binding.prop)}]`
+            : local
+          trailingExportLines.push(formatLiveExportLine(exported, localExpr))
         }
+        // Replace removed `export { ... }` with `;` so a prior line without a semicolon
+        // cannot merge with a following line starting with `(` or `[`.
         edits.push({
           start: exportStmt.start,
           end: exportStmt.end,
-          replacement: '',
+          replacement: ';',
         })
       }
       continue
@@ -708,11 +1294,14 @@ function transformModuleSource(
         edits.push({
           start: allStmt.start,
           end: allStmt.end,
-          replacement: `const ${tempVar} = __hafa_require__(${JSON.stringify(resolved)}); for (const __hafa_k__ of Object.keys(${tempVar})) { if (__hafa_k__ !== "default" && !Object.prototype.hasOwnProperty.call(__hafa_exports__, __hafa_k__)) { Object.defineProperty(__hafa_exports__, __hafa_k__, Object.getOwnPropertyDescriptor(${tempVar}, __hafa_k__)); } }`,
+          replacement: `const ${tempVar} = __hafa_require__(${JSON.stringify(resolved)}); for (const __hafa_k__ of Object.keys(${tempVar})) { if (__hafa_k__ !== "default" && !Object.prototype.hasOwnProperty.call(__hafa_exports__, __hafa_k__)) { Object.defineProperty(__hafa_exports__, __hafa_k__, Object.getOwnPropertyDescriptor(${tempVar}, __hafa_k__)); } };`,
         })
       }
     }
   }
+
+  // Rewrite all live references to imported bindings (respecting lexical shadowing).
+  collectLiveBindingEdits(ast, importedBindings, edits)
 
   // Rewrite every dynamic `import(expr)` via disjoint prefix/suffix edits.
   const importExpressions: ImportExpression[] = []
@@ -741,7 +1330,7 @@ function transformModuleSource(
  * - Single-file programs with no ESM statement (or unparseable legacy programs) return verbatim,
  *   unwrapped, so top-level bindings remain global and QuickJS reports any syntax error directly.
  * - Module programs (multi-file or containing import/export statements) are wrapped in per-module
- *   scopes; the bundle evaluates to the entry module's exports object.
+ *   scopes with live ES module bindings; the bundle evaluates to the entry module's exports object.
  */
 export function bundleJavaScriptProject(
   files: readonly RuntimeFile[],
@@ -768,15 +1357,16 @@ export function bundleJavaScriptProject(
   }
 
   const modulePaths = new Set(jsFiles.map((file) => file.path))
-  const modules: Record<string, string> = {}
+  const modules: Record<string, string> = Object.create(null)
   for (const file of jsFiles) {
     modules[file.path] = transformModuleSource(file.path, file.content, modulePaths)
   }
 
   const moduleObject = JSON.stringify(modules).split('<').join('\\u003c')
   const code = `(() => {
-const __hafa_modules__ = ${moduleObject};
+const __hafa_modules__ = Object.assign(Object.create(null), ${moduleObject});
 const __hafa_cache__ = Object.create(null);
+function __hafa_get__(mod, key) { return mod[key]; }
 function __hafa_resolve__(fromPath, specifier) {
   if (!specifier.startsWith(".") && !specifier.startsWith("/")) return specifier;
   const slash = fromPath.lastIndexOf("/");
@@ -803,17 +1393,17 @@ function __hafa_resolve__(fromPath, specifier) {
   return base;
 }
 function __hafa_require__(path) {
-  if (__hafa_cache__[path]) return __hafa_cache__[path].exports;
+  if (Object.prototype.hasOwnProperty.call(__hafa_cache__, path)) return __hafa_cache__[path].exports;
+  if (!Object.prototype.hasOwnProperty.call(__hafa_modules__, path)) throw new Error("Cannot find module " + path);
   const source = __hafa_modules__[path];
-  if (source === undefined) throw new Error("Cannot find module " + path);
-  const module = { exports: Object.create(null) };
-  __hafa_cache__[path] = module;
-  const __hafa_exports__ = module.exports;
+  const __hafa_module__ = { exports: Object.create(null) };
+  __hafa_cache__[path] = __hafa_module__;
+  const __hafa_exports__ = __hafa_module__.exports;
   const fn = typeof __hafa_compile_module__ === "function"
     ? __hafa_compile_module__(path, source)
-    : new Function("__hafa_require__", "__hafa_dynamic_import__", "__hafa_exports__", "module", source + "\\nreturn module.exports;");
-  module.exports = fn(__hafa_require__, __hafa_dynamic_import__, __hafa_exports__, module);
-  return module.exports;
+    : new Function("__hafa_require__", "__hafa_dynamic_import__", "__hafa_exports__", "__hafa_module__", "__hafa_get__", "'use strict';" + source + "\\nreturn __hafa_module__.exports;");
+  __hafa_module__.exports = fn(__hafa_require__, __hafa_dynamic_import__, __hafa_exports__, __hafa_module__, __hafa_get__);
+  return __hafa_module__.exports;
 }
 function __hafa_dynamic_import__(fromPath, specifier) {
   return Promise.resolve().then(function() {

@@ -96,13 +96,18 @@ if (depKeys.length !== 1 || depKeys[0] !== 'acorn') {
 
 // 5. JS analysis must not use RegExp literals or RegExp constructor on program text.
 const jsAnalysisDistPath = path.join(PACKAGE_ROOT, 'dist', 'js-analysis.js')
-// Check compiled JS if present, and also check raw TypeScript source for RegExp usage.
+// Check raw TypeScript source AND compiled JS (build must run before lint).
 const jsAnalysisSrc = readFileSync(path.join(SRC_DIR, 'js-analysis.ts'), 'utf8')
 if (/\bnew\s+RegExp\b|\bRegExp\s*\(/.test(jsAnalysisSrc)) {
   errors.push('src/js-analysis.ts must not use RegExp.')
 }
+let distCode
 try {
-  const distCode = readFileSync(jsAnalysisDistPath, 'utf8')
+  distCode = readFileSync(jsAnalysisDistPath, 'utf8')
+} catch {
+  errors.push('dist/js-analysis.js is missing; run `npm run build` before `npm run lint`.')
+}
+if (distCode !== undefined) {
   const ast = parse(distCode, { ecmaVersion: 'latest', sourceType: 'module' })
   walkAst(ast, (node) => {
     if (node.type === 'Literal' && node.regex) {
@@ -116,8 +121,6 @@ try {
       errors.push('dist/js-analysis.js must not invoke RegExp.')
     }
   })
-} catch {
-  // dist/js-analysis.js may not exist yet before first build; build + lint covers it.
 }
 
 if (errors.length > 0) {

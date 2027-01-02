@@ -74,6 +74,17 @@ describe('traceback: locateError', () => {
       path: 'main.rb',
       line: 2,
     })
+
+    // Interactive Ruby vm.evalAsync syntax error embeds learner file:line after `:in 'Binding#eval': `
+    const interactiveSyntaxTb =
+      "eval_async:59:in 'Binding#eval': main.rb:3: syntax error, unexpected end-of-input (SyntaxError)"
+    assert.deepEqual(locateError('ruby', interactiveSyntaxTb, ['main.rb']), {
+      path: 'main.rb',
+      line: 3,
+    })
+
+    // When projectPaths are given, internal frames are never returned as a fallback
+    assert.equal(locateError('ruby', "eval_async:59:in 'eval': internal error", ['main.rb']), undefined)
   })
 
   it('finds JavaScript stack trace and syntax error locations', () => {
@@ -85,6 +96,16 @@ describe('traceback: locateError', () => {
     assert.deepEqual(locateError('javascript', stack, ['main.js', 'src/math.js']), {
       path: 'src/math.js',
       line: 6,
+    })
+
+    const missingModuleStack = [
+      'Error: Cannot find module missing.js',
+      '    at __hafa_require__ (<hafa-bundle>:32)',
+      '    at <anonymous> (main.js:1)',
+    ].join('\n')
+    assert.deepEqual(locateError('javascript', missingModuleStack, ['main.js']), {
+      path: 'main.js',
+      line: 1,
     })
 
     const syntax = 'SyntaxError: Unexpected token (src/broken.js:5:8)'

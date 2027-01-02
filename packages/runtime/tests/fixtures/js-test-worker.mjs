@@ -68,11 +68,12 @@ self.onmessage = async (event) => {
   }
   if (msg.type === 'load_bytes') {
     try {
-      resetQuickJsCache()
+      if (msg.resetCache !== false) resetQuickJsCache()
       let onReadyCount = 0
       const qjs = await loadQuickJs({
         wasmBytes: msg.wasmBytes,
         integrity: msg.integrity,
+        preverified: msg.preverified,
         onReady: () => {
           onReadyCount += 1
         },
@@ -91,10 +92,52 @@ self.onmessage = async (event) => {
         },
         { post: (ev) => events.push(ev) },
       )
-      self.postMessage({ type: 'load_bytes_result', id: msg.id, ok: true, events, onReadyCount })
+      self.postMessage({
+        type: 'load_bytes_result',
+        id: msg.id,
+        ok: true,
+        events,
+        onReadyCount,
+        hasSubtle: Boolean(globalThis.crypto?.subtle),
+      })
     } catch (error) {
       self.postMessage({
         type: 'load_bytes_result',
+        id: msg.id,
+        ok: false,
+        errorName: error instanceof Error ? error.name : 'Error',
+        message: error instanceof Error ? error.message : String(error),
+        hasSubtle: Boolean(globalThis.crypto?.subtle),
+      })
+    }
+    return
+  }
+  if (msg.type === 'load_url_with_integrity') {
+    try {
+      if (msg.resetCache !== false) resetQuickJsCache()
+      const qjs = await loadQuickJs({
+        wasmUrl: msg.wasmUrl,
+        integrity: msg.integrity,
+        preverified: msg.preverified,
+      })
+      const events = []
+      await runJavaScript(
+        qjs,
+        {
+          id: msg.id,
+          language: 'javascript',
+          mode: 'oneshot',
+          entryPath: 'main.js',
+          files: [{ path: 'main.js', content: 'console.log(21 * 2)' }],
+          limits: { executionMs: 3000, startupMs: 30000, outputChars: 10000 },
+          assets: {},
+        },
+        { post: (ev) => events.push(ev) },
+      )
+      self.postMessage({ type: 'load_url_result', id: msg.id, ok: true, events })
+    } catch (error) {
+      self.postMessage({
+        type: 'load_url_result',
         id: msg.id,
         ok: false,
         errorName: error instanceof Error ? error.name : 'Error',
@@ -127,10 +170,13 @@ self.onmessage = async (event) => {
         decode(vm, ctx) {
           try {
             if (ctx.outcome === 'timeout') {
-              return { status: 'timeout', message: 'Timed out' }
+              return { status: 'timeout', message: 'Timed out', outcome: ctx.outcome }
+            }
+            if (ctx.outcome === 'output_limit') {
+              return { status: 'fail', message: 'Output limit reached', outcome: ctx.outcome }
             }
             if (ctx.outcome === 'program_error' && !msg.check.readsError) {
-              return { status: 'not_run', message: 'Not run: fix the error first' }
+              return { status: 'not_run', message: 'Not run: fix the error first', outcome: ctx.outcome }
             }
 
             ctx.resetDeadline()
@@ -207,6 +253,7 @@ self.onmessage = async (event) => {
         id: msg.request.id,
         checkId: msg.checkId,
         verdict: { status: verdict.status, message: verdict.message },
+        outcome: verdict.outcome ?? 'ok',
         analysis: verdict.analysis ?? null,
         stdout,
         readyFired,

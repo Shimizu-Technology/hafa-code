@@ -4,6 +4,7 @@ export const PYTHON_PROJECT_ROOT = '/home/pyodide/project'
 export const RUBY_PROJECT_ROOT = '/csg/project'
 
 const PYTHON_FRAME_LINE = /^(\s*)File "([^"]+)", line (\d+)(.*)$/
+const RUBY_EMBEDDED_SYNTAX_LINE = /:in\s+[`'][^`']*[`']:\s+([^\s:][^:\n]*):(\d+)(?::|$)/
 const RUBY_FRAME_LINE =
   /^\s*(?:from\s+|[A-Za-z_][\w:]*:\s+)?([^\s:][^:\n]*):(\d+)(?::|$)/
 const JS_PAREN_FRAME_LINE = /^\s*at\s+.*?\(([^()\n]+?):(\d+)(?::\d+)?\)\s*$/
@@ -80,7 +81,12 @@ function isInternalFramePath(path: string, language: RuntimeLanguage): boolean {
     return path.startsWith('/lib/') || path.startsWith('/home/pyodide/')
   }
   if (language === 'ruby') {
-    return path.startsWith('/usr/') || path.startsWith('/lib/') || path.startsWith('/csg/')
+    return (
+      path === 'eval_async' ||
+      path.startsWith('/usr/') ||
+      path.startsWith('/lib/') ||
+      path.startsWith('/csg/')
+    )
   }
   return path.startsWith('native') || path.includes('://')
 }
@@ -97,9 +103,10 @@ function pickLocation(
   // Ruby and JS stack traces list innermost (error site) first.
   const ordered = language === 'python' ? [...candidates].reverse() : candidates
 
+  // When explicit project paths are supplied, return only locations belonging to the project
+  // so internal runner frames (like `eval_async` or `<hafa-bundle>`) are never reported.
   if (pathSet) {
-    const matched = ordered.find((loc) => pathSet.has(loc.path))
-    if (matched) return matched
+    return ordered.find((loc) => pathSet.has(loc.path))
   }
 
   return ordered.find((loc) => !isInternalFramePath(loc.path, language))
@@ -133,6 +140,15 @@ export function locateError(
 
   if (language === 'ruby') {
     for (const line of lines) {
+      // Interactive `Binding#eval` syntax errors embed the learner's `path:line:` after `:in '...': `.
+      const embedded = RUBY_EMBEDDED_SYNTAX_LINE.exec(line)
+      if (embedded) {
+        const path = normalizeCandidatePath(embedded[1], 'ruby')
+        const lineNo = Number(embedded[2])
+        if (Number.isInteger(lineNo) && lineNo > 0) {
+          candidates.push({ path, line: lineNo })
+        }
+      }
       const match = RUBY_FRAME_LINE.exec(line)
       if (!match) continue
       const path = normalizeCandidatePath(match[1], 'ruby')

@@ -1,5 +1,7 @@
 import { loadPyodide, type PyodideInterface } from 'pyodide'
 import {
+  assertValidIntegrityFormat,
+  cloneBinarySource,
   verifyBinaryIntegrity,
   type BinaryAsset,
   type BinarySource,
@@ -33,16 +35,36 @@ const INPUT_UNSUPPORTED_MESSAGE = "This browser can't ask for input."
 
 const pyodideCache = new Map<string, Promise<PyodideInterface>>()
 
+function createOutputLimitErrnoError(): Error & { code: string } {
+  return Object.assign(new Error('Output limit reached'), { code: 'EFBIG' })
+}
+
+function resolveRequestHref(input: RequestInfo | URL): string {
+  const raw =
+    typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+  try {
+    return new URL(raw, globalThis.location?.href).href
+  } catch {
+    return raw
+  }
+}
+
 export interface PythonLoadOptions {
   indexURL: string
-  /** Optional pre-fetched `pyodide.asm.wasm` bytes + pinned integrity (verified before instantiating). */
+  /** Optional pre-fetched `pyodide.asm.wasm` bytes + pinned integrity (verified before instantiating unless `preverified: true`). */
   wasmBytes?: BinarySource
   wasmIntegrity?: string
   wasm?: BinaryAsset
-  /** Optional pre-fetched `python_stdlib.zip` bytes + pinned integrity (verified before instantiating). */
+  /** Optional pre-fetched `python_stdlib.zip` bytes + pinned integrity (verified before instantiating unless `preverified: true`). */
   stdlibBytes?: BinarySource
   stdlibIntegrity?: string
   stdlib?: BinaryAsset
+  /**
+   * Set to `true` ONLY when the host frame document already verified the supplied bytes against
+   * their pinned integrity digests (for example via `crypto.subtle`) before passing them into a
+   * worker. Ignored on any fetch path where the loader downloads bytes itself.
+   */
+  preverified?: boolean
   /** Called once Pyodide has finished booting. */
   onReady?: () => void
 }
@@ -109,14 +131,32 @@ function normalizeIndexURL(url: string): string {
   return url.endsWith('/') ? url : `${url}/`
 }
 
+async function fetchAndVerifyAsset(
+  fetchFn: typeof fetch,
+  url: string,
+  integrity: string,
+  label: string,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const response = await fetchFn.call(globalThis, url, { credentials: 'omit' })
+  if (!response.ok) {
+    throw new Error(`Could not load ${label} (HTTP ${response.status}).`)
+  }
+  const buffer = await response.arrayBuffer()
+  return verifyBinaryIntegrity(buffer, integrity, label)
+}
+
 /**
  * Loads Pyodide from an explicit `indexURL` with `jsglobals: Object.create(null)`
  * so learner Python code cannot reach worker globals.
  *
- * When the host supplies `pyodide.asm.wasm` and/or `python_stdlib.zip` bytes alongside
- * their pinned integrity digests, verifies every digest BEFORE instantiating Pyodide
- * (refusing on mismatch) and feeds the verified bytes directly without re-fetching them.
- * Falls back to the standard fetch path when no bytes are provided.
+ * - When the host supplies `pyodide.asm.wasm` and/or `python_stdlib.zip` bytes alongside
+ *   their pinned integrity digests, verifies every digest BEFORE consulting the cache or
+ *   instantiating Pyodide (refusing on mismatch) and serves the verified bytes through the
+ *   fetch override with no `blob:` URL (preserving strict `connect-src 'self'` CSPs).
+ * - When a digest is supplied without bytes, fetches the file, verifies its digest first,
+ *   and feeds the verified bytes through the same fetch override. Nothing unverified is
+ *   ever cached.
+ * - Fails the load if verified bytes were not consumed by Pyodide during boot.
  */
 export async function loadPythonRuntime(options: PythonLoadOptions): Promise<PyodideInterface> {
   const { indexURL } = options
@@ -126,16 +166,24 @@ export async function loadPythonRuntime(options: PythonLoadOptions): Promise<Pyo
 
   const wasmBytes = options.wasm?.bytes ?? options.wasmBytes
   const wasmIntegrity = options.wasm?.integrity ?? options.wasmIntegrity
+  const wasmPreverified = (options.wasm?.preverified ?? options.preverified) === true
   const stdlibBytes = options.stdlib?.bytes ?? options.stdlibBytes
   const stdlibIntegrity = options.stdlib?.integrity ?? options.stdlibIntegrity
+  const stdlibPreverified = (options.stdlib?.preverified ?? options.preverified) === true
 
-  // Always verify caller-provided bytes BEFORE consulting any cache or instantiating.
+  // Always verify caller-provided bytes BEFORE consulting any cache or instantiating,
+  // unless the caller explicitly declares `preverified: true`.
   let verifiedWasm: Uint8Array<ArrayBuffer> | null = null
   if (wasmBytes !== undefined) {
     if (!wasmIntegrity) {
       throw new RunnerValidationError('Python wasmBytes require a pinned integrity digest.')
     }
-    verifiedWasm = await verifyBinaryIntegrity(wasmBytes, wasmIntegrity, 'pyodide.asm.wasm')
+    if (wasmPreverified) {
+      assertValidIntegrityFormat(wasmIntegrity)
+      verifiedWasm = cloneBinarySource(wasmBytes)
+    } else {
+      verifiedWasm = await verifyBinaryIntegrity(wasmBytes, wasmIntegrity, 'pyodide.asm.wasm')
+    }
   }
 
   let verifiedStdlib: Uint8Array<ArrayBuffer> | null = null
@@ -143,11 +191,24 @@ export async function loadPythonRuntime(options: PythonLoadOptions): Promise<Pyo
     if (!stdlibIntegrity) {
       throw new RunnerValidationError('Python stdlibBytes require a pinned integrity digest.')
     }
-    verifiedStdlib = await verifyBinaryIntegrity(stdlibBytes, stdlibIntegrity, 'python_stdlib.zip')
+    if (stdlibPreverified) {
+      assertValidIntegrityFormat(stdlibIntegrity)
+      verifiedStdlib = cloneBinarySource(stdlibBytes)
+    } else {
+      verifiedStdlib = await verifyBinaryIntegrity(stdlibBytes, stdlibIntegrity, 'python_stdlib.zip')
+    }
   }
 
   const normalizedUrl = normalizeIndexURL(indexURL)
-  const cacheKey = `${normalizedUrl}|${wasmIntegrity ?? ''}|${stdlibIntegrity ?? ''}`
+  const wasmCacheTag =
+    wasmBytes !== undefined
+      ? `${wasmPreverified ? 'preverified:' : ''}bytes:${wasmIntegrity ?? ''}`
+      : `url:${wasmIntegrity ?? ''}`
+  const stdlibCacheTag =
+    stdlibBytes !== undefined
+      ? `${stdlibPreverified ? 'preverified:' : ''}bytes:${stdlibIntegrity ?? ''}`
+      : `url:${stdlibIntegrity ?? ''}`
+  const cacheKey = `${normalizedUrl}|${wasmCacheTag}|${stdlibCacheTag}`
   const existing = pyodideCache.get(cacheKey)
   if (existing) {
     const py = await existing
@@ -158,35 +219,50 @@ export async function loadPythonRuntime(options: PythonLoadOptions): Promise<Pyo
   const bootPromise = (async () => {
     const wasmTargetUrl = new URL('pyodide.asm.wasm', normalizedUrl).href
     const stdlibTargetUrl = new URL('python_stdlib.zip', normalizedUrl).href
-    let stdlibBlobUrl: string | undefined
     const originalFetch = globalThis.fetch
 
-    try {
-      if (verifiedStdlib) {
-        stdlibBlobUrl = URL.createObjectURL(
-          new Blob([verifiedStdlib], { type: 'application/zip' }),
-        )
-      }
+    // If a digest was given without pre-fetched bytes, fetch and verify BEFORE instantiating
+    // or serving anything to Pyodide so nothing unverified can ever be cached.
+    let activeWasm = verifiedWasm
+    if (!activeWasm && wasmIntegrity) {
+      activeWasm = await fetchAndVerifyAsset(
+        originalFetch,
+        wasmTargetUrl,
+        wasmIntegrity,
+        'pyodide.asm.wasm',
+      )
+    }
 
-      if (verifiedWasm || verifiedStdlib) {
+    let activeStdlib = verifiedStdlib
+    if (!activeStdlib && stdlibIntegrity) {
+      activeStdlib = await fetchAndVerifyAsset(
+        originalFetch,
+        stdlibTargetUrl,
+        stdlibIntegrity,
+        'python_stdlib.zip',
+      )
+    }
+
+    let wasmConsumed = false
+    let stdlibConsumed = false
+
+    try {
+      if (activeWasm || activeStdlib) {
         globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-          const href =
-            typeof input === 'string'
-              ? input
-              : input instanceof URL
-                ? input.href
-                : input.url
-          if (verifiedWasm && href === wasmTargetUrl) {
+          const href = resolveRequestHref(input)
+          if (activeWasm && href === wasmTargetUrl) {
+            wasmConsumed = true
             return Promise.resolve(
-              new Response(verifiedWasm, {
+              new Response(activeWasm, {
                 status: 200,
                 headers: { 'Content-Type': 'application/wasm' },
               }),
             )
           }
-          if (verifiedStdlib && href === stdlibTargetUrl) {
+          if (activeStdlib && href === stdlibTargetUrl) {
+            stdlibConsumed = true
             return Promise.resolve(
-              new Response(verifiedStdlib, {
+              new Response(activeStdlib, {
                 status: 200,
                 headers: { 'Content-Type': 'application/zip' },
               }),
@@ -196,19 +272,24 @@ export async function loadPythonRuntime(options: PythonLoadOptions): Promise<Pyo
         }) as typeof fetch
       }
 
-      return await loadPyodide({
+      const py = await loadPyodide({
         indexURL: normalizedUrl,
-        ...(stdlibBlobUrl ? { stdLibURL: stdlibBlobUrl } : {}),
         packages: [],
         stdin: () => null,
         jsglobals: Object.create(null),
       })
+
+      if (activeWasm && !wasmConsumed) {
+        throw new Error('Pyodide boot did not consume the verified pyodide.asm.wasm bytes.')
+      }
+      if (activeStdlib && !stdlibConsumed) {
+        throw new Error('Pyodide boot did not consume the verified python_stdlib.zip bytes.')
+      }
+
+      return py
     } finally {
       if (globalThis.fetch !== originalFetch) {
         globalThis.fetch = originalFetch
-      }
-      if (stdlibBlobUrl) {
-        URL.revokeObjectURL(stdlibBlobUrl)
       }
     }
   })().catch((error) => {
@@ -313,7 +394,13 @@ function streamWriter(output: RunOutput, stream: 'stdout' | 'stderr') {
   return {
     isatty: true,
     write: (buffer: Uint8Array) => {
-      output.write(stream, decoder.decode(buffer, { stream: true }))
+      if (output.limited) {
+        throw createOutputLimitErrnoError()
+      }
+      const accepted = output.write(stream, decoder.decode(buffer, { stream: true }))
+      if (!accepted) {
+        throw createOutputLimitErrnoError()
+      }
       return buffer.length
     },
   }
@@ -323,7 +410,7 @@ function flushPythonStreams(pyodide: PyodideInterface): void {
   try {
     pyodide.runPython('import sys\nsys.stdout.flush()\nsys.stderr.flush()')
   } catch {
-    // Closed stream has nothing more to flush.
+    // Closed or limited stream has nothing more to flush.
   }
 }
 
@@ -332,14 +419,27 @@ function flushPythonStreams(pyodide: PyodideInterface): void {
  * or oneshot mode (authored `stdin` read synchronously, raising `needs_input` when exhausted).
  * Emits `error{kind:'input_unsupported'}` in interactive mode without JSPI ONLY when
  * the program calls `input()`.
+ *
+ * Interpreter reuse note: between runs on a reused Pyodide instance, `builtins`,
+ * `sys.modules` keys, `sys.path`, `linecache`, and `/home/pyodide/project` are restored
+ * and cleared, but in-place mutations to attributes of already-imported stdlib module
+ * objects (for example `math.pi = 3`) persist inside that interpreter instance. Callers
+ * requiring full process-level isolation should instantiate a fresh worker/interpreter per run.
  */
 export async function runPython(
   py: PyodideInterface,
   req: RunRequest,
   ctx: PythonRunContext,
 ): Promise<void> {
+  let terminalPosted = false
+  const postTerminal = (event: RunEvent) => {
+    if (terminalPosted) return
+    terminalPosted = true
+    ctx.post(event)
+  }
+
   if (req.language !== 'python') {
-    ctx.post({
+    postTerminal({
       type: 'error',
       id: req.id,
       kind: 'validation',
@@ -348,7 +448,7 @@ export async function runPython(
     return
   }
   if (req.stdin !== undefined && req.stdin.length > MAX_STDIN_CHARS) {
-    ctx.post({
+    postTerminal({
       type: 'error',
       id: req.id,
       kind: 'validation',
@@ -362,7 +462,7 @@ export async function runPython(
     // Validate before touching Pyodide state.
     stageProjectFiles(req.files, req.entryPath)
   } catch (error) {
-    ctx.post({
+    postTerminal({
       type: 'error',
       id: req.id,
       kind: 'validation',
@@ -373,15 +473,35 @@ export async function runPython(
 
   const startedAt = performance.now()
   const bootId = randomHex(16)
-  const output = createRunOutput(req.id, ctx.post, { maxChars: req.limits.outputChars })
+  const output = createRunOutput(req.id, ctx.post, {
+    maxChars: req.limits.outputChars,
+    onLimit: () => {
+      postTerminal({
+        type: 'finished',
+        id: req.id,
+        outcome: 'output_limit',
+        exitCode: 1,
+        stdout: output.stdout(),
+        stderr: output.stderr(),
+        durationMs: Math.round(performance.now() - startedAt),
+      })
+    },
+  })
   let fullTraceback: string | undefined
   let cleanedTraceback: string | undefined
   let location: { path: string; line: number } | undefined
   let outcome: RunOutcome = 'ok'
-  let emittedTerminalError = false
+  let exitCode = 0
 
-  // Snapshot interpreter state before staging so consecutive runs never leak state.
-  const restoreSnapshot = py.runPython(`
+  // Snapshot interpreter state before staging so consecutive runs do not leak project state.
+  let restoreSnapshot: unknown = null
+  let inputBridge: StdinBridge | null = null
+  let boundInput: unknown = null
+  let makeInputHelper: unknown = null
+  let pyAuthoredLines: unknown = null
+
+  try {
+    restoreSnapshot = py.runPython(`
 def _hafa_make_run_snapshot():
     import builtins, linecache, sys
     ns = vars(builtins)
@@ -401,12 +521,6 @@ def _hafa_make_run_snapshot():
 _hafa_make_run_snapshot()
 `)
 
-  let inputBridge: StdinBridge | null = null
-  let boundInput: unknown = null
-  let makeInputHelper: unknown = null
-  let pyAuthoredLines: unknown = null
-
-  try {
     staged = stagePythonProject(py, req.files, req.entryPath)
 
     // Install fresh text wrappers over fd 1 and fd 2 so a prior close() never breaks streams.
@@ -423,10 +537,11 @@ sys.stderr = sys.__stderr__ = open(2, "w", encoding="utf-8", buffering=1, closef
       const authoredLines = splitAuthoredInputLines(req.stdin)
       pyAuthoredLines = py.toPy(authoredLines)
       makeInputHelper = py.runPython(`
+class _HafaNeedsInput(BaseException):
+    pass
+
 def _hafa_make_oneshot_input(lines):
     import sys
-    class _HafaNeedsInput(BaseException):
-        pass
     queue = list(lines)
     def _input(prompt=""):
         if prompt:
@@ -447,11 +562,12 @@ _hafa_make_oneshot_input
       ctx.onInputBridge?.(inputBridge)
 
       makeInputHelper = py.runPython(`
+class _HafaInputUnsupported(BaseException):
+    pass
+
 def _hafa_make_interactive_input(readline_fn, write_prompt_fn):
     import sys
     from pyodide.ffi import can_run_sync, run_sync
-    class _HafaInputUnsupported(BaseException):
-        pass
     def _input(prompt=""):
         if not can_run_sync():
             raise _HafaInputUnsupported(${JSON.stringify(INPUT_UNSUPPORTED_MESSAGE)})
@@ -484,18 +600,25 @@ builtins.input = __hafa_bound_input__
 del __hafa_bound_input__
 `)
 
-    ctx.post({ type: 'ready', id: req.id, bootId })
+    ctx.post({ type: 'ready', id: req.id, runtime: 'python', bootId })
     ctx.post({ type: 'started', id: req.id, bootId })
 
     const runResult = await py.runPythonAsync(`
 import runpy
-runpy.run_path(${JSON.stringify(staged.entryFile)}, run_name="__main__")
+try:
+    runpy.run_path(${JSON.stringify(staged.entryFile)}, run_name="__main__")
+except SystemExit as _hafa_se:
+    if _hafa_se.code is None or _hafa_se.code == 0:
+        pass
+    else:
+        raise
 `)
     destroySafe(runResult)
     flushPythonStreams(py)
 
     if (output.limited) {
       outcome = 'output_limit'
+      exitCode = 1
     }
   } catch (error) {
     flushPythonStreams(py)
@@ -505,29 +628,32 @@ runpy.run_path(${JSON.stringify(staged.entryFile)}, run_name="__main__")
         ? String((error as { type?: unknown }).type)
         : ''
 
-    if (inputBridge?.isAborted() || error instanceof RunStoppedError || message.includes('RunStoppedError')) {
+    if (output.limited) {
+      outcome = 'output_limit'
+      exitCode = 1
+    } else if (inputBridge?.isAborted() || error instanceof RunStoppedError) {
       outcome = 'stopped'
-    } else if (errorType === '_HafaInputUnsupported' || message.includes('_HafaInputUnsupported')) {
+      exitCode = 1
+    } else if (errorType === '_HafaInputUnsupported') {
       output.flush()
-      ctx.post({
+      postTerminal({
         type: 'error',
         id: req.id,
         kind: 'input_unsupported',
         message: INPUT_UNSUPPORTED_MESSAGE,
       })
-      emittedTerminalError = true
-    } else if (errorType === '_HafaNeedsInput' || message.includes('_HafaNeedsInput')) {
+    } else if (errorType === '_HafaNeedsInput') {
       outcome = 'needs_input'
-    } else if (output.limited) {
-      outcome = 'output_limit'
+      exitCode = 1
     } else {
       outcome = 'program_error'
+      exitCode = 1
       const cleaned = cleanPythonTraceback(message)
       cleanedTraceback = cleaned.text
       if (cleaned.hiddenFrames > 0) {
         fullTraceback = message
       }
-      location = locateError('python', cleaned.text, staged!.stagedPaths)
+      location = staged! ? locateError('python', cleaned.text, staged.stagedPaths) : undefined
       const stderrText = cleaned.text.endsWith('\n') ? cleaned.text : `${cleaned.text}\n`
       output.write('stderr', stderrText)
     }
@@ -539,6 +665,8 @@ runpy.run_path(${JSON.stringify(staged.entryFile)}, run_name="__main__")
     deleteGlobalSafe(py, '_hafa_make_run_snapshot')
     deleteGlobalSafe(py, '_hafa_make_oneshot_input')
     deleteGlobalSafe(py, '_hafa_make_interactive_input')
+    deleteGlobalSafe(py, '_HafaNeedsInput')
+    deleteGlobalSafe(py, '_HafaInputUnsupported')
     try {
       if (typeof restoreSnapshot === 'function') {
         ;(restoreSnapshot as () => void)()
@@ -550,13 +678,11 @@ runpy.run_path(${JSON.stringify(staged.entryFile)}, run_name="__main__")
     output.flush()
   }
 
-  if (emittedTerminalError) return
-
-  ctx.post({
+  postTerminal({
     type: 'finished',
     id: req.id,
     outcome,
-    exitCode: outcome === 'ok' ? 0 : 1,
+    exitCode,
     stdout: output.stdout(),
     stderr: output.stderr(),
     ...(cleanedTraceback ? { traceback: cleanedTraceback } : {}),
@@ -572,10 +698,14 @@ runpy.run_path(${JSON.stringify(staged.entryFile)}, run_name="__main__")
  * 1. `snapshot()` before staging
  * 2. stage project under `/home/pyodide/project`, then `prepare(project_root, entry_path, True, authored_lines)`
  * 3. `capture_flush()`
- * 4. `run_student(scope, source, path)` (`_HafaNeedsInput` -> `needs_input`)
+ * 4. `run_student(scope, source, path)` (`_HafaNeedsInput` -> `needs_input`; `SystemExit(0|None)` -> `ok`)
  * 5. `run_checks(scope, output, source, error, check_code, reads_error)` after `flush()`
  * 6. convert `run_checks` dict into plain JS `PythonCheckValue` of copied strings and destroy every PyProxy
  * 7. `restore()`, always, and only after step 6
+ *
+ * Interpreter reuse note: like `runPython`, in-place mutations to attributes of pre-loaded
+ * stdlib module objects (e.g. `math.pi = 3`) carry over within a reused Pyodide instance
+ * unless the caller creates a fresh worker/interpreter per run.
  */
 export async function runPythonHarness(
   py: PyodideInterface,
@@ -596,12 +726,13 @@ export async function runPythonHarness(
   stageProjectFiles(req.files, req.entryPath)
 
   // Compile & load the harness module into an isolated namespace and capture tamper-proof
-  // references to Python's real `isinstance`, `dict`, `str`, and `BaseException` BEFORE learner code runs.
+  // references to Python's real `isinstance`, `dict`, `str`, and `SystemExit` BEFORE learner code runs.
   const setupFactory = py.runPython(`
 def _hafa_load_harness(harness_source):
     _isinstance = isinstance
     _dict = dict
     _str = str
+    _SystemExit = SystemExit
     _dict_contains = dict.__contains__
     _dict_getitem = dict.__getitem__
 
@@ -612,6 +743,15 @@ def _hafa_load_harness(harness_source):
     for name in required:
         if name not in ns:
             raise KeyError(f"Python harness is missing required entrypoint: {name}")
+
+    _run_student = ns["run_student"]
+    def _call_run_student(scope, source, path):
+        try:
+            _run_student(scope, source, path)
+        except _SystemExit as exc:
+            if exc.code is None or exc.code == 0:
+                return
+            raise
 
     def _extract_value(val):
         if not _isinstance(val, _dict):
@@ -628,7 +768,7 @@ def _hafa_load_harness(harness_source):
         ns["snapshot"],
         ns["prepare"],
         ns["capture_flush"],
-        ns["run_student"],
+        _call_run_student,
         ns["run_checks"],
         _extract_value,
     )
@@ -661,7 +801,10 @@ _hafa_load_harness
     return {
       isatty: true,
       write(buffer: Uint8Array) {
-        if (limited || checking) return buffer.length
+        if (checking) return buffer.length
+        if (limited) {
+          throw createOutputLimitErrnoError()
+        }
         const decoded = decoder.decode(buffer, { stream: true })
         if (!decoded) return buffer.length
         if (decoded.length > remaining) {
@@ -670,7 +813,7 @@ _hafa_load_harness
           else stderr += slice
           remaining = 0
           limited = true
-          return buffer.length
+          throw createOutputLimitErrnoError()
         }
         remaining -= decoded.length
         if (channel === 'stdout') stdout += decoded
@@ -685,15 +828,14 @@ _hafa_load_harness
     destroySafe(setupFactory)
     deleteGlobalSafe(py, '_hafa_load_harness')
 
-    const tupleObj = entrypointsTuple as { toJs?: never; get?: (i: number) => unknown } & Record<number, unknown>
     // Extract each callable proxy from the returned Python tuple.
-    snapshotFn = (entrypointsTuple as Iterable<unknown> & { [index: number]: unknown })[0]
-    prepareFn = (entrypointsTuple as { [index: number]: unknown })[1]
-    captureFlushFn = (entrypointsTuple as { [index: number]: unknown })[2]
-    runStudentFn = (entrypointsTuple as { [index: number]: unknown })[3]
-    runChecksFn = (entrypointsTuple as { [index: number]: unknown })[4]
-    extractValueFn = (entrypointsTuple as { [index: number]: unknown })[5]
-    void tupleObj
+    const tuple = entrypointsTuple as { [index: number]: unknown }
+    snapshotFn = tuple[0]
+    prepareFn = tuple[1]
+    captureFlushFn = tuple[2]
+    runStudentFn = tuple[3]
+    runChecksFn = tuple[4]
+    extractValueFn = tuple[5]
 
     // 1. snapshot() BEFORE staging
     restoreFn = (snapshotFn as () => unknown)()
@@ -738,7 +880,9 @@ _hafa_load_harness
         error && typeof error === 'object' && 'type' in error
           ? String((error as { type?: unknown }).type)
           : ''
-      if (errorType === '_HafaNeedsInput' || message.includes('_HafaNeedsInput')) {
+      if (limited) {
+        outcome = 'output_limit'
+      } else if (errorType === '_HafaNeedsInput') {
         outcome = 'needs_input'
       } else {
         outcome = 'program_error'
@@ -752,7 +896,7 @@ _hafa_load_harness
     try {
       ;(flushFn as () => void)()
     } catch {
-      // Closed stream.
+      // Closed or limited stream.
     }
 
     if (limited) {

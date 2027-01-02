@@ -86,6 +86,38 @@ describe('file-staging: safeProjectPath and validateProjectFiles', () => {
     // Empty files list rejected
     assert.equal(validateProjectFiles([], 'main.py').ok, false)
 
+    // Path that is both a file and a folder rejected (in either order and nested)
+    assert.equal(
+      validateProjectFiles(
+        [
+          { path: 'lib', content: 'x = 1' },
+          { path: 'lib/a.py', content: 'y = 2' },
+        ],
+        'lib/a.py',
+      ).ok,
+      false,
+    )
+    assert.equal(
+      validateProjectFiles(
+        [
+          { path: 'lib/a.py', content: 'y = 2' },
+          { path: 'lib', content: 'x = 1' },
+        ],
+        'lib/a.py',
+      ).ok,
+      false,
+    )
+    assert.equal(
+      validateProjectFiles(
+        [
+          { path: 'src/lib', content: 'x = 1' },
+          { path: 'src/lib/nested/mod.js', content: 'export const y = 2' },
+        ],
+        'src/lib/nested/mod.js',
+      ).ok,
+      false,
+    )
+
     // stageProjectFiles throws RunnerValidationError on invalid input
     assert.throws(() => stageProjectFiles([], 'main.py'), RunnerValidationError)
   })

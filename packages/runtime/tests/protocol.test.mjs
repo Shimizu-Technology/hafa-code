@@ -76,6 +76,8 @@ describe('@shimizu/hafa-runtime packaging and exports', () => {
     assert.equal(typeof tracebackMod.locateError, 'function')
     assert.equal(typeof frameProtocolMod.validateHostMessage, 'function')
     assert.equal(typeof frameProtocolMod.validateFrameMessage, 'function')
+    assert.equal(typeof protocolMod.isTerminalRunEvent, 'function')
+    assert.equal(typeof protocolMod.MAX_PROMPT_CHARS, 'number')
   })
 
   it('exports worker functions and metadata from each worker subpath', () => {

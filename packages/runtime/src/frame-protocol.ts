@@ -2,6 +2,7 @@ import {
   DEFAULT_OUTPUT_CHARS,
   MAX_CHECK_MESSAGE_CHARS,
   MAX_OUTPUT_EVENT_CHARS,
+  MAX_PROMPT_CHARS,
   MAX_STDIN_CHARS,
   type CheckStatus,
   type CheckVerdict,
@@ -33,10 +34,14 @@ export type HostToFrameMessage =
   | { v: 1; t: 'stdin'; id: string; value: string }
   | { v: 1; t: 'stop'; id: string }
 
+export type HostMessage = HostToFrameMessage
+
 export type FrameToHostMessage =
   | { v: 1; t: 'ready'; id: string; kind: FrameKind; bootId: string }
   | { v: 1; t: 'event'; id: string; event: RunEvent }
   | { v: 1; t: 'check_result'; id: string; checkId: string; verdict: CheckVerdict; stdout: string }
+
+export type FrameMessage = FrameToHostMessage
 
 export type MessageValidationResult<T> = { ok: true; value: T } | { ok: false; error: string }
 
@@ -218,19 +223,33 @@ function requestMatchesKind(
   return null
 }
 
-function validateRunEvent(raw: unknown): MessageValidationResult<RunEvent> {
+function validateRunEvent(
+  raw: unknown,
+  maxOutputChars: number,
+): MessageValidationResult<RunEvent> {
   if (!isPlainObject(raw)) return { ok: false, error: 'event must be an object.' }
   if (typeof raw.type !== 'string') return { ok: false, error: 'event.type must be a string.' }
   if (!isNonEmptyString(raw.id)) return { ok: false, error: 'event.id must be a non-empty string.' }
 
   switch (raw.type) {
     case 'ready': {
-      const keyErr = hasExactKeys(raw, ['type', 'id', 'bootId'])
+      const keyErr = hasExactKeys(raw, ['type', 'id', 'runtime'], ['bootId'])
       if (keyErr) return { ok: false, error: `event: ${keyErr}` }
-      if (!isNonEmptyString(raw.bootId)) {
+      if (typeof raw.runtime !== 'string' || !LANGUAGES.has(raw.runtime)) {
+        return { ok: false, error: 'event.runtime must be python, ruby, or javascript.' }
+      }
+      if (raw.bootId !== undefined && !isNonEmptyString(raw.bootId)) {
         return { ok: false, error: 'event.bootId must be a non-empty string.' }
       }
-      return { ok: true, value: { type: 'ready', id: raw.id, bootId: raw.bootId } }
+      return {
+        ok: true,
+        value: {
+          type: 'ready',
+          id: raw.id,
+          runtime: raw.runtime as RuntimeLanguage,
+          ...(raw.bootId !== undefined ? { bootId: raw.bootId } : {}),
+        },
+      }
     }
     case 'started': {
       const keyErr = hasExactKeys(raw, ['type', 'id', 'bootId'])
@@ -266,6 +285,12 @@ function validateRunEvent(raw: unknown): MessageValidationResult<RunEvent> {
       if (typeof raw.prompt !== 'string') {
         return { ok: false, error: 'event.prompt must be a string.' }
       }
+      if (raw.prompt.length > MAX_PROMPT_CHARS) {
+        return {
+          ok: false,
+          error: `event.prompt exceeds ${MAX_PROMPT_CHARS} characters.`,
+        }
+      }
       return {
         ok: true,
         value: { type: 'input_request', id: raw.id, prompt: raw.prompt },
@@ -286,6 +311,18 @@ function validateRunEvent(raw: unknown): MessageValidationResult<RunEvent> {
       }
       if (typeof raw.stdout !== 'string' || typeof raw.stderr !== 'string') {
         return { ok: false, error: 'event.stdout and event.stderr must be strings.' }
+      }
+      if (raw.stdout.length > maxOutputChars) {
+        return {
+          ok: false,
+          error: `event.stdout exceeds ${maxOutputChars} characters.`,
+        }
+      }
+      if (raw.stderr.length > maxOutputChars) {
+        return {
+          ok: false,
+          error: `event.stderr exceeds ${maxOutputChars} characters.`,
+        }
       }
       if (!isNonNegativeFiniteNumber(raw.durationMs)) {
         return { ok: false, error: 'event.durationMs must be a non-negative number.' }
@@ -473,9 +510,16 @@ export function validateFrameMessage(
     }
     case 'event': {
       if (hasExactKeys(value, ['v', 't', 'id', 'event'])) return null
-      const event = validateRunEvent(value.event)
+      const event = validateRunEvent(value.event, maxOutputChars)
       if (!event.ok) return null
       if (event.value.id !== value.id) return null
+      if (event.value.type === 'ready' && kind) {
+        if (kind === 'python' && event.value.runtime !== 'python') return null
+        if ((kind === 'ruby-run' || kind === 'ruby-check') && event.value.runtime !== 'ruby') {
+          return null
+        }
+        if (kind === 'javascript' && event.value.runtime !== 'javascript') return null
+      }
       if (
         event.value.type === 'input_request' &&
         kind &&

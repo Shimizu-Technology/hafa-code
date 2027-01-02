@@ -64,6 +64,18 @@ const HARNESS_HTML = `<!doctype html>
 </html>
 `
 
+const CSP_FRAME_HTML = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>hafa-runtime strict csp frame</title></head>
+<body><script type="module" src="/test-bundles/csp-frame-client.js"></script></body>
+</html>
+`
+
+// Mirrors p2.03's opaque frame CSP: connect-src 'self' explicitly omits blob: so any
+// blob: fetch (such as an invalid Pyodide stdLibURL) is blocked by the browser.
+const STRICT_FRAME_CSP =
+  "default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self'"
+
 async function buildTestBundles() {
   const alias = {
     '@hafa-runtime/index': path.join(DIST_DIR, 'index.js'),
@@ -77,6 +89,7 @@ async function buildTestBundles() {
     'python-worker.js': path.join(FIXTURES_DIR, 'python-test-worker.mjs'),
     'ruby-worker.js': path.join(FIXTURES_DIR, 'ruby-test-worker.mjs'),
     'js-worker.js': path.join(FIXTURES_DIR, 'js-test-worker.mjs'),
+    'csp-frame-client.js': path.join(FIXTURES_DIR, 'csp-frame-client.mjs'),
     'file-staging.js': path.join(DIST_DIR, 'file-staging.js'),
   }
 
@@ -144,6 +157,15 @@ const server = createServer(async (req, res) => {
   if (urlPath === '/' || urlPath === '/index.html') {
     res.writeHead(200, { 'Content-Type': MIME_TYPES['.html'] })
     res.end(HARNESS_HTML)
+    return
+  }
+
+  if (urlPath === '/csp-frame.html') {
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES['.html'],
+      'Content-Security-Policy': STRICT_FRAME_CSP,
+    })
+    res.end(CSP_FRAME_HTML)
     return
   }
 

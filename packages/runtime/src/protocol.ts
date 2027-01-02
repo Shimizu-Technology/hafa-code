@@ -15,6 +15,7 @@ export const RUNTIME_VERSIONS = {
 export const MAX_OUTPUT_EVENT_CHARS = 16_384
 export const MAX_STDIN_CHARS = 10_000
 export const MAX_CHECK_MESSAGE_CHARS = 2_000
+export const MAX_PROMPT_CHARS = 2_000
 
 export const DEFAULT_OUTPUT_CHARS = 100_000
 export const DEFAULT_EXECUTION_MS: Readonly<Record<RuntimeLanguage, number>> = {
@@ -67,8 +68,13 @@ export interface ErrorLocation {
   line: number
 }
 
+/**
+ * Events emitted by a runner during a single Run.
+ * Non-terminal events: `ready` (sent once per runtime boot), `started`, `output`, `input_request`.
+ * Terminal events (exactly one per Run): `finished`, `error`, `timeout`.
+ */
 export type RunEvent =
-  | { type: 'ready'; id: string; bootId: string }
+  | { type: 'ready'; id: string; runtime: RuntimeLanguage; bootId?: string }
   | { type: 'started'; id: string; bootId: string }
   | { type: 'output'; id: string; stream: 'stdout' | 'stderr'; text: string }
   | { type: 'input_request'; id: string; prompt: string }
@@ -96,6 +102,13 @@ export type RunEvent =
       phase: 'startup' | 'execution'
       limitMs: number
     }
+
+export type TerminalRunEvent = Extract<RunEvent, { type: 'finished' | 'error' | 'timeout' }>
+export type NonTerminalRunEvent = Exclude<RunEvent, TerminalRunEvent>
+
+export function isTerminalRunEvent(event: RunEvent): event is TerminalRunEvent {
+  return event.type === 'finished' || event.type === 'error' || event.type === 'timeout'
+}
 
 export type CheckStatus =
   | 'pass'

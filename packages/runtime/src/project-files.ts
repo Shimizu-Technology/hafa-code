@@ -109,6 +109,7 @@ export function validateProjectFiles(
   }
 
   const seen = new Set<string>()
+  const dirs = new Set<string>()
   const normalizedFiles: RuntimeFile[] = []
   let totalBytes = 0
 
@@ -130,6 +131,12 @@ export function validateProjectFiles(
     }
     seen.add(safePath)
 
+    let parent = parentDirectory(safePath)
+    while (parent) {
+      dirs.add(parent)
+      parent = parentDirectory(parent)
+    }
+
     const byteLength = utf8Encoder.encode(file.content).byteLength
     if (byteLength > PROJECT_MAX_FILE_BYTES) {
       return {
@@ -146,6 +153,15 @@ export function validateProjectFiles(
     }
 
     normalizedFiles.push({ path: safePath, content: file.content })
+  }
+
+  for (const filePath of seen) {
+    if (dirs.has(filePath)) {
+      return {
+        ok: false,
+        error: `Path conflict: "${filePath}" cannot be both a file and a folder.`,
+      }
+    }
   }
 
   if (!seen.has(safeEntry)) {
@@ -181,7 +197,7 @@ export function buildRubyFileTable(
   entryPath: string,
 ): { entryPath: string; fileMap: Record<string, string> } {
   const { entryPath: safeEntry, files: staged } = stageProjectFiles(files, entryPath)
-  const fileMap: Record<string, string> = {}
+  const fileMap: Record<string, string> = Object.create(null)
   for (const file of staged) {
     fileMap[file.path] = file.content
   }

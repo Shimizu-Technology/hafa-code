@@ -5,7 +5,13 @@ import {
   validateFrameMessage,
   validateHostMessage,
 } from '../dist/frame-protocol.js'
-import { MAX_CHECK_MESSAGE_CHARS, MAX_OUTPUT_EVENT_CHARS, MAX_STDIN_CHARS } from '../dist/protocol.js'
+import {
+  isTerminalRunEvent,
+  MAX_CHECK_MESSAGE_CHARS,
+  MAX_OUTPUT_EVENT_CHARS,
+  MAX_PROMPT_CHARS,
+  MAX_STDIN_CHARS,
+} from '../dist/protocol.js'
 
 const sampleRequest = {
   id: 'req-1',
@@ -129,7 +135,7 @@ describe('frame-protocol: validateFrameMessage(value, kind)', () => {
           v: 1,
           t: 'event',
           id: 'req-1',
-          event: { type: 'ready', id: 'req-1', bootId: 'b1' },
+          event: { type: 'ready', id: 'req-1', runtime: 'ruby' },
         },
         'ruby-check',
       ),
@@ -137,8 +143,31 @@ describe('frame-protocol: validateFrameMessage(value, kind)', () => {
         v: 1,
         t: 'event',
         id: 'req-1',
-        event: { type: 'ready', id: 'req-1', bootId: 'b1' },
+        event: { type: 'ready', id: 'req-1', runtime: 'ruby' },
       },
+    )
+    assert.deepEqual(
+      validateFrameMessage(
+        {
+          v: 1,
+          t: 'event',
+          id: 'req-1',
+          event: { type: 'ready', id: 'req-1', runtime: 'ruby', bootId: 'b1' },
+        },
+        'ruby-check',
+      ),
+      {
+        v: 1,
+        t: 'event',
+        id: 'req-1',
+        event: { type: 'ready', id: 'req-1', runtime: 'ruby', bootId: 'b1' },
+      },
+    )
+    assert.equal(isTerminalRunEvent({ type: 'ready', id: 'req-1', runtime: 'ruby' }), false)
+    assert.equal(isTerminalRunEvent({ type: 'started', id: 'req-1', bootId: 'b1' }), false)
+    assert.equal(
+      isTerminalRunEvent({ type: 'timeout', id: 'req-1', phase: 'execution', limitMs: 3000 }),
+      true,
     )
     assert.deepEqual(
       validateFrameMessage(
@@ -283,6 +312,90 @@ describe('frame-protocol: validateFrameMessage(value, kind)', () => {
           checkId: 'c1',
           verdict: { status: 'pass', message: 'ok' },
           stdout: 'x'.repeat(101),
+        },
+        'python',
+        { maxOutputChars: 100 },
+      ),
+      null,
+    )
+
+    // ready event requires runtime and must match frame kind
+    assert.equal(
+      validateFrameMessage(
+        {
+          v: 1,
+          t: 'event',
+          id: 'req-1',
+          event: { type: 'ready', id: 'req-1', bootId: 'b1' },
+        },
+        'ruby-check',
+      ),
+      null,
+    )
+    assert.equal(
+      validateFrameMessage(
+        {
+          v: 1,
+          t: 'event',
+          id: 'req-1',
+          event: { type: 'ready', id: 'req-1', runtime: 'python', bootId: 'b1' },
+        },
+        'ruby-check',
+      ),
+      null,
+    )
+
+    // input_request prompt length limit
+    assert.equal(
+      validateFrameMessage(
+        {
+          v: 1,
+          t: 'event',
+          id: 'req-1',
+          event: { type: 'input_request', id: 'req-1', prompt: 'p'.repeat(MAX_PROMPT_CHARS + 1) },
+        },
+        'python',
+      ),
+      null,
+    )
+
+    // finished stdout and stderr length limits
+    assert.equal(
+      validateFrameMessage(
+        {
+          v: 1,
+          t: 'event',
+          id: 'req-1',
+          event: {
+            type: 'finished',
+            id: 'req-1',
+            outcome: 'ok',
+            exitCode: 0,
+            stdout: 'x'.repeat(101),
+            stderr: '',
+            durationMs: 10,
+          },
+        },
+        'python',
+        { maxOutputChars: 100 },
+      ),
+      null,
+    )
+    assert.equal(
+      validateFrameMessage(
+        {
+          v: 1,
+          t: 'event',
+          id: 'req-1',
+          event: {
+            type: 'finished',
+            id: 'req-1',
+            outcome: 'program_error',
+            exitCode: 1,
+            stdout: '',
+            stderr: 'e'.repeat(101),
+            durationMs: 10,
+          },
         },
         'python',
         { maxOutputChars: 100 },

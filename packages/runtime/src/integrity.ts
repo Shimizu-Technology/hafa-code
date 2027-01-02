@@ -5,6 +5,13 @@ export type BinarySource = ArrayBuffer | Uint8Array
 export interface BinaryAsset {
   bytes: BinarySource
   integrity: string
+  /**
+   * Set to `true` ONLY when the caller (for example, a host frame document with
+   * `crypto.subtle`) has already verified `bytes` against `integrity` and passes
+   * them into a worker where `crypto.subtle` is absent. When `true`, the loader
+   * validates the integrity format and skips re-hashing the bytes.
+   */
+  preverified?: boolean
 }
 
 export class IntegrityMismatchError extends Error {
@@ -346,6 +353,14 @@ function parseIntegrity(expectedIntegrity: string): {
   throw new RunnerValidationError(
     `Unsupported integrity format "${trimmed}". Expected sha256-/sha384-/sha512- SRI or sha256:/sha512: hex.`,
   )
+}
+
+/**
+ * Validates that an integrity digest string is a well-formed sha256/sha384/sha512 SRI or hex digest.
+ * Throws `RunnerValidationError` when missing or malformed.
+ */
+export function assertValidIntegrityFormat(expectedIntegrity: string): void {
+  parseIntegrity(expectedIntegrity)
 }
 
 export function cloneBinarySource(source: BinarySource): Uint8Array<ArrayBuffer> {
