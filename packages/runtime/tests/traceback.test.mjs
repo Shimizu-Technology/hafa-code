@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { cleanPythonTraceback, locateError, PYTHON_PROJECT_ROOT } from '../dist/traceback.js'
+
+describe('traceback: cleanPythonTraceback', () => {
+  it('strips Pyodide internal frames and preserves project-relative paths and CPython 3.14 carets', () => {
+    const raw = [
+      'Traceback (most recent call last):',
+      '  File "/lib/python314.zip/_pyodide/_base.py", line 500, in eval_code',
+      '    exec(code)',
+      '  File "/lib/python314.zip/runpy.py", line 287, in run_path',
+      '    return _run_code(code, mod_globals)',
+      `  File "${PYTHON_PROJECT_ROOT}/main.py", line 3, in <module>`,
+      '    helper.divide(1, 0)',
+      '    ~~~~~~~~~~~~~^^^^^^',
+      `  File "${PYTHON_PROJECT_ROOT}/helper.py", line 2, in divide`,
+      '    return a / b',
+      '           ~~^~~',
+      'ZeroDivisionError: division by zero',
+    ].join('\n')
+
+    const cleaned = cleanPythonTraceback(raw)
+    assert.equal(cleaned.hiddenFrames, 2)
+    assert.ok(!cleaned.text.includes('/lib/python314.zip'))
+    assert.ok(cleaned.text.includes('File "main.py", line 3, in <module>'))
+    assert.ok(cleaned.text.includes('File "helper.py", line 2, in divide'))
+    assert.ok(cleaned.text.includes('~~^~~'))
+    assert.ok(cleaned.text.includes('ZeroDivisionError: division by zero'))
+  })
+
+  it('returns tracebacks with no project frames unchanged', () => {
+    const raw = 'RuntimeError: something internal'
+    const cleaned = cleanPythonTraceback(raw)
+    assert.equal(cleaned.hiddenFrames, 0)
+    assert.equal(cleaned.text, raw)
+  })
+})
+
+describe('traceback: locateError', () => {
+  it('finds innermost Python error location across multiple files', () => {
+    const tb = [
+      'Traceback (most recent call last):',
+      '  File "main.py", line 4, in <module>',
+      '    boom()',
+      '  File "src/helper.py", line 9, in boom',
+      '    return 1 / 0',
+      'ZeroDivisionError: division by zero',
+    ].join('\n')
+
+    assert.deepEqual(locateError('python', tb, ['main.py', 'src/helper.py']), {
+      path: 'src/helper.py',
+      line: 9,
+    })
+  })
+
+  it('finds innermost Ruby error and syntax error locations', () => {
+    const runtimeTb = [
+      "src/helper.rb:7:in 'Object#boom': bad value (RuntimeError)",
+      "\tfrom main.rb:2:in '<main>'",
+    ].join('\n')
+    assert.deepEqual(locateError('ruby', runtimeTb, ['main.rb', 'src/helper.rb']), {
+      path: 'src/helper.rb',
+      line: 7,
+    })
+
+    const syntaxTb = '/csg/project/main.rb:4: syntax error, unexpected end-of-input'
+    assert.deepEqual(locateError('ruby', syntaxTb, ['main.rb']), {
+      path: 'main.rb',
+      line: 4,
+    })
+  })
+
+  it('finds JavaScript stack trace and syntax error locations', () => {
+    const stack = [
+      'ReferenceError: missing is not defined',
+      '    at calc (src/math.js:6:12)',
+      '    at main.js:3:1',
+    ].join('\n')
+    assert.deepEqual(locateError('javascript', stack, ['main.js', 'src/math.js']), {
+      path: 'src/math.js',
+      line: 6,
+    })
+
+    const syntax = 'SyntaxError: Unexpected token (src/broken.js:5:8)'
+    assert.deepEqual(locateError('javascript', syntax, ['main.js', 'src/broken.js']), {
+      path: 'src/broken.js',
+      line: 5,
+    })
+  })
+})
